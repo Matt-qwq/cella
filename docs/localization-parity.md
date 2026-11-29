@@ -1,6 +1,6 @@
 # Localization parity
 
-> **Last reviewed:** 2026-11-16 · **Last updated:** 2026-11-16 · **Change:** **the product ships English and Simplified Chinese only (decision 11-14).** The 18 other UI catalogs (12,290 lines of contributed translations) are removed, the language enum is `En | Zh`, and a `ui.json` saved with a removed code loads as English with every other preference intact. Chinese is the only translated catalog: **1,813 entries**, **362 of 362 engine command labels**, **451 of 451 `tr()` keys**, with a strict test so a command cannot land without its label; and `cargo xtask i18n` gates both halves in CI (a literal that skips `tr()`, and a `tr()` key with no entry). **Formula syntax stays en-US** — which is what Excel's own Simplified Chinese build uses, so no localized function names or separators are needed and that work is dropped. **The four surface waves of 11-14 finished the catalog**: a rendered-app audit of 60+ dialogs, every Backstage page, the command palette, the panes and a tooltip sweep found the remaining residue (a wrong term for a type size, for the sample and for Outline in Format Cells, 36 untranslated command-menu groups, the Backstage template tiles, the formula bar's expand label, the filter's `(Blanks)`, the status-bar count, the ruler hints) and fixed it. What is left is function help beyond `zh_functions.rs`'s 159 entries and the developer-facing protocol text, which is English on purpose; the old 20–35 h figure was the arithmetic gap to a heuristic ~2,200-strings estimate, not a measurement. Previously: major (text is shaped in **both** paths now: cell text on the grid and in the in-cell editor — Arabic joining, Devanagari reordering, Thai marks, mixed bidi runs and a visual caret, with a Devanagari fallback face — and PDF export, where `ToUnicode` follows each glyph's whole cluster so extraction returns the logical text and bidi runs are laid out in visual order) · **Target:** Microsoft Excel (Microsoft 365)
+> **Last reviewed:** 2026-11-30 · **Last updated:** 2026-11-30 · **Change:** 11-30: **a right-to-left sheet prints mirrored** — the PDF lays its columns out from the right edge in (headings following their columns), a cell's text still running left to right inside its box, which is what Excel does; `a_right_to_left_sheet_prints_mirrored` pins the swap. Earlier: **the product ships English and Simplified Chinese only (decision 11-14).** The 18 other UI catalogs (12,290 lines of contributed translations) are removed, the language enum is `En | Zh`, and a `ui.json` saved with a removed code loads as English with every other preference intact. Chinese is the only translated catalog: **1,813 entries**, **362 of 362 engine command labels**, **451 of 451 `tr()` keys**, with a strict test so a command cannot land without its label; and `cargo xtask i18n` gates both halves in CI (a literal that skips `tr()`, and a `tr()` key with no entry). **Formula syntax stays en-US** — which is what Excel's own Simplified Chinese build uses, so no localized function names or separators are needed and that work is dropped. **The four surface waves of 11-14 finished the catalog**: a rendered-app audit of 60+ dialogs, every Backstage page, the command palette, the panes and a tooltip sweep found the remaining residue (a wrong term for a type size, for the sample and for Outline in Format Cells, 36 untranslated command-menu groups, the Backstage template tiles, the formula bar's expand label, the filter's `(Blanks)`, the status-bar count, the ruler hints) and fixed it. What is left is function help beyond `zh_functions.rs`'s 159 entries and the developer-facing protocol text, which is English on purpose; the old 20–35 h figure was the arithmetic gap to a heuristic ~2,200-strings estimate, not a measurement. Previously: major (text is shaped in **both** paths now: cell text on the grid and in the in-cell editor — Arabic joining, Devanagari reordering, Thai marks, mixed bidi runs and a visual caret, with a Devanagari fallback face — and PDF export, where `ToUnicode` follows each glyph's whole cluster so extraction returns the logical text and bidi runs are laid out in visual order) · **Target:** Microsoft Excel (Microsoft 365)
 
 Per-language status against Excel, which ships its UI in dozens of languages (Windows language
 packs cover 100+), with localized function names, argument separators, number and date formats,
@@ -65,8 +65,12 @@ right-to-left sheets and full complex-script support. Part of
   (`view.rightToLeft`, Page Layout › Sheet Options, XLSX `rightToLeft`, `.xls` WINDOW2 fRightToLeft) mirrors the grid (#146):
   column A and the row headers on the right, the vertical scrollbar on the left; hit-testing,
   arrow keys, editor, popups and floating objects follow; cell text is shaped inside its box but
-  the whole box is not re-anchored, and the sheet tabs, horizontal scrollbar and printing/PDF are
-  not mirrored yet.
+  the whole box is not re-anchored, and the sheet tabs and horizontal scrollbar are not mirrored yet.
+  **Printing/PDF mirrors a right-to-left sheet** (11-30): the page's columns are laid out from the
+  right edge in, the column headings follow their columns, and the gridlines take the mirrored
+  edges; a cell's text still runs left to right inside its box, which is what Excel does (the
+  layout is mirrored, not the glyphs). `a_right_to_left_sheet_prints_mirrored` pins it: the same
+  two cells swap sides between `rightToLeft` off and on.
   Text boxes and shapes keep their paragraphs' right-to-left direction (`a:pPr rtl`) through XLSX
   save, though Cella still draws that text left to right. IME input goes
   through egui/winit and is unverified for Chinese, Japanese and Korean.
@@ -187,8 +191,8 @@ Decisions and limits, also stated in the code:
   fall back instead of failing. The parser is fuzzed by the truncation tests.
 - **wasm** has no filesystem: font discovery returns an error, no face is embedded, and the
   document keeps the standard fonts and the CID fallback.
-- Remaining: CJK system-font fallback for every script, mirrored printing and sheet tabs for
-  right-to-left sheets, a shaped PDF `text_width`, and per-run font fallback. **Needs a human:** native-speaker review of every language (none so far) and of
+- Remaining: CJK system-font fallback for every script, right-to-left sheet tabs, a shaped PDF
+  `text_width`, and per-run font fallback. **Needs a human:** native-speaker review of every language (none so far) and of
   localized function names.
 
 ## Infrastructure (do first)

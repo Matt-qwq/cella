@@ -784,11 +784,19 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   through the same engine, and the chart layout measures them with the shaped width, so a label's
   box and its glyphs agree. Shape and text-box text is shaped and wrapped the same way (11-02),
   with the outline halo drawn per line. The PDF's `text_width` remains.
+- **Landed 11-30 (mirrored printing):** a sheet with `right_to_left` set prints **mirrored** — the page
+  lays its columns out from the right edge in, the column headings follow their columns, the gridlines
+  take the mirrored edges, and a cell's text still runs left to right inside its box (Excel mirrors the
+  layout, not the glyphs). The layout is one coordinate transform on the printed block, so borders,
+  fills, data bars, conditional formats, floating objects and charts follow it without a second code
+  path. `a_right_to_left_sheet_prints_mirrored` pins it: two cells swap sides between `rightToLeft`
+  off and on (it fails without the transform, measured).
 - **Still missing:** CJK and Arabic in one document (no single face covers both), fonts shipped per
   platform, per-run font fallback, mirrored printing and right-to-left sheet tabs, and shaped
   *measurement* in the PDF's `text_width`; CFF/OTF (`CIDFontType0`) and TTC faces past index 0 are not embedded; a
   mixed-direction line cannot extract back to source order through an extractor that re-applies the
-  UBA (documented, not fixable in the file for Xpdf 4.00).
+  UBA (documented, not fixable in the file for Xpdf 4.00). Mirrored printing landed 11-30; right-to-left
+  sheet tabs are still to come.
 - **Evidence:** the matrix in [localization-parity.md](localization-parity.md); #142, #54; UI 997
   tests (18 new), PDF 43 (10 new), `pdftotext` samples per script.
 - **Impact:** text in Arabic, Hebrew, Devanagari and Thai now draws and prints in the right order;

@@ -866,15 +866,26 @@ struct Block<'a> {
     ys: Vec<f32>,
     k: f32,
     scale: f32,
+    /// A right-to-left sheet prints mirrored: column A lands on the right edge of the block. The
+    /// cell's own text still runs left to right inside its box (Excel mirrors the layout, not the
+    /// glyphs), which is why this is a coordinate transform and not a text operation.
+    mirror: bool,
 }
 
 impl Block<'_> {
     fn x(&self, col: u32) -> f32 {
-        if col >= self.cols.0 && col <= self.cols.1 + 1 {
-            return self.xs.get((col - self.cols.0) as usize).copied().unwrap_or(0.0);
+        let plain = if col >= self.cols.0 && col <= self.cols.1 + 1 {
+            self.xs.get((col - self.cols.0) as usize).copied().unwrap_or(0.0)
+        } else {
+            let x0 = self.xs.first().copied().unwrap_or(0.0);
+            x0 + ((self.sh.col_left(col) - self.sh.col_left(self.cols.0)) as f32) * self.k
+        };
+        if !self.mirror {
+            return plain;
         }
-        let x0 = self.xs.first().copied().unwrap_or(0.0);
-        x0 + ((self.sh.col_left(col) - self.sh.col_left(self.cols.0)) as f32) * self.k
+        let left = self.xs.first().copied().unwrap_or(0.0);
+        let right = self.xs.last().copied().unwrap_or(left);
+        left + right - plain
     }
     fn y(&self, row: u32) -> f32 {
         if row >= self.rows.0 && row <= self.rows.1 + 1 {
@@ -884,8 +895,9 @@ impl Block<'_> {
         y0 + ((self.sh.row_top(row) - self.sh.row_top(self.rows.0)) as f32) * self.k
     }
     fn rect(&self, r: RangeRef) -> (f32, f32, f32, f32) {
-        let (x0, y0) = (self.x(r.start.col), self.y(r.start.row));
-        (x0, y0, self.x(r.end.col.saturating_add(1)) - x0, self.y(r.end.row.saturating_add(1)) - y0)
+        let (xa, y0) = (self.x(r.start.col), self.y(r.start.row));
+        let (xb, y1) = (self.x(r.end.col.saturating_add(1)), self.y(r.end.row.saturating_add(1)));
+        (xa.min(xb), y0, (xb - xa).abs(), y1 - y0)
     }
     fn range(&self) -> RangeRef {
         RangeRef::new(CellRef::new(self.rows.0, self.cols.0), CellRef::new(self.rows.1, self.cols.1))
@@ -952,8 +964,9 @@ fn draw_block(pg: &mut Page, b: &Block, gridlines: bool, cf: &mut Option<crate::
     if gridlines {
         let grey = [0xB0, 0xB0, 0xB0];
         let lw = (0.35 * b.scale).clamp(0.1, 0.5);
-        for x in &b.xs {
-            pg.stroke_line(*x, by, *x, by + bh, lw, grey);
+        for col in b.cols.0..=b.cols.1.saturating_add(1) {
+            let x = b.x(col);
+            pg.stroke_line(x, by, x, by + bh, lw, grey);
         }
         for y in &b.ys {
             pg.stroke_line(bx, *y, bx + bw, *y, lw, grey);
@@ -1500,7 +1513,9 @@ fn draw_headings(pg: &mut Page, b: &Block, col_heads: bool, row_heads: bool, at:
     if col_heads {
         let y = at.1;
         for col in b.cols.0..=b.cols.1 {
-            let (x0, x1) = (b.x(col), b.x(col + 1));
+            let (xa, x1) = (b.x(col), b.x(col + 1));
+            let x0 = xa.min(x1);
+            let x1 = xa.max(x1);
             if x1 - x0 <= 0.0 {
                 continue;
             }
@@ -1575,7 +1590,7 @@ fn make_block<'a>(wb: &'a Workbook, si: usize, sh: &'a Sheet, rows: (u32, u32), 
         acc += sh.row_height(r) * k;
         ys.push(acc);
     }
-    Block { wb, si, sh, rows, cols, xs, ys, k, scale: lay.scale }
+    Block { wb, si, sh, rows, cols, xs, ys, k, scale: lay.scale, mirror: sh.right_to_left }
 }
 
 /// Segments of a page along one axis: repeated titles (before the band) then the band.
@@ -2417,6 +2432,39 @@ mod tests {
         }
     }
 
+    /// A right-to-left sheet prints mirrored: column A lands on the right, and the cell's own text
+    /// still runs left to right inside its box (Excel mirrors the layout, not the glyphs).
+    #[test]
+    fn a_right_to_left_sheet_prints_mirrored() {
+        /// The x a text item is drawn at: the 5th number of the `Tm` that precedes its `Tj`.
+        fn text_x(pdf: &[u8], text: &str) -> Option<f32> {
+            let s = String::from_utf8_lossy(pdf);
+            let mut x = None;
+            for line in s.lines() {
+                let f: Vec<&str> = line.split_whitespace().collect();
+                if f.len() == 7 && f[6] == "Tm" {
+                    x = f[4].parse::<f32>().ok();
+                }
+                if line.contains(&format!("({text}) Tj")) {
+                    return x;
+                }
+            }
+            None
+        }
+        fn printed(s: &mut Session) -> Vec<u8> {
+            let r = s.execute("file.exportPdf", json!({})).unwrap();
+            crate::io::base64_decode(r["base64"].as_str().unwrap()).unwrap()
+        }
+        let mut s = s();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["ALPHA", "BETA"]]})).unwrap();
+        let ltr = printed(&mut s);
+        let (a, b) = (text_x(&ltr, "ALPHA").expect("ALPHA printed"), text_x(&ltr, "BETA").expect("BETA printed"));
+        assert!(a < b, "left to right: column A is left of B ({a} vs {b})");
+        s.execute("view.rightToLeft", json!({"on": true})).unwrap();
+        let rtl = printed(&mut s);
+        let (a, b) = (text_x(&rtl, "ALPHA").expect("ALPHA printed"), text_x(&rtl, "BETA").expect("BETA printed"));
+        assert!(a > b, "mirrored: column A is right of B ({a} vs {b})");
+    }
     /// A Cyrillic and Greek cell is embedded when a face covers it; the export names the font it
     /// used. Skipped honestly when the machine has no such face.
     #[test]
