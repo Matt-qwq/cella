@@ -255,6 +255,9 @@ pub struct ChartData {
     /// The chart area's fill, resolved; `None` paints the white default.
     #[serde(default)]
     pub area_fill: Option<Rgba>,
+    /// The plot area's own fill, resolved; `None` shows the chart's.
+    #[serde(default)]
+    pub plot_fill: Option<Rgba>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

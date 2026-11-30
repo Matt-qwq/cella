@@ -92,7 +92,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Chart Properties",
             ["Chart Design"],
             None,
-            "{chart?: id, type?, title?, areaFill?: hex|none|null, titleFontSize?: 1..400, titleBold?: bool|null, titleItalic?: bool|null, titleTypeface?: string|null, titleColor?: hex|none|null (a null clears that field: the title's own font, c:title/c:tx/c:rich), legend?: none|bottom|top|left|right, dataLabels?, gridlines?, dataTable?: bool, dataTableKeys?: bool, dataTableHorizontalBorder?: bool, dataTableVerticalBorder?: bool, dataTableOutline?: bool, quartiles?: exclusive|inclusive, style?, xTitle?, yTitle?, at?, width?, height?, dx?, dy?}",
+            "{chart?: id, type?, title?, areaFill?: hex|none|null, plotFill?: hex|none|null, titleFontSize?: 1..400, titleBold?: bool|null, titleItalic?: bool|null, titleTypeface?: string|null, titleColor?: hex|none|null (a null clears that field: the title's own font, c:title/c:tx/c:rich), legend?: none|bottom|top|left|right, dataLabels?, gridlines?, dataTable?: bool, dataTableKeys?: bool, dataTableHorizontalBorder?: bool, dataTableVerticalBorder?: bool, dataTableOutline?: bool, quartiles?: exclusive|inclusive, style?, xTitle?, yTitle?, at?, width?, height?, dx?, dy?}",
             has_doc,
             chart_set
         ),
@@ -986,6 +986,14 @@ fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
         }
         if let Some(t) = p.get("title") {
             c.title = t.as_str().map(str::to_string);
+        }
+        if let Some(v) = p.get("plotFill") {
+            c.plot_fill = match v.as_str() {
+                Some(s) if !s.is_empty() && !s.eq_ignore_ascii_case("none") => {
+                    Some(Color::from_hex(s).ok_or_else(|| bad("chart.set", "plotFill is not a colour"))?)
+                }
+                _ => None,
+            };
         }
         if let Some(v) = p.get("areaFill") {
             c.area_fill = match v.as_str() {

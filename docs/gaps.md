@@ -789,6 +789,13 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   `a_minor_unit_spaces_the_minor_gridlines`, `a_minor_unit_is_read_written_and_patched`,
   `a_regenerated_part_writes_the_minor_unit` and
   `a_minor_unit_is_set_on_a_value_axis_and_on_a_date_axis`.
+- **Landed 11-30 (the plot area's fill):** `Chart.plot_fill` models `c:plotArea/c:spPr`'s solid fill — read
+  from the plot area itself (never confused with the chart space's), written after the data table in
+  CT_PlotArea order, patched in place, set from `chart.set {plotFill}`, offered as the pane's **Plot
+  area fill** row and painted as a rectangle under the gridlines and the series. Tests:
+  `a_plot_area_fill_paints_the_plot_not_the_whole_chart`,
+  `a_plot_area_fill_is_set_cleared_and_saved` and
+  `a_plot_area_fill_is_read_from_the_plot_area_and_patched_in_place`.
 - **Landed 11-30 (the chart area's fill):** `Chart.area_fill` models `c:chartSpace/c:spPr`'s solid fill,
   read from the chart space (a plot area's own `spPr` is not confused with it), written after the
   chart in schema order, patched in place when it changes (a gradient or picture fill is replaced
@@ -796,9 +803,10 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   the top of the Format pane's Chart Area section, and painted as the chart's background instead of
   the default white. Tests: `a_chart_area_fill_paints_the_background`,
   `a_chart_area_fill_is_set_cleared_and_saved` and `a_chart_area_fill_patches_the_chartspace_shape`.
-- **Missing:** an element-level pane for the rest of the **chart** elements (the chart's own font is in;
-  axis titles' fonts, the chart-area and plot-area fill are not — a shape's and a picture's own pane
-  landed 11-14, `5fef0b6`); a ribbon button and file dialog for the two template commands (they are
+- **Missing:** an element-level pane for the rest of the **chart** elements (the chart title's font
+  and both fills are in; axis titles' fonts and gridline/tick-label formatting are not — a shape's and
+  a picture's own pane landed 11-14, `5fef0b6`); a ribbon button and file dialog for the two template
+  commands (they are
   reachable through the control channel, CLI and MCP today); a data table under a date axis prints
   its own category row, so its labels stay per slot rather than per tick.
 - **Evidence:** `Chart` (`crates/model/src/features.rs`) holds the option families above;

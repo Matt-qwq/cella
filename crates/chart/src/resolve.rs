@@ -395,5 +395,6 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
         label_font: label_font(chart.labels.font.as_ref(), &wb.theme),
         title_font: label_font(chart.title_font.as_ref(), &wb.theme),
         area_fill: rgba(&chart.area_fill, &wb.theme),
+        plot_fill: rgba(&chart.plot_fill, &wb.theme),
     }
 }

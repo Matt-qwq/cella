@@ -632,6 +632,7 @@ pub fn read_chart(root: &El) -> Option<Chart> {
         title: chart.child("title").and_then(rich_title),
         title_font: chart.child("title").and_then(read_title_font),
         area_fill: root.path(&["spPr", "solidFill"]).and_then(dml_color),
+        plot_fill: plot.path(&["spPr", "solidFill"]).and_then(dml_color),
         series,
         legend,
         data_labels,
@@ -1714,6 +1715,10 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Cha
     }
     if let Some(t) = &ch.data_table {
         s.push_str(&data_table_xml(t));
+    }
+    // CT_PlotArea: its own shape comes after the data table.
+    if let Some(fill) = ch.plot_fill.as_ref().and_then(|c| srgb(c, &wb.theme)) {
+        let _ = write!(s, "<c:spPr><a:solidFill>{fill}</a:solidFill></c:spPr>");
     }
     s.push_str("</c:plotArea>");
     if legend_pos_file(ch.legend).is_some() {

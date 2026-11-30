@@ -630,6 +630,7 @@ fn sanitize(d: &ChartData) -> ChartData {
         date_system: d.date_system,
         title_font: d.title_font.clone(),
         area_fill: d.area_fill,
+        plot_fill: d.plot_fill,
         series: d
             .series
             .iter()
@@ -1013,7 +1014,8 @@ impl ValAxis<'_> {
 }
 
 /// Draws gridlines, axis labels and the category axis line; returns the plot rectangle.
-fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis>, horizontal: bool, grid: GridSpans) -> Bx {
+#[allow(clippy::too_many_arguments)]
+fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis>, horizontal: bool, grid: GridSpans, fill: Option<Rgba>) -> Bx {
     let ls = LABEL_SIZE;
     let lh = ls * 1.4;
     let ylabels = y.labels();
@@ -1038,6 +1040,10 @@ fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis
         let plot = Bx { x: area.x + left, y: area.y + lh * 0.5, w: area.w - left - right, h: area.h - lh * 1.5 - 4.0 - lh * levels };
         if !plot.ok() {
             return plot;
+        }
+        // The plot area's own fill sits under the gridlines and the series.
+        if let Some(f) = fill {
+            ctx.rect(plot.x, plot.y, plot.w, plot.h, f, None);
         }
         // The label bands beside and below the plot are the axes; the series are drawn later, so a
         // bar or a marker on the edge still wins the click.
@@ -1234,6 +1240,10 @@ fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis
         let plot = Bx { x: area.x + left, y: area.y + band, w: area.w - left - right, h };
         if !plot.ok() {
             return plot;
+        }
+        // The plot area's own fill sits under the gridlines and the series.
+        if let Some(f) = fill {
+            ctx.rect(plot.x, plot.y, plot.w, plot.h, f, None);
         }
         ctx.hit_rect(Hit::AxisX, area.x, plot.y, plot.x - area.x, plot.h);
         ctx.hit_rect(Hit::AxisY, plot.x, plot.bottom(), plot.w, area.bottom() - plot.bottom());
@@ -1993,7 +2003,7 @@ fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, horizonta
         Some(a) if table.is_none() => CatAxis::Dated(date_tick_labels(chart, data, a), date_crossing(a, chart.x_axis.crosses)),
         _ => table_cat_axis(&table, &labels, &outer, chart.x_axis.crosses),
     };
-    let plot = frame(ctx, area, cat_axis, &y1, y2.as_ref(), horizontal, GridSpans::of(chart));
+    let plot = frame(ctx, area, cat_axis, &y1, y2.as_ref(), horizontal, GridSpans::of(chart), data.plot_fill);
     if !plot.ok() {
         return;
     }
@@ -2327,8 +2337,16 @@ fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     let fx = Fmt::new(chart.x_axis.number_format.as_deref().unwrap_or("General"));
     let fy = Fmt::new(chart.y_axis.number_format.as_deref().or_else(|| data.series.first().map(|s| s.number_format.as_str())).unwrap_or("General"));
     let y_axis = ValAxis { scale: ys, fmt: &fy, units: chart.y_axis.display_units, minor: chart.y_axis.minor_unit, crosses: chart.y_axis.crosses };
-    let plot =
-        frame(ctx, area, CatAxis::Numeric(xs, &fx, chart.x_axis.crosses, chart.x_axis.display_units), &y_axis, None, false, GridSpans::of(chart));
+    let plot = frame(
+        ctx,
+        area,
+        CatAxis::Numeric(xs, &fx, chart.x_axis.crosses, chart.x_axis.display_units),
+        &y_axis,
+        None,
+        false,
+        GridSpans::of(chart),
+        data.plot_fill,
+    );
     if !plot.ok() {
         return;
     }
@@ -2457,6 +2475,7 @@ fn histogram(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         None,
         false,
         GridSpans::of(chart),
+        data.plot_fill,
     );
     if !plot.ok() {
         return;
@@ -2520,6 +2539,7 @@ fn waterfall(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         None,
         false,
         GridSpans::of(chart),
+        data.plot_fill,
     );
     if !plot.ok() {
         return;
@@ -2887,6 +2907,7 @@ fn box_whisker(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         None,
         false,
         GridSpans::of(chart),
+        data.plot_fill,
     );
     if !plot.ok() {
         return;
@@ -2947,6 +2968,7 @@ fn stock(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         None,
         false,
         GridSpans::of(chart),
+        data.plot_fill,
     );
     if !plot.ok() {
         return;

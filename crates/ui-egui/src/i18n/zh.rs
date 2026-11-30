@@ -1577,6 +1577,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Data and Model" => "数据和模型",
         "Date:" => "日期：",
         "Date axis" => "日期轴",
+        "Plot area fill" => "绘图区填充",
         "Save as Template" => "另存为模板",
         "Apply Chart Template" => "应用图表模板",
         "Units" => "单位",

@@ -499,6 +499,13 @@ fn chart_area(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32) {
             app.run_or_alert("chart.set", json!({"chart": id, "areaFill": c}));
         }
     });
+    ui.horizontal(|ui| {
+        ui.label(tr(ui, "Plot area fill"));
+        let theme = app.session.active().map(|d| d.wb.theme.clone()).unwrap_or_default();
+        if let Some(c) = colour_choice(ui, &theme, chart.plot_fill, tr(ui, "Automatic")) {
+            app.run_or_alert("chart.set", json!({"chart": id, "plotFill": c}));
+        }
+    });
     ui.collapsing(tr(ui, "Chart Title"), |ui| {
         let field = egui::Id::new(("cella.chart_title", id));
         if let Some(title) = crate::widgets::committed_text(ui, field, chart.title.as_deref().unwrap_or(""), None) {

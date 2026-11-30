@@ -1138,6 +1138,9 @@ pub struct Chart {
     /// The chart area's fill (`c:chartSpace/c:spPr/a:solidFill`); `None` is the white default.
     #[serde(default)]
     pub area_fill: Option<Color>,
+    /// The plot area's own fill (`c:plotArea/c:spPr/a:solidFill`); `None` shows the chart's.
+    #[serde(default)]
+    pub plot_fill: Option<Color>,
     pub series: Vec<Series>,
     pub legend: LegendPos,
     pub data_labels: bool,

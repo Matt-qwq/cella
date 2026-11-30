@@ -316,6 +316,25 @@ fn an_axis_edit_is_patched_into_the_part_and_keeps_what_it_does_not_model() {
 }
 
 #[test]
+fn a_plot_area_fill_is_read_from_the_plot_area_and_patched_in_place() {
+    let (mut wb, _rep) = read_xlsx(&rich_fixture()).unwrap();
+    {
+        let sheet = Arc::make_mut(&mut wb.sheets[0]);
+        let c = &mut sheet.charts[0];
+        // The fixture's plot area is filled with a theme slot; it is not the chart area's shape.
+        assert!(c.plot_fill.is_some(), "the plot area's own spPr is read");
+        assert!(c.area_fill.is_none(), "and not mistaken for the chart space's");
+        c.plot_fill = Some(cella_model::Color::rgb(0xE6, 0xF0, 0xFA));
+    }
+    let back = write_xlsx(&wb).unwrap();
+    let part = part_of(&back);
+    assert!(part.contains("<c:spPr><a:solidFill><a:srgbClr val=\"E6F0FA\"/></a:solidFill></c:spPr>"), "{part}");
+    assert!(part.contains("chartSpaceThing"), "the rest of the part is untouched: {part}");
+    let (again, _rep) = read_xlsx(&back).unwrap();
+    assert!(again.sheets[0].charts[0].plot_fill.is_some(), "the new fill reads back");
+}
+
+#[test]
 fn a_chart_area_fill_patches_the_chartspace_shape() {
     let (mut wb, _rep) = read_xlsx(&rich_fixture()).unwrap();
     {
