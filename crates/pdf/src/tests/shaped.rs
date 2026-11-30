@@ -176,8 +176,8 @@ fn a_ligature_extracts_as_all_of_its_characters() {
     let cids = shown_cids(&content);
     assert_eq!(cids.len(), 2);
     {
-        let font = doc.font.borrow();
-        let font = font.as_ref().expect("the face was set");
+        let font = doc.faces.borrow();
+        let font = font.first().expect("the face was set");
         assert_eq!(font.cid_text[cids[0] as usize - 1].as_deref(), Some("Ā"));
         assert_eq!(font.cid_text[cids[1] as usize - 1].as_deref(), Some("fi"), "the ligature carries both characters");
         assert_eq!(font.cid_src[cids[1] as usize - 1], ligature.id);
@@ -211,8 +211,8 @@ fn an_rtl_run_is_drawn_in_visual_order() {
     let (doc, content) = shaped_page(&face, text, Direction::Auto);
     let cids = shown_cids(&content);
     {
-        let font = doc.font.borrow();
-        let font = font.as_ref().expect("the face was set");
+        let font = doc.faces.borrow();
+        let font = font.first().expect("the face was set");
         let drawn: Vec<u16> = cids.iter().map(|cid| font.cid_src[*cid as usize - 1]).collect();
         let expected: Vec<u16> = shaped.glyphs().map(|g| g.id).collect();
         assert_eq!(drawn, expected, "the content stream follows the shaper's visual order");
@@ -234,8 +234,8 @@ fn a_right_to_left_base_direction_mirrors_neutral_text() {
     let face = script_face!(cella_core::fonts::Script::Arabic);
     let (doc, content) = shaped_page(&face, "(", Direction::Rtl);
     let cids = shown_cids(&content);
-    let font = doc.font.borrow();
-    let font = font.as_ref().expect("the face was set");
+    let font = doc.faces.borrow();
+    let font = font.first().expect("the face was set");
     let drawn = font.cid_src[cids[0] as usize - 1];
     assert_ne!(drawn, face.glyph('('));
     assert_eq!(drawn, face.glyph(')'), "an opening bracket is mirrored in a right-to-left paragraph");
@@ -253,8 +253,8 @@ fn a_multi_glyph_cluster_extracts_once_and_spans_its_whole_advance() {
     let (doc, content) = shaped_page(&face, text, Direction::Ltr);
     let cids = shown_cids(&content);
     {
-        let font = doc.font.borrow();
-        let font = font.as_ref().expect("the face was set");
+        let font = doc.faces.borrow();
+        let font = font.first().expect("the face was set");
         // Exactly one CID carries the cluster's text, and it is the leftmost glyph.
         assert_eq!(font.cid_text[cids[0] as usize - 1].as_deref(), Some("नि"));
         assert!(font.cid_text[cids[1] as usize - 1].is_none(), "the base must not repeat the text");
@@ -266,8 +266,8 @@ fn a_multi_glyph_cluster_extracts_once_and_spans_its_whole_advance() {
     }
     // The positions still match the shaper's pen.
     {
-        let borrow = doc.font.borrow();
-        let font = borrow.as_ref().expect("the face was set");
+        let borrow = doc.faces.borrow();
+        let font = borrow.first().expect("the face was set");
         let widths = width_table(font);
         let drawn = placement(&content, size, &widths);
         let expected = shaper_positions(&shaped);
@@ -290,8 +290,8 @@ fn a_glyph_that_extracts_differently_gets_its_own_cid() {
     let (doc, content) = shaped_page(&face, text, Direction::Ltr);
     let cids = shown_cids(&content);
     {
-        let font = doc.font.borrow();
-        let font = font.as_ref().expect("the face was set");
+        let font = doc.faces.borrow();
+        let font = font.first().expect("the face was set");
         let mut by_source: std::collections::BTreeMap<u16, usize> = std::collections::BTreeMap::new();
         for cid in &cids {
             *by_source.entry(font.cid_src[*cid as usize - 1]).or_default() += 1;
@@ -321,8 +321,8 @@ fn a_thai_mark_is_raised_without_advancing() {
     let (doc, content) = shaped_page(&face, text, Direction::Ltr);
     let cids = shown_cids(&content);
     {
-        let font = doc.font.borrow();
-        let font = font.as_ref().expect("the face was set");
+        let font = doc.faces.borrow();
+        let font = font.first().expect("the face was set");
         assert_eq!(font.cid_text[cids[0] as usize - 1].as_deref(), Some("ก่"));
         assert!(font.cid_text[cids[1] as usize - 1].is_none());
         assert_eq!(font.cid_width[cids[1] as usize - 1], 0, "a mark adds no width");

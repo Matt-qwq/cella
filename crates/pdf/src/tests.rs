@@ -6,6 +6,9 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 fn rfind(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).rposition(|w| w == needle)
 }
+fn count(hay: &[u8], needle: &[u8]) -> usize {
+    hay.windows(needle.len()).filter(|w| *w == needle).count()
+}
 
 /// Parses the xref table back and checks each in-use entry points at `N 0 obj`.
 fn check_xref(pdf: &[u8]) -> usize {
@@ -385,11 +388,21 @@ fn cjk_text_is_not_replaced_by_question_marks() {
     let pdf = doc.finish();
     check_xref(&pdf);
     assert!(find(&pdf, b"(????) Tj").is_none(), "CJK text written as question marks");
-    assert!(find(&pdf, b"<7B7E5B576E055355> Tj").is_some());
     assert!(find(&pdf, b"(No. ) Tj").is_some());
-    assert!(find(&pdf, b"<7F1653F7> Tj").is_some());
     assert!(find(&pdf, b"( 2) Tj").is_some());
-    assert!(find(&pdf, b"/Encoding /UniGB-UTF16-H").is_some());
+    if cella_core::fonts::resolve_for_char('签').is_ok() {
+        // A CJK face is installed: the document resolves it on demand and embeds it, so the text
+        // maps back through the subset's `ToUnicode` instead of a predefined CID font.
+        assert!(find(&pdf, b"/FontFile2").is_some(), "the CJK face is embedded");
+        assert!(find(&pdf, b"/ToUnicode").is_some());
+        assert!(find(&pdf, b"<7B7E>").is_some(), "签 maps back from its glyph");
+        assert!(find(&pdf, b"<7F16>").is_some(), "编 maps back from its glyph");
+    } else {
+        // No CJK face on this machine: the predefined CID font carries the text.
+        assert!(find(&pdf, b"<7B7E5B576E055355> Tj").is_some());
+        assert!(find(&pdf, b"<7F1653F7> Tj").is_some());
+        assert!(find(&pdf, b"/Encoding /UniGB-UTF16-H").is_some());
+    }
     // Measured as full-width glyphs, matching the CID font's default width.
     assert_eq!(text_width(Font::Helvetica, 10.0, "签字"), 20.0);
 }
@@ -454,14 +467,35 @@ fn mixed_text_keeps_winansi_runs_in_the_standard_font() {
     assert!(find(&pdf, b"<0001> Tj").is_some());
     assert!(find(&pdf, b"/BaseFont /Helvetica /Encoding /WinAnsiEncoding").is_some());
 }
-
 #[test]
 fn a_character_the_font_lacks_keeps_the_cid_fallback() {
-    // The synthetic font maps Ж but not अ: that run falls back to the predefined CID font.
+    // The synthetic font maps Ж but not अ: one item gets the face covering most of it (Ж), and the
+    // character that face cannot set keeps the predefined CID font.
     let pdf = embedded_pdf("Жअ");
     assert!(find(&pdf, b"<0001> Tj").is_some());
     assert!(find(&pdf, b"<0905> Tj").is_some(), "uncovered text keeps the UTF-16 CID font");
     assert!(find(&pdf, b"/Encoding /UniGB-UTF16-H").is_some());
+}
+
+/// A second script gets an embedded face of its own: the document carries one subset per script,
+/// which is what a workbook mixing Chinese with Arabic needs.
+#[test]
+fn a_second_script_gets_its_own_embedded_face() {
+    if cella_core::fonts::resolve_for_char('अ').is_err() {
+        eprintln!("skipped: no Devanagari face installed");
+        return;
+    }
+    let face = Face::parse(crate::testfont::basic().build()).expect("the synthetic font parses");
+    let mut doc = PdfDoc::new();
+    doc.set_font(face);
+    let p = doc.add_page(300.0, 200.0);
+    p.text(10.0, 20.0, 12.0, Font::Helvetica, [0, 0, 0], "Ж");
+    p.text(10.0, 40.0, 12.0, Font::Helvetica, [0, 0, 0], "अ");
+    let pdf = doc.finish();
+    check_xref(&pdf);
+    assert_eq!(count(&pdf, b"/FontFile2"), 2, "one embedded subset per script");
+    assert_eq!(count(&pdf, b"/ToUnicode"), 2, "each subset maps its glyphs back");
+    assert!(find(&pdf, b"<0905>").is_some(), "अ maps back through the second face's CMap");
 }
 
 #[test]

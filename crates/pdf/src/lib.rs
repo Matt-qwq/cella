@@ -300,8 +300,13 @@ pub fn win_ansi(c: char) -> u8 {
 const CID_FONT: usize = Font::ALL.len();
 /// Index of the embedded TrueType subset in a page's font flags.
 const EMBED_FONT: usize = CID_FONT + 1;
-/// Number of font resources a page can use.
-const FONT_SLOTS: usize = EMBED_FONT + 1;
+/// Embedded faces a document can carry: one per script it draws. A workbook with Chinese and
+/// Arabic needs two, because no single face covers both.
+const MAX_FACES: usize = 4;
+
+/// Number of font resources a page can use: the standard fonts, the predefined CID font, and one
+/// slot per embedded face (slot `EMBED_FONT + k` is face `k`).
+const FONT_SLOTS: usize = EMBED_FONT + MAX_FACES;
 /// Most characters one embedded font maps (a `CIDFontType2` numbers glyphs with two bytes).
 const MAX_EMBEDDED_GLYPHS: usize = 65_534;
 /// Most glyphs one text item may shape to. The shaping engine accepts strings up to its own
@@ -735,10 +740,10 @@ pub struct Page {
     images: Vec<ImageData>,
     links: Vec<LinkAnnotation>,
     depth: u32,
-    /// Set when a run was drawn with the embedded font (its objects are only then written).
-    embedded_used: bool,
-    /// The document's embedded font: glyph ids are handed out as text is drawn.
-    font: Rc<RefCell<Option<FontUse>>>,
+    /// Which embedded faces this page drew with (their objects are only then written).
+    faces_used: [bool; MAX_FACES],
+    /// The document's embedded faces: glyph ids are handed out as text is drawn.
+    faces: Rc<RefCell<Vec<FontUse>>>,
 }
 
 /// Most bytes of content per page before further drawing is dropped (keeps hostile inputs from
@@ -1024,41 +1029,47 @@ impl Page {
             // The synthetic bold strokes the glyphs with the text colour: same paint, wider pen.
             s.push_str(&format!("{}\n", rgb_op(color, true)));
         }
-        let shared = Rc::clone(&self.font);
+        let shared = Rc::clone(&self.faces);
+        // The face this item needs: the one covering its script, resolved on demand (a document with
+        // Chinese and Arabic carries two).
+        let face = self.face_for(text);
         // Plain WinAnsi text is written in stored order (byte for byte as it always was): a
         // standard font has no layout features, so shaping it could not change a glyph.
         let shaped = if plain_ltr(text, direction) {
             None
         } else {
             match shared.try_borrow_mut() {
-                Ok(mut bank) => bank.as_mut().and_then(|f| f.shape(text, direction, size_pt)),
+                Ok(mut bank) => face.and_then(|k| bank.get_mut(k)).and_then(|f| f.shape(text, direction, size_pt)),
                 Err(_) => None,
             }
         };
         match shaped {
             Some(shaped) => {
                 let mut used = [false; FONT_SLOTS];
-                let mut embedded = false;
+                let mut faces = [false; MAX_FACES];
                 let mut drew = false;
                 if let Ok(mut bank) = shared.try_borrow_mut()
-                    && let Some(font_use) = bank.as_mut()
+                    && let Some(k) = face
+                    && let Some(font_use) = bank.get_mut(k)
                 {
                     let mut enc = Encoder::new(size_pt);
-                    emit_shaped(&mut enc, &shaped, text, size_pt, font, font_use, &mut used, &mut embedded, synthesis.bold);
+                    emit_shaped(&mut enc, &shaped, text, size_pt, font, font_use, &mut used, k, &mut faces, synthesis.bold);
                     s.push_str(&enc.finish());
                     drew = true;
                 }
                 if !drew {
                     // The face was already borrowed (a re-entrant call): keep the stored-order
                     // fallback rather than dropping the text.
-                    self.emit_unshaped(&mut s, text, size_pt, font, synthesis.bold);
+                    self.emit_unshaped(&mut s, text, size_pt, font, synthesis.bold, face);
                 }
                 for (u, f) in self.fonts.iter_mut().zip(used) {
                     *u |= f;
                 }
-                self.embedded_used |= embedded;
+                for (u, f) in self.faces_used.iter_mut().zip(faces) {
+                    *u |= f;
+                }
             }
-            None => self.emit_unshaped(&mut s, text, size_pt, font, synthesis.bold),
+            None => self.emit_unshaped(&mut s, text, size_pt, font, synthesis.bold, face),
         }
         s.push_str("ET");
         self.op(&s);
@@ -1068,13 +1079,13 @@ impl Page {
     /// the embedded subset when the document set one that covers them, and the predefined CID font
     /// otherwise. This is the path every plain (WinAnsi, LTR) string takes, and the fallback when
     /// shaping is unavailable.
-    fn emit_unshaped(&mut self, s: &mut String, text: &str, size: f32, font: Font, bold: bool) {
+    fn emit_unshaped(&mut self, s: &mut String, text: &str, size: f32, font: Font, bold: bool, face: Option<usize>) {
         let fi = font.index();
         let size_text = n(size);
         let mut stroked = false;
         let mut rest = text;
         while !rest.is_empty() {
-            let (class, end, glyphs) = self.next_run(rest);
+            let (class, end, glyphs) = self.next_run(rest, face);
             let end = end.clamp(1, rest.len());
             let (run, tail) = rest.split_at(end);
             // A run the embedded font could not map keeps the non-embedded CID fallback.
@@ -1086,8 +1097,10 @@ impl Page {
             if let Some(f) = self.fonts.get_mut(slot) {
                 *f = true;
             }
-            if slot == EMBED_FONT {
-                self.embedded_used = true;
+            if (EMBED_FONT..FONT_SLOTS).contains(&slot)
+                && let Some(f) = self.faces_used.get_mut(slot - EMBED_FONT)
+            {
+                *f = true;
             }
             // Only the embeddable/CID runs are faked: a standard font has a real bold face, and a
             // stroke on top of it would be a bold twice over.
@@ -1104,10 +1117,49 @@ impl Page {
         }
     }
 
+    /// The embedded face this text should be drawn with: the first face that covers every
+    /// character a standard font cannot set, else a newly resolved face (up to [`MAX_FACES`]).
+    /// `None` when no face can be found (the predefined CID font then carries the text).
+    fn face_for(&self, text: &str) -> Option<usize> {
+        let need: Vec<char> = text.chars().filter(|c| needs_cid(*c)).take(4096).collect();
+        let Ok(mut bank) = self.faces.try_borrow_mut() else { return None };
+        if need.is_empty() {
+            return (!bank.is_empty()).then_some(0);
+        }
+        // The face covering the most of this item's characters; a tie keeps the earlier face, so a
+        // document's own face wins over one resolved for a stray character.
+        let mut best: Option<(usize, usize)> = None;
+        for k in 0..bank.len() {
+            let covered = need.iter().filter(|c| cella_core::fonts::covers(bank[k].face.bytes().as_ref(), **c)).count();
+            if covered > best.map_or(0, |b| b.0) {
+                best = Some((covered, k));
+            }
+        }
+        if let Some((covered, k)) = best
+            && covered > 0
+        {
+            return Some(k);
+        }
+        // A script no current face covers: resolve one for the first such character.
+        for c in need {
+            if bank.iter().any(|f| cella_core::fonts::covers(f.face.bytes().as_ref(), c)) {
+                continue;
+            }
+            let Ok(file) = cella_core::fonts::resolve_for_char(c) else { continue };
+            let Ok(face) = Face::parse(file.data) else { continue };
+            if bank.len() >= MAX_FACES {
+                return Some(0);
+            }
+            bank.push(FontUse::new(face));
+            return Some(bank.len() - 1);
+        }
+        None
+    }
+
     /// Splits the next text run off `rest`: `(class, byte length, glyph ids)` where class 0 is a
     /// standard-font run, 1 an embedded-font run (with one glyph id per character) and 2 a run for
     /// the predefined CID font.
-    fn next_run(&self, rest: &str) -> (u8, usize, Vec<u16>) {
+    fn next_run(&self, rest: &str, face: Option<usize>) -> (u8, usize, Vec<u16>) {
         let Some(first) = rest.chars().next() else { return (0, 0, Vec::new()) };
         if !needs_cid(first) {
             let end = rest.char_indices().find(|(_, c)| needs_cid(*c)).map_or(rest.len(), |(i, _)| i);
@@ -1118,8 +1170,8 @@ impl Page {
         let mut glyphs = Vec::new();
         let mut end = rest.len();
         {
-            let mut bank = self.font.try_borrow_mut().ok();
-            if let Some(font) = bank.as_mut().and_then(|b| b.as_mut()) {
+            let mut bank = self.faces.try_borrow_mut().ok();
+            if let Some(font) = bank.as_mut().and_then(|b| face.and_then(|k| b.get_mut(k))) {
                 for (i, c) in rest.char_indices() {
                     if !needs_cid(c) {
                         end = i;
@@ -1181,7 +1233,9 @@ fn emit_shaped(
     font: Font,
     font_use: &mut FontUse,
     used: &mut [bool; FONT_SLOTS],
-    embedded: &mut bool,
+    // Which embedded face this is: its slot and its entry in the page's used set.
+    face_index: usize,
+    faces: &mut [bool; MAX_FACES],
     bold: bool,
 ) {
     let mut pen = 0.0f32; // the shaper's pen, in points from the text origin
@@ -1213,10 +1267,13 @@ fn emit_shaped(
                 pdf_pen += width;
                 pen += width;
             } else if let Some(cids) = embedded_cids(font_use, cluster, cluster_text, size) {
-                enc.font(EMBED_FONT);
+                let slot = EMBED_FONT + face_index;
+                enc.font(slot);
                 enc.synthetic_bold(bold);
-                used[EMBED_FONT] = true;
-                *embedded = true;
+                used[slot] = true;
+                if let Some(f) = faces.get_mut(face_index) {
+                    *f = true;
+                }
                 font_use.note_chars(cluster_text);
                 for (glyph, (cid, width_1000)) in cluster.iter().zip(cids) {
                     let width = points(width_1000, size);
@@ -1486,8 +1543,9 @@ pub struct Info {
 pub struct PdfDoc {
     pages: Vec<Page>,
     pub info: Info,
-    /// The face embedded for characters WinAnsiEncoding cannot set (see [`PdfDoc::set_font`]).
-    font: Rc<RefCell<Option<FontUse>>>,
+    /// The faces embedded for characters WinAnsiEncoding cannot set (see [`PdfDoc::set_font`]):
+    /// one per script the document draws, because no single face covers every script.
+    faces: Rc<RefCell<Vec<FontUse>>>,
 }
 
 /// PackBits-style run-length encoding (PDF `RunLengthDecode`).
@@ -1636,14 +1694,14 @@ impl PdfDoc {
     /// document that sets a font but only draws WinAnsi text is unchanged — the font program is
     /// written only when a page used it.
     pub fn set_font(&mut self, face: Face) {
-        if let Ok(mut slot) = self.font.try_borrow_mut() {
-            *slot = Some(FontUse::new(face));
+        if let Ok(mut bank) = self.faces.try_borrow_mut() {
+            *bank = vec![FontUse::new(face)];
         }
     }
 
     /// The embedded face, if any (for measuring text with [`text_width_with`]).
     pub fn embedded_face(&self) -> Option<Face> {
-        self.font.try_borrow().ok().and_then(|f| f.as_ref().map(|u| u.face.clone()))
+        self.faces.try_borrow().ok().and_then(|f| f.first().map(|u| u.face.clone()))
     }
 
     /// Adds a page of `width_pt` × `height_pt` points and returns it for drawing.
@@ -1658,8 +1716,8 @@ impl PdfDoc {
             images: Vec::new(),
             links: Vec::new(),
             depth: 0,
-            embedded_used: false,
-            font: Rc::clone(&self.font),
+            faces_used: [false; MAX_FACES],
+            faces: Rc::clone(&self.faces),
         });
         let i = self.pages.len() - 1;
         &mut self.pages[i]
@@ -1686,8 +1744,16 @@ impl PdfDoc {
                 *u |= *f;
             }
         }
-        // The embedded subset, built once: glyph ids were assigned while pages were drawn.
-        let embedded = if used[EMBED_FONT] { self.font.try_borrow().ok().and_then(|f| f.as_ref().and_then(|u| u.build().ok())) } else { None };
+        // One subset per embedded face, built once: glyph ids were assigned while pages were drawn.
+        let mut built: Vec<Option<BuiltFont>> = Vec::with_capacity(MAX_FACES);
+        if let Ok(bank) = self.faces.try_borrow() {
+            for k in 0..MAX_FACES {
+                built.push(if used[EMBED_FONT + k] { bank.get(k).and_then(|u| u.build().ok()) } else { None });
+            }
+        }
+        while built.len() < MAX_FACES {
+            built.push(None);
+        }
         // A subset that could not be built (a font that parsed but whose outlines are
         // inconsistent) leaves the slot as a standard font: every `/F` reference in a content
         // stream must resolve, so those runs print as garbage but the document stays a valid PDF.
@@ -1701,7 +1767,10 @@ impl PdfDoc {
                 // the subset could not be built).
                 next += match i {
                     CID_FONT => 3,
-                    EMBED_FONT if embedded.is_some() => 5 + u32::from(embedded.as_ref().is_some_and(BuiltFont::needs_cid_map)),
+                    EMBED_FONT..FONT_SLOTS => match built.get(i - EMBED_FONT).and_then(Option::as_ref) {
+                        Some(font) => 5 + u32::from(font.needs_cid_map()),
+                        None => 1,
+                    },
                     _ => 1,
                 };
             }
@@ -1739,8 +1808,8 @@ impl PdfDoc {
                     ));
                     continue;
                 }
-                if i == EMBED_FONT {
-                    match &embedded {
+                if (EMBED_FONT..FONT_SLOTS).contains(&i) {
+                    match built.get(i - EMBED_FONT).and_then(Option::as_ref) {
                         Some(font) => push_embedded_font(&mut objects, *id, font),
                         None => objects.push((*id, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec())),
                     }

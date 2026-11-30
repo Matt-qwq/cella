@@ -784,6 +784,18 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   through the same engine, and the chart layout measures them with the shaped width, so a label's
   box and its glyphs agree. Shape and text-box text is shaped and wrapped the same way (11-02),
   with the outline halo drawn per line. The PDF's `text_width` remains.
+- **Landed 11-30 (a face per script):** the PDF carries **one embedded face per script** it draws
+  (`FONT_SLOTS = EMBED_FONT + MAX_FACES`, four faces), so a workbook with Chinese and Arabic embeds
+  both instead of leaning on a predefined CID font for one of them. The face is chosen **per text item**
+  (a cell, a label): the one covering the most of its characters, ties keeping the earlier face, and a
+  face is resolved on demand (`cella_core::fonts::resolve_for_char`) when none covers a script. Slot
+  `EMBED_FONT + k` is face `k`, so face 0 keeps today's `/F` number and **single-script documents are
+  byte-identical** (the fast-path test still passes). Tests: `a_second_script_gets_its_own_embedded_face`
+  (two `/FontFile2`, two `/ToUnicode`, each CMap mapping its own script back), the CJK test now asserts
+  the embedded path when a face exists and the CID fallback when none does, and
+  `a_character_the_font_lacks_keeps_the_cid_fallback` pins the mixed-item fallback. **Limit:** one text
+  item mixing two scripts still gets one face (the other falls back); per-run splitting is the next step
+  if it matters.
 - **Landed 11-30 (the mirrored tab bar):** a sheet with `right_to_left` set mirrors its **tab bar** —
   navigation buttons at the right end, tabs running right to left, the new-sheet button at the left end,
   the horizontal scrollbar's track ending where the grid does on the other side, and a drag counted
@@ -796,8 +808,8 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   fills, data bars, conditional formats, floating objects and charts follow it without a second code
   path. `a_right_to_left_sheet_prints_mirrored` pins it: two cells swap sides between `rightToLeft`
   off and on (it fails without the transform, measured).
-- **Still missing:** CJK and Arabic in one document (no single face covers both), fonts shipped per
-  platform, per-run font fallback, and shaped *measurement* in the PDF's `text_width`; CFF/OTF
+- **Still missing:** fonts shipped per platform, per-run fallback inside one text item, and shaped
+  *measurement* in the PDF's `text_width`; CFF/OTF
   (`CIDFontType0`) and TTC faces past index 0 are not embedded; a mixed-direction line cannot extract back
   to source order through an extractor that re-applies the UBA (documented, not fixable in the file for
   Xpdf 4.00). Mirrored printing and the mirrored tab bar landed 11-30.
