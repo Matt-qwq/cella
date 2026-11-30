@@ -236,8 +236,10 @@ fn value_text(v: &Value) -> String {
 /// the outer levels of a multi-level axis: a category range wider than a column of values (or
 /// taller than a row of values) groups its innermost labels, year beside month. Each outer level
 /// has one entry per category, non-empty where a group starts, as the cells are.
-fn category_table(wb: &Workbook, sheet: usize, formula: &str, values: &str) -> (Vec<String>, Vec<Vec<String>>) {
+fn category_table(wb: &Workbook, sheet: usize, formula: &str, values: &str) -> (Vec<String>, Vec<Vec<String>>, Vec<Option<f64>>) {
     let vals = eval_list(wb, sheet, formula);
+    // The cells' own numbers: a date axis places its points by these serials.
+    let numbers: Vec<Option<f64>> = vals.iter().map(to_num).collect();
     let cells: Option<(usize, RangeRef)> = parse_ref(wb, sheet, formula);
     let src = cells.and_then(|(sh, r)| wb.sheet(sh).map(|s| (s, r)));
     let texts: Vec<String> = vals
@@ -257,22 +259,25 @@ fn category_table(wb: &Workbook, sheet: usize, formula: &str, values: &str) -> (
             value_text(v)
         })
         .collect();
-    let Some((_, r)) = src else { return (texts, vec![]) };
+    let Some((_, r)) = src else { return (texts, vec![], numbers) };
     let value_range = parse_ref(wb, sheet, values).map(|(_, r)| r);
-    let Some(levels) = category_levels(&r, value_range.as_ref()) else { return (texts, vec![]) };
+    let Some(levels) = category_levels(&r, value_range.as_ref()) else { return (texts, vec![], numbers) };
     let (w, h) = (r.width().max(1) as usize, r.height().max(1) as usize);
     if texts.len() != w.saturating_mul(h) {
-        return (texts, vec![]); // truncated or not a plain block: a flat list
+        return (texts, vec![], numbers); // truncated or not a plain block: a flat list
     }
     let at = |row: usize, col: usize| texts.get(row * w + col).cloned().unwrap_or_default();
     let column = |c: usize| (0..h).map(|row| at(row, c)).collect::<Vec<String>>();
     let row = |rr: usize| (0..w).map(|c| at(rr, c)).collect::<Vec<String>>();
+    // A multi-level axis is a text axis: its dates (if the cells are numbers) would not line up with
+    // the grouped labels, so it keeps the slot layout and reports none.
     let outer = levels.outer as usize;
-    if levels.by_columns {
+    let (labels, outer_levels): (Vec<String>, Vec<Vec<String>>) = if levels.by_columns {
         (column(w - 1), (1..=outer).filter_map(|k| (w - 1).checked_sub(k)).map(column).collect())
     } else {
         (row(h - 1), (1..=outer).filter_map(|k| (h - 1).checked_sub(k)).map(row).collect())
-    }
+    };
+    (labels, outer_levels, vec![])
 }
 
 /// Whether `t` names a defined name seen from `sheet` (`Name`, or `Sheet1!Name` looked up on
@@ -327,6 +332,7 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
     let mut series = Vec::new();
     let mut categories: Option<Vec<String>> = None;
     let mut category_levels = Vec::new();
+    let mut category_dates: Vec<Option<f64>> = Vec::new();
     for (i, s) in chart.series.iter().take(MAX_SERIES).enumerate() {
         let values = nums(wb, sheet, &s.values);
         let name = s.name.as_deref().map(|n| series_name(wb, sheet, n)).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Series{}", i + 1));
@@ -341,10 +347,11 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
         if categories.is_none()
             && let Some(f) = &s.categories
         {
-            let (c, outer) = category_table(wb, sheet, f, &s.values);
+            let (c, outer, dates) = category_table(wb, sheet, f, &s.values);
             if !c.is_empty() {
                 categories = Some(c);
                 category_levels = outer;
+                category_dates = dates;
             }
         }
         let sizes = s.bubble_sizes.as_deref().map(|f| nums(wb, sheet, f));
@@ -378,5 +385,13 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
     let n = series.iter().map(|s| s.values.len()).max().unwrap_or(0);
     let categories = categories.unwrap_or_else(|| (1..=n).map(|i| i.to_string()).collect());
     let palette = default_palette(&wb.theme, n.min(PALETTE_CYCLE));
-    ChartData { categories, category_levels, series, palette, label_font: label_font(chart.labels.font.as_ref(), &wb.theme) }
+    ChartData {
+        categories,
+        category_levels,
+        category_dates,
+        date_system: wb.date_system,
+        series,
+        palette,
+        label_font: label_font(chart.labels.font.as_ref(), &wb.theme),
+    }
 }

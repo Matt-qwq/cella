@@ -4,11 +4,11 @@ use std::collections::HashSet;
 use std::f32::consts::{PI, TAU};
 
 use cella_model::{
-    AxisCrossing, AxisOptions, Chart, ChartKind, DisplayUnits, ErrorBarDirection, ErrorBarKind, Gridlines, LabelOptions, LabelPosition, LegendPos,
-    LineDash, QuartileMethod, Theme, TrendlineKind,
+    AxisCrossing, AxisOptions, AxisTimeUnit, Chart, ChartKind, DisplayUnits, ErrorBarDirection, ErrorBarKind, Gridlines, LabelOptions, LabelPosition,
+    LegendPos, LineDash, QuartileMethod, Theme, TrendlineKind,
 };
 
-use crate::axis::{Fmt, Scale, axis_scale, clean, fixed_scale, format_number};
+use crate::axis::{DateAxis, Fmt, Scale, axis_scale, clean, fixed_scale, format_number, format_serial};
 use crate::resolve::{MAX_POINTS, MAX_SERIES, MAX_TRENDLINES, series_color};
 use crate::trend::{auto_name, fit_trendline, moving_average};
 use crate::{
@@ -610,6 +610,8 @@ fn sanitize(d: &ChartData) -> ChartData {
         palette: d.palette.iter().take(MAX_POINTS).copied().collect(),
         categories: d.categories.iter().take(MAX_POINTS).cloned().collect(),
         category_levels: d.category_levels.iter().take(3).map(|l| l.iter().take(MAX_POINTS).cloned().collect()).collect(),
+        category_dates: d.category_dates.iter().take(MAX_POINTS).map(|v| v.filter(|n| n.is_finite())).collect(),
+        date_system: d.date_system,
         series: d
             .series
             .iter()
@@ -898,6 +900,9 @@ enum CatAxis<'a> {
     /// A numeric category axis (a scatter chart's X): scale, format, where the value axis crosses
     /// it and the display units its labels are divided by.
     Numeric(Scale, &'a Fmt, AxisCrossing, Option<DisplayUnits>),
+    /// A **date axis**: the tick labels and their positions along the axis (0 = its minimum, 1 = its
+    /// maximum), and where the value axis crosses it (also a fraction).
+    Dated(Vec<(f32, String)>, f32),
 }
 
 /// The categories a category axis shows: `(first, end)`, 0-based and half-open. Explicit bounds
@@ -995,7 +1000,7 @@ fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis
         };
         let levels = match &cat {
             CatAxis::Labels(_, o, _) => o.len() as f32,
-            CatAxis::Numeric(..) | CatAxis::Table(..) => 0.0,
+            CatAxis::Numeric(..) | CatAxis::Table(..) | CatAxis::Dated(..) => 0.0,
         };
         let plot = Bx { x: area.x + left, y: area.y + lh * 0.5, w: area.w - left - right, h: area.h - lh * 1.5 - 4.0 - lh * levels };
         if !plot.ok() {
@@ -1040,6 +1045,26 @@ fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis
         match cat {
             // The table prints the labels and its own borders: nothing is drawn below the plot.
             CatAxis::Table(..) => {}
+            // A date axis: a gridline at every tick, a label where two do not collide, and the value
+            // axis where its crossing falls.
+            CatAxis::Dated(ticks, cross) => {
+                let maxw = ticks.iter().map(|(_, t)| ctx.tw(t, ls)).fold(0.0f32, f32::max);
+                let mut last = f32::NEG_INFINITY;
+                for (f, t) in ticks {
+                    let xx = plot.x + f * plot.w;
+                    if grid.x.major {
+                        ctx.vline(xx, plot.y, plot.bottom(), GRID, 0.75);
+                    }
+                    if xx - last >= maxw + 6.0 {
+                        let t = ctx.fit(t.as_str(), ls, plot.w * 0.6);
+                        ctx.text(xx, plot.bottom() + 3.0, t.as_str(), ls, TEXT, HAlign::Center, VAlign::Top);
+                        last = xx;
+                    }
+                }
+                let xx = plot.x + cross * plot.w;
+                ctx.vline(xx, plot.y, plot.bottom(), AXIS, 0.75);
+                ctx.hit_rect(Hit::AxisX, xx - 2.5, plot.y, 5.0, plot.h);
+            }
             CatAxis::Labels(l, outer, crosses) => {
                 let n = l.len().max(1);
                 let cw = plot.w / n as f32;
@@ -1119,12 +1144,40 @@ fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis
         }
         plot
     } else {
+        // A date axis down the left side: its ticks are dates, so their labels sit at their
+        // fractions rather than one per slot, and no outer level applies.
+        if let CatAxis::Dated(ticks, cross) = &cat {
+            let lw = (ticks.iter().map(|(_, t)| ctx.tw(t, ls)).fold(0.0f32, f32::max) + 6.0).min(area.w * 0.35);
+            let plot = Bx { x: area.x + lw.max(stub), y: area.y + 2.0, w: area.w - lw.max(stub) - 2.0, h: area.h - lh - 6.0 };
+            if !plot.ok() {
+                return plot;
+            }
+            ctx.hit_rect(Hit::AxisX, area.x, plot.y, plot.x - area.x, plot.h);
+            let mut last = f32::INFINITY;
+            for (f, t) in ticks {
+                let yy = plot.bottom() - f * plot.h;
+                if grid.x.major {
+                    ctx.hline(plot.x, plot.right(), yy, GRID, 0.75);
+                }
+                if last - yy >= lh {
+                    let t = ctx.fit(t, ls, lw - 6.0);
+                    ctx.text(plot.x - 4.0, yy, &t, ls, TEXT, HAlign::Right, VAlign::Middle);
+                    last = yy;
+                }
+            }
+            let yy = plot.bottom() - cross * plot.h;
+            ctx.hline(plot.x, plot.right(), yy, AXIS, 0.75);
+            ctx.hit_rect(Hit::AxisX, plot.x, yy - 2.5, plot.w, 5.0);
+            return plot;
+        }
         let (labels, outer, crosses): (Vec<String>, &[Vec<String>], AxisCrossing) = match cat {
             CatAxis::Labels(l, o, c) => (l.to_vec(), o, c),
             // A bar chart's categories run down the plot, so its labels stay where the bars can be
             // read against them; the table below repeats the values.
             CatAxis::Table(l, _, c) => (l.to_vec(), &[], c),
             CatAxis::Numeric(..) => (vec![], &[], AxisCrossing::AutoZero),
+            // A date axis returned above; this arm keeps the match exhaustive.
+            CatAxis::Dated(..) => (vec![], &[], AxisCrossing::AutoZero),
         };
         let lw = (labels.iter().take(2000).map(|t| ctx.tw(t, ls)).fold(0.0f32, f32::max) + 6.0).min(area.w * 0.35);
         // Outer levels stand in columns left of the labels, each as wide as its longest name.
@@ -1858,14 +1911,25 @@ fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, horizonta
         .filter(|(i, _)| kinds.get(*i).is_some_and(|k| supports_trendline(*k)))
         .map(|(_, s)| max_forward(s))
         .fold(0.0, f64::max);
+    // A **date axis** places its points by their own dates. It runs the data's span (an explicit
+    // bound crops it as serial numbers), so no forecast slot is added; the categories need at least
+    // two distinct dates, else the axis stays a category axis.
+    let dates = if chart.x_axis.date {
+        DateAxis::of(data.category_dates.iter().take(ncat).filter_map(|v| *v).filter(|v| v.is_finite()), &chart.x_axis)
+    } else {
+        None
+    };
     // A category axis with explicit bounds shows only that range of categories (and empty slots
     // past the data, as Excel does): `(first, end)`, 0-based and half-open.
-    let (cat_lo, cat_hi) = category_window(&chart.x_axis, ncat);
+    let (cat_lo, cat_hi) = if dates.is_some() { (0, ncat) } else { category_window(&chart.x_axis, ncat) };
     let nshown = cat_hi.saturating_sub(cat_lo).max(1);
-    let ncat_slots = nshown.saturating_add(fwd.min(max_forward_slots(nshown)).ceil() as usize).min(MAX_CATS.max(nshown));
+    let ncat_slots =
+        if dates.is_some() { nshown } else { nshown.saturating_add(fwd.min(max_forward_slots(nshown)).ceil() as usize).min(MAX_CATS.max(nshown)) };
     // A reversed category axis mirrors the shown range; the labels follow their mirrored slot.
     let reversed = chart.x_axis.reversed;
-    let in_window = |j: usize| j >= cat_lo && j < cat_hi;
+    // A point outside a date axis's explicit bounds is not drawn, as Excel crops it.
+    let in_window =
+        |j: usize| j >= cat_lo && j < cat_hi && dates.is_none_or(|a| data.category_dates.get(j).copied().flatten().is_none_or(|v| a.holds(v)));
     // The canvas slot a shown category sits in (0 outside the shown range).
     let slot = |j: usize| -> usize {
         let k = j.clamp(cat_lo, cat_hi.saturating_sub(1)) - cat_lo;
@@ -1885,14 +1949,45 @@ fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, horizonta
         .map(|l| (0..ncat_slots).map(|p| cat_at(p).and_then(|c| l.get(c).cloned()).unwrap_or_default()).collect())
         .collect();
     let (area, table) = table_reserve(ctx, chart, data, area, ncat_slots);
-    let plot = frame(ctx, area, table_cat_axis(&table, &labels, &outer, chart.x_axis.crosses), &y1, y2.as_ref(), horizontal, GridSpans::of(chart));
+    let cat_axis = match dates {
+        // A data table prints its own category row, so it keeps that layout.
+        Some(a) if table.is_none() => CatAxis::Dated(date_tick_labels(chart, data, a), date_crossing(a, chart.x_axis.crosses)),
+        _ => table_cat_axis(&table, &labels, &outer, chart.x_axis.crosses),
+    };
+    let plot = frame(ctx, area, cat_axis, &y1, y2.as_ref(), horizontal, GridSpans::of(chart));
     if !plot.ok() {
         return;
     }
     let scale_of = |i: usize| -> Scale { if sec.get(i).copied().unwrap_or(false) { y2.as_ref().map(|a| a.scale).unwrap_or(*s1) } else { *s1 } };
     let cat_len = if horizontal { plot.h } else { plot.w };
-    let cw = cat_len / ncat_slots as f32;
-    let center = |j: usize| if horizontal { plot.bottom() - (slot(j) as f32 + 0.5) * cw } else { plot.x + (slot(j) as f32 + 0.5) * cw };
+    // A date axis spaces its points by date: a bar is as wide as the smallest gap between two dates,
+    // so clustered bars never overlap (on an evenly dated axis this is the slot width).
+    let cw = match dates {
+        Some(a) => {
+            let mut gap = f32::INFINITY;
+            let mut prev: Option<f32> = None;
+            for j in cat_lo..cat_hi {
+                let Some(v) = data.category_dates.get(j).copied().flatten().filter(|v| a.holds(*v)) else { continue };
+                let f = a.frac(v);
+                if let Some(p) = prev {
+                    gap = gap.min((f - p).abs());
+                }
+                prev = Some(f);
+            }
+            if gap.is_finite() && gap > 0.0 { (gap * cat_len).clamp(4.0, cat_len) } else { (cat_len / nshown.max(2) as f32).clamp(4.0, cat_len) }
+        }
+        None => cat_len / ncat_slots as f32,
+    };
+    // The centre of category `j`: its own date on a date axis, its slot otherwise.
+    let center = |j: usize| {
+        if let Some(a) = dates
+            && let Some(v) = data.category_dates.get(j).copied().flatten().filter(|v| a.holds(*v))
+        {
+            let f = a.frac(v);
+            return if horizontal { plot.bottom() - f * plot.h } else { plot.x + f * plot.w };
+        }
+        if horizontal { plot.bottom() - (slot(j) as f32 + 0.5) * cw } else { plot.x + (slot(j) as f32 + 0.5) * cw }
+    };
     let vpos = |v: f64, sc: &Scale| if horizontal { plot.x + sc.frac(v) * plot.w } else { plot.bottom() - sc.frac(v) * plot.h };
 
     // Column slots: each clustered series gets one, each stack group shares one.
@@ -1993,7 +2088,9 @@ fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, horizonta
                         let edge = point_line(s, j).map(|c| (c, 1.0));
                         let v = s.values.get(j).copied().flatten().unwrap_or(t - b);
                         if horizontal {
-                            let y = c + nslots * bw / 2.0 - (k + 1.0) * bw;
+                            // A bar centred on the axis's own first or last date is pulled inside the
+                            // plot rather than hanging half outside it.
+                            let y = (c + nslots * bw / 2.0 - (k + 1.0) * bw).clamp(plot.y, (plot.bottom() - bw).max(plot.y));
                             ctx.rect(lo, y, len, bw, fill, edge);
                             ctx.hit_rect(Hit::Series { index: i, point: Some(j) }, lo, y, len, bw);
                             if labels_on && let Some(text) = label_text(chart, data, s, j, None) {
@@ -2011,7 +2108,7 @@ fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, horizonta
                                 draw_label_colored(ctx, o, x, yc, &text, fill, color, label_style(s, j, data), ha, VAlign::Middle);
                             }
                         } else {
-                            let x = c - nslots * bw / 2.0 + k * bw;
+                            let x = (c - nslots * bw / 2.0 + k * bw).clamp(plot.x, (plot.right() - bw).max(plot.x));
                             ctx.rect(x, lo, bw, len, fill, edge);
                             ctx.hit_rect(Hit::Series { index: i, point: Some(j) }, x, lo, bw, len);
                             if labels_on && let Some(text) = label_text(chart, data, s, j, None) {
@@ -2120,11 +2217,30 @@ fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, horizonta
             continue;
         }
         let sc = scale_of(i);
-        let pts: Vec<(f64, f64)> = s.values.iter().take(ncat).enumerate().filter_map(|(j, v)| v.map(|v| ((j + 1) as f64, v))).collect();
-        // A reversed category axis mirrors the slot a category number sits in.
-        let lo = cat_lo as f64;
-        let cat_frac = |x: f64| if reversed { 1.0 - (x - 0.5 - lo) / ncat_slots as f64 } else { (x - 0.5 - lo) / ncat_slots as f64 };
-        let frac = |x: f64, y: f64| (cat_frac(x), (y - sc.min) / (sc.max - sc.min));
+        // On a date axis the trend is fitted and drawn against the dates themselves, so it passes
+        // through the points and stays straight in date space; on a category axis against 1..n.
+        let (pts, frac, window): (Vec<(f64, f64)>, Box<dyn Fn(f64, f64) -> (f64, f64)>, (f64, f64)) = match dates {
+            Some(a) => {
+                let pts: Vec<(f64, f64)> = s
+                    .values
+                    .iter()
+                    .take(ncat)
+                    .enumerate()
+                    .filter_map(|(j, v)| v.zip(data.category_dates.get(j).copied().flatten()).filter(|(_, x)| a.holds(*x)))
+                    .map(|(v, x)| (x, v))
+                    .collect();
+                let frac = move |x: f64, y: f64| (f64::from(a.frac(x)), (y - sc.min) / (sc.max - sc.min));
+                (pts, Box::new(frac), (a.min, a.max))
+            }
+            None => {
+                let pts: Vec<(f64, f64)> = s.values.iter().take(ncat).enumerate().filter_map(|(j, v)| v.map(|v| ((j + 1) as f64, v))).collect();
+                // A reversed category axis mirrors the slot a category number sits in.
+                let lo = cat_lo as f64;
+                let cat_frac = move |x: f64| if reversed { 1.0 - (x - 0.5 - lo) / ncat_slots as f64 } else { (x - 0.5 - lo) / ncat_slots as f64 };
+                let frac = move |x: f64, y: f64| (cat_frac(x), (y - sc.min) / (sc.max - sc.min));
+                (pts, Box::new(frac), (0.5, ncat_slots as f64 + 0.5))
+            }
+        };
         let px = |(fx, fy): (f64, f64)| {
             if horizontal {
                 [plot.x + fy as f32 * plot.w, plot.bottom() - fx as f32 * plot.h]
@@ -2132,7 +2248,7 @@ fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, horizonta
                 [plot.x + fx as f32 * plot.w, plot.bottom() - fy as f32 * plot.h]
             }
         };
-        draw_trendlines(ctx, s, &pts, &frac, &px, &mut trend_labels, (0.5, ncat_slots as f64 + 0.5));
+        draw_trendlines(ctx, s, &pts, frac.as_ref(), &px, &mut trend_labels, window);
     }
     draw_trend_labels(ctx, plot, &trend_labels);
     table_draw(ctx, chart, data, plot, &labels, &outer, table.as_ref());
@@ -2908,6 +3024,30 @@ pub(crate) fn finalize(prims: Vec<Prim>, w: f32, h: f32) -> Vec<Prim> {
             }
         })
         .collect()
+}
+
+// ---------------------------------------------------------------- date axes
+
+/// The tick labels a date axis draws: one per tick, formatted with the axis's own number format (or
+/// the unit's default), at the tick's fraction of the axis.
+fn date_tick_labels(chart: &Chart, data: &ChartData, a: DateAxis) -> Vec<(f32, String)> {
+    let unit = chart.x_axis.major_time_unit;
+    let code = chart.x_axis.number_format.as_deref().filter(|c| !c.is_empty() && !c.eq_ignore_ascii_case("general")).unwrap_or(match unit {
+        AxisTimeUnit::Days => "m/d/yyyy",
+        AxisTimeUnit::Months => "mmm",
+        AxisTimeUnit::Years => "yyyy",
+    });
+    a.ticks(unit, chart.x_axis.major_unit, data.date_system).into_iter().map(|v| (a.frac(v), format_serial(v, code, data.date_system))).collect()
+}
+
+/// Where the value axis crosses a date axis, as a fraction: Excel's automatic crossing sits at the
+/// axis's minimum, and an explicit crossing names a date.
+fn date_crossing(a: DateAxis, c: AxisCrossing) -> f32 {
+    match c {
+        AxisCrossing::Max => 1.0,
+        AxisCrossing::At(v) if v.is_finite() => a.frac(v),
+        _ => 0.0,
+    }
 }
 
 #[cfg(test)]

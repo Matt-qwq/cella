@@ -26,7 +26,7 @@ pub use cella_model::{
 };
 use serde::{Deserialize, Serialize};
 
-pub use axis::{Scale, format_number, nice_scale};
+pub use axis::{DateAxis, Scale, format_number, nice_scale};
 pub use raster::rasterize;
 pub use render::{Swatch, draw, legend_entries, render, render_hits, supports_trendline};
 pub use resolve::{default_palette, resolve, series_color, series_plot_kind};
@@ -242,6 +242,13 @@ pub struct ChartData {
     /// The chart's label font, with its colour resolved; a series or a point can override it.
     #[serde(default)]
     pub label_font: Option<LabelStyle>,
+    /// The category cells' own numbers when the categories are numbers (dates are serials): what a
+    /// date axis places its points by. Empty for text categories and for a multi-level axis.
+    #[serde(default)]
+    pub category_dates: Vec<Option<f64>>,
+    /// The workbook's date system, so a date axis's ticks read the same serials as its cells.
+    #[serde(default)]
+    pub date_system: cella_core::DateSystem,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

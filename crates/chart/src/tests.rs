@@ -79,6 +79,8 @@ fn sample(kind: ChartKind) -> ChartData {
     let mut b = series("East", &[38000.0, 30000.0, 45000.0, 61870.0, 52000.0, 41000.0], [200, 80, 40, 255], k2);
     b.secondary = kind == ChartKind::Combo;
     ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
         label_font: None,
         category_levels: vec![],
         palette: vec![],
@@ -386,7 +388,15 @@ fn scatter_with_text_x_values_numbers_the_points() {
         let prims = render(&c, &d, 400.0, 300.0, &ApproxMeasure);
         let empty = render(
             &c,
-            &ChartData { label_font: None, category_levels: vec![], palette: vec![], categories: vec![], series: vec![] },
+            &ChartData {
+                category_dates: vec![],
+                date_system: Default::default(),
+                label_font: None,
+                category_levels: vec![],
+                palette: vec![],
+                categories: vec![],
+                series: vec![],
+            },
             400.0,
             300.0,
             &ApproxMeasure,
@@ -484,6 +494,8 @@ fn pie_starts_at_twelve_clockwise() {
 fn negative_values_put_axis_below_zero() {
     let c = chart(ChartKind::ColumnClustered);
     let d = ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
         label_font: None,
         category_levels: vec![],
         palette: vec![],
@@ -501,6 +513,8 @@ fn edge_cases_never_panic() {
     let m = ApproxMeasure;
     let empty = ChartData::default();
     let zeros = ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
         label_font: None,
         category_levels: vec![],
         palette: vec![],
@@ -508,6 +522,8 @@ fn edge_cases_never_panic() {
         series: vec![series("z", &[0.0, 0.0], [0, 0, 0, 255], ChartKind::Line)],
     };
     let weird = ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
         label_font: None,
         category_levels: vec![],
         palette: vec![],
@@ -543,6 +559,8 @@ fn thousands_of_points_are_decimated() {
     let mut c = chart(ChartKind::Line);
     c.data_labels = true;
     let d = ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
         label_font: None,
         category_levels: vec![],
         palette: vec![],
@@ -573,7 +591,15 @@ fn smooth_line_adds_interpolated_points_and_keeps_endpoints() {
     let line_pts = |smooth: bool, m: &ApproxMeasure| -> usize {
         let mut s = series("L", &[1.0, 5.0, 2.0, 6.0], [10, 20, 30, 255], ChartKind::Line);
         s.smooth = smooth;
-        let d = ChartData { label_font: None, category_levels: vec![], palette: vec![], categories: cats.clone(), series: vec![s] };
+        let d = ChartData {
+            category_dates: vec![],
+            date_system: Default::default(),
+            label_font: None,
+            category_levels: vec![],
+            palette: vec![],
+            categories: cats.clone(),
+            series: vec![s],
+        };
         render(&chart(ChartKind::Line), &d, 600.0, 400.0, m)
             .iter()
             .filter_map(|p| match p {
@@ -590,7 +616,15 @@ fn smooth_line_adds_interpolated_points_and_keeps_endpoints() {
     // Rendering either way must stay finite and inside the canvas.
     let mut s = series("L", &[1.0, 5.0, 2.0, 6.0], [10, 20, 30, 255], ChartKind::Line);
     s.smooth = true;
-    let d = ChartData { label_font: None, category_levels: vec![], palette: vec![], categories: cats, series: vec![s] };
+    let d = ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
+        label_font: None,
+        category_levels: vec![],
+        palette: vec![],
+        categories: cats,
+        series: vec![s],
+    };
     assert_sane(&render(&chart(ChartKind::Line), &d, 600.0, 400.0, &m), 600.0, 400.0);
 }
 
@@ -601,6 +635,8 @@ fn smooth_line_splits_at_gaps() {
     s.smooth = true;
     s.values[1] = None; // gap between two data points
     let d = ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
         label_font: None,
         category_levels: vec![],
         palette: vec![],
@@ -686,6 +722,8 @@ fn fuzz_random_data_and_sizes() {
             .collect();
         let ncat = (r.next() % 50) as usize;
         let d = ChartData {
+            category_dates: vec![],
+            date_system: Default::default(),
             label_font: None,
             category_levels: vec![],
             palette: vec![],
@@ -867,6 +905,8 @@ fn line_chart_draws_trendline_forecast_and_labels() {
     s.trendlines =
         vec![TrendlineData { spec: Trendline { forward: 1.0, display_equation: true, display_r_squared: true, ..Trendline::default() }, color: tc }];
     let d = ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
         label_font: None,
         category_levels: vec![],
         palette: vec![],
@@ -896,7 +936,15 @@ fn line_chart_draws_trendline_forecast_and_labels() {
     assert!(lines_of(&pie, tc).is_empty());
     // One point: nothing to fit, nothing drawn.
     s.values.truncate(1);
-    let one = ChartData { label_font: None, category_levels: vec![], palette: vec![], categories: vec!["a".into()], series: vec![s] };
+    let one = ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
+        label_font: None,
+        category_levels: vec![],
+        palette: vec![],
+        categories: vec!["a".into()],
+        series: vec![s],
+    };
     assert!(lines_of(&render(&c, &one, 600.0, 400.0, &m), tc).is_empty());
 }
 
@@ -916,7 +964,15 @@ fn scatter_trendlines_use_x_values_and_stay_in_the_plot() {
         TrendlineData { spec: Trendline { kind: TrendlineKind::Exponential, forward: 30.0, ..Trendline::default() }, color: colors[1] },
         TrendlineData { spec: Trendline { kind: TrendlineKind::MovingAverage(2), ..Trendline::default() }, color: colors[2] },
     ];
-    let d = ChartData { label_font: None, category_levels: vec![], palette: vec![], categories: vec![], series: vec![s] };
+    let d = ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
+        label_font: None,
+        category_levels: vec![],
+        palette: vec![],
+        categories: vec![],
+        series: vec![s],
+    };
     let mut c = chart(ChartKind::Scatter);
     c.legend = LegendPos::None;
     let prims = render(&c, &d, 600.0, 400.0, &m);
@@ -931,6 +987,8 @@ fn scatter_trendlines_use_x_values_and_stay_in_the_plot() {
 #[test]
 fn treemap_and_histogram_shapes() {
     let d = ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
         label_font: None,
         category_levels: vec![],
         palette: vec![],
@@ -955,6 +1013,8 @@ fn treemap_and_histogram_shapes() {
 
     let vals: Vec<f64> = (0..100).map(|i| i as f64).collect();
     let d = ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
         label_font: None,
         category_levels: vec![],
         palette: vec![],
@@ -970,6 +1030,8 @@ fn treemap_and_histogram_shapes() {
 fn histogram_boundary_values_match_interval_labels() {
     let heights = |vals: &[f64]| -> Vec<f32> {
         let d = ChartData {
+            category_dates: vec![],
+            date_system: Default::default(),
             label_font: None,
             category_levels: vec![],
             palette: vec![],
@@ -1174,6 +1236,8 @@ fn an_overlaid_legend_sits_inside_the_plot_area() {
 #[test]
 fn funnel_value_labels_follow_the_data_labels_flag() {
     let data = ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
         label_font: None,
         category_levels: vec![],
         palette: vec![],
@@ -1205,6 +1269,8 @@ fn a_label_box_is_drawn_behind_the_text() {
     c.data_labels = true;
     c.labels = LabelOptions { show_value: true, fill: Some(cella_model::Color::Rgb(0xF2F2F2)), ..LabelOptions::default() };
     let d = ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
         label_font: None,
         category_levels: vec![],
         palette: vec![],
@@ -1247,6 +1313,8 @@ fn a_rounded_label_box_draws_with_rounded_corners() {
         ..LabelOptions::default()
     };
     let d = ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
         label_font: None,
         category_levels: vec![],
         palette: vec![],
@@ -1274,6 +1342,8 @@ fn a_point_fill_overrides_the_series_fill_for_chartex_kinds() {
         let mut c = chart(kind);
         c.data_labels = false;
         let mut d = ChartData {
+            category_dates: vec![],
+            date_system: Default::default(),
             label_font: None,
             category_levels: vec![],
             palette: vec![],
@@ -1316,6 +1386,8 @@ fn a_label_font_is_resolved_field_by_field_for_a_chartex_kind() {
     c.data_labels = true;
     c.labels = LabelOptions::values();
     let mut d = ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
         label_font: Some(LabelStyle {
             size: Some(18.0),
             bold: None,
@@ -1530,6 +1602,8 @@ fn a_huge_trendline_forecast_does_not_collapse_the_columns() {
     let mut s = series("Sales", &[1.0, 3.0, 2.0, 5.0, 4.0], col, ChartKind::ColumnClustered);
     s.trendlines = vec![TrendlineData { spec: Trendline { forward: 1e6, backward: 1e6, ..Trendline::default() }, color: tc }];
     let d = ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
         label_font: None,
         palette: vec![],
         category_levels: vec![],
@@ -1557,6 +1631,8 @@ fn box_whisker_draws_each_series_quartile_method() {
     c.series = vec![Series::default(), Series { quartiles: QuartileMethod::Inclusive, ..Default::default() }];
     let color = [12, 34, 56, 255];
     let d = ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
         label_font: None,
         series: vec![series("A", &[1., 2., 3., 4., 5., 6.], color, c.kind), series("B", &[1., 2., 3., 4., 5., 6.], color, c.kind)],
         ..Default::default()
@@ -1589,6 +1665,8 @@ fn axis_bounds_and_major_unit_set_the_scale() {
     let mut log = chart(ChartKind::Line);
     log.y_axis = AxisOptions { log_base: Some(10.0), ..AxisOptions::default() };
     let log_data = ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
         label_font: None,
         categories: vec!["a".into(), "b".into(), "c".into()],
         series: vec![SeriesData { label_font: None, values: vec![Some(1.0), Some(100.0), Some(1000.0)], ..SeriesData::default() }],
@@ -1952,7 +2030,14 @@ fn point_labels_draw_their_own_text_and_position() {
         // Every part switched off for this point: its label shows nothing.
         PointLabelData { font: None, index: 3, text: None, show_value: Some(false), ..PointLabelData::default() },
     ];
-    let d = ChartData { label_font: None, categories: vec!["A".into(), "B".into(), "C".into(), "D".into()], series: vec![s], ..ChartData::default() };
+    let d = ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
+        label_font: None,
+        categories: vec!["A".into(), "B".into(), "C".into(), "D".into()],
+        series: vec![s],
+        ..ChartData::default()
+    };
     let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
     let t = texts(&prims);
     assert!(t.contains(&"Above") && t.contains(&"Below"), "both point texts are drawn: {t:?}");
@@ -1984,7 +2069,14 @@ fn a_point_flag_overrides_the_series_labels() {
     s.number_format = "General".into();
     s.point_labels =
         vec![PointLabelData { font: None, index: 1, text: None, show_value: Some(false), show_category: Some(true), ..PointLabelData::default() }];
-    let d = ChartData { label_font: None, categories: vec!["A".into(), "B".into(), "C".into()], series: vec![s], ..ChartData::default() };
+    let d = ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
+        label_font: None,
+        categories: vec!["A".into(), "B".into(), "C".into()],
+        series: vec![s],
+        ..ChartData::default()
+    };
     let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
     let t = texts(&prims);
     // The overridden point shows its category instead of its value; the others keep the value.
@@ -2252,6 +2344,8 @@ fn assert_near(what: &str, a: f32, b: f32) {
 fn combo_bar_groups_share_the_category_slot() {
     let m = ApproxMeasure;
     let d = ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
         categories: cats(3),
         series: vec![
             drawn("primary", &[1.0, 2.0, 3.0], P, ChartKind::ColumnClustered, false),
@@ -2295,6 +2389,8 @@ fn combo_line_on_the_secondary_axis_meets_the_bar_centre() {
     let mut c = bare(ChartKind::Combo);
     c.y2_axis.reversed = true;
     let d = ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
         categories: cats(3),
         series: vec![
             drawn("primary", &[1.0, 2.0, 3.0], P, ChartKind::ColumnClustered, false),
@@ -2340,6 +2436,8 @@ fn combo_scatter_on_the_secondary_axis_keeps_the_category_slots() {
     let with_x = |xs: [f64; 3]| {
         let dots = SeriesData { x: Some(xs.iter().map(|x| Some(*x)).collect()), ..drawn("dots", &[10.0, 20.0, 30.0], S, ChartKind::Scatter, true) };
         ChartData {
+            category_dates: vec![],
+            date_system: Default::default(),
             categories: cats(3),
             series: vec![drawn("primary", &[1.0, 2.0, 3.0], P, ChartKind::ColumnClustered, false), dots],
             ..ChartData::default()
@@ -2368,6 +2466,8 @@ fn combo_bar_groups_keep_their_slot_on_a_reversed_cropped_axis() {
     c.x_axis.min = Some(2.0);
     c.x_axis.max = Some(4.0);
     let d = ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
         categories: cats(4),
         series: vec![
             drawn("primary", &[1.0, 2.0, 3.0, 4.0], P, ChartKind::ColumnClustered, false),
@@ -2395,6 +2495,8 @@ fn combo_bar_groups_keep_their_slot_on_a_reversed_cropped_axis() {
 fn single_axis_geometry_is_unchanged() {
     let m = ApproxMeasure;
     let data = |n: usize| ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
         categories: cats(4),
         series: (0..n).map(|i| drawn(&format!("s{i}"), &[1.0, 2.0, 3.0, 4.0], P, ChartKind::ColumnClustered, false)).collect(),
         ..ChartData::default()
@@ -2430,7 +2532,12 @@ fn single_axis_geometry_is_unchanged() {
         }
     }
     // A line: the points are the slot centres.
-    let line = ChartData { series: vec![drawn("line", &[1.0, 2.0, 3.0, 4.0], P, ChartKind::LineMarkers, false)], ..data(1) };
+    let line = ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
+        series: vec![drawn("line", &[1.0, 2.0, 3.0, 4.0], P, ChartKind::LineMarkers, false)],
+        ..data(1)
+    };
     let d = draw(&bare(ChartKind::LineMarkers), &line, 640.0, 400.0, &m);
     let (px, pw) = plot_span(&d);
     let cw = pw / 4.0;
@@ -2499,6 +2606,8 @@ fn combo_bar_chart_draws_horizontal_groups_on_their_own_axes() {
     c.y2_axis.min = Some(0.0);
     c.y2_axis.max = Some(60.0);
     let d = ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
         categories: cats(3),
         series: vec![
             drawn("primary", &[1.0, 2.0, 3.0], P, ChartKind::BarClustered, false),
@@ -2566,6 +2675,8 @@ fn combo_bar_chart_draws_horizontal_groups_on_their_own_axes() {
 fn single_axis_bar_geometry_is_unchanged() {
     let m = ApproxMeasure;
     let data = |n: usize| ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
         categories: cats(4),
         series: (0..n).map(|i| drawn(&format!("s{i}"), &[1.0, 2.0, 3.0, 4.0], P, ChartKind::BarClustered, false)).collect(),
         ..ChartData::default()
@@ -2600,4 +2711,143 @@ fn single_axis_bar_geometry_is_unchanged() {
     }
     // Bars are drawn series by series: b[0] and b[4] are the two bars of the first category.
     assert!(near(b[0].1, 328.23) && near(b[4].1, 302.41), "first pair of bars: {:?} {:?}", b[0], b[4]);
+}
+// ---------------------------------------------------------------- date axes
+
+/// Serials for three dates: 1 Jan, 15 Jan and 1 Jun 2026 (14 days apart, then 137).
+fn date_serials() -> (f64, f64, f64) {
+    use cella_core::date::serial_from_ymd;
+    let jan1 = serial_from_ymd(cella_core::DateSystem::D1900, 2026, 1, 1).unwrap_or(0.0);
+    let jan15 = serial_from_ymd(cella_core::DateSystem::D1900, 2026, 1, 15).unwrap_or(0.0);
+    let jun1 = serial_from_ymd(cella_core::DateSystem::D1900, 2026, 6, 1).unwrap_or(0.0);
+    (jan1, jan15, jun1)
+}
+
+fn date_chart() -> Chart {
+    let mut c = chart(ChartKind::LineMarkers);
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    c.x_axis = cella_model::AxisOptions {
+        date: true,
+        major_unit: Some(1.0),
+        major_time_unit: cella_model::AxisTimeUnit::Months,
+        number_format: Some("mmm".into()),
+        ..cella_model::AxisOptions::default()
+    };
+    c
+}
+
+fn date_data() -> ChartData {
+    let (a, b, c) = date_serials();
+    let col: Rgba = [9, 9, 9, 255];
+    ChartData {
+        categories: vec!["Jan 1".into(), "Jan 15".into(), "Jun 1".into()],
+        category_dates: vec![Some(a), Some(b), Some(c)],
+        series: vec![series("S", &[1.0, 2.0, 3.0], col, ChartKind::LineMarkers)],
+        ..ChartData::default()
+    }
+}
+
+#[test]
+fn a_date_axis_places_points_by_their_dates() {
+    let m = ApproxMeasure;
+    let col: Rgba = [9, 9, 9, 255];
+    let (a, b, c) = date_serials();
+    let prims = render(&date_chart(), &date_data(), 640.0, 400.0, &m);
+    assert_sane(&prims, 640.0, 400.0);
+    let xs: Vec<f32> =
+        prims.iter().filter_map(|p| if let Prim::Circle { cx, fill, .. } = p { (*fill == Some(col)).then_some(*cx) } else { None }).collect();
+    assert_eq!(xs.len(), 3, "three markers: {xs:?}");
+    // 14 days apart, then 137: the gaps follow the dates, not the slots.
+    let (g1, g2) = (f64::from(xs[1] - xs[0]), f64::from(xs[2] - xs[1]));
+    let want = (c - b) / (b - a);
+    assert!((g2 / g1 / want - 1.0).abs() < 0.01, "spaced by date: {xs:?} (want {want:.3})");
+    // The labels are the axis's months, not one per category.
+    let t = texts(&prims);
+    for want in ["Jan", "Feb", "Mar", "Apr", "May", "Jun"] {
+        assert!(t.iter().any(|s| s.contains(want)), "no {want} label: {t:?}");
+    }
+}
+
+#[test]
+fn a_reversed_date_axis_mirrors_its_points() {
+    let m = ApproxMeasure;
+    let col: Rgba = [9, 9, 9, 255];
+    let plain = render(&date_chart(), &date_data(), 640.0, 400.0, &m);
+    let mut rev_chart = date_chart();
+    rev_chart.x_axis.reversed = true;
+    let rev = render(&rev_chart, &date_data(), 640.0, 400.0, &m);
+    let xs = |prims: &[Prim]| -> Vec<f32> {
+        prims.iter().filter_map(|p| if let Prim::Circle { cx, fill, .. } = p { (*fill == Some(col)).then_some(*cx) } else { None }).collect()
+    };
+    let (a, b) = (xs(&plain), xs(&rev));
+    assert_eq!(a.len(), 3);
+    assert_eq!(b.len(), 3);
+    assert!(a[0] < a[1] && a[1] < a[2], "left to right: {a:?}");
+    assert!(b[0] > b[1] && b[1] > b[2], "mirrored: {b:?}");
+}
+
+#[test]
+fn text_categories_keep_the_slot_layout_even_when_the_axis_says_date() {
+    // No numeric categories: the axis has nothing to place points by and falls back to slots.
+    let m = ApproxMeasure;
+    let col: Rgba = [9, 9, 9, 255];
+    let text_data = ChartData {
+        categories: vec!["A".into(), "B".into(), "C".into()],
+        series: vec![series("S", &[1.0, 2.0, 3.0], col, ChartKind::LineMarkers)],
+        ..ChartData::default()
+    };
+    let mut plain = date_chart();
+    plain.x_axis.date = false;
+    let a = render(&plain, &text_data, 640.0, 400.0, &m);
+    let b = render(&date_chart(), &text_data, 640.0, 400.0, &m);
+    let xs = |prims: &[Prim]| -> Vec<f32> {
+        prims.iter().filter_map(|p| if let Prim::Circle { cx, fill, .. } = p { (*fill == Some(col)).then_some(*cx) } else { None }).collect()
+    };
+    assert_eq!(xs(&a), xs(&b), "equal slots both ways");
+}
+
+#[test]
+fn a_date_column_resolves_to_serials_for_a_date_axis() {
+    use cella_core::date::serial_from_ymd;
+    let mut wb = Workbook::new();
+    let day = wb.styles.intern(Style { num_fmt: cella_model::NumFmt(Arc::from("yyyy-mm-dd")), ..Style::default() });
+    {
+        let s = wb.sheet_mut(0).unwrap();
+        s.name = "Data".into();
+        for (i, (y, mo, d)) in [(2026, 1, 1), (2026, 1, 15), (2026, 6, 1)].iter().enumerate() {
+            let r = i as u32 + 1;
+            let serial = serial_from_ymd(cella_core::DateSystem::D1900, *y, *mo, *d).unwrap_or(0.0);
+            s.set_value(CellRef::new(r, 0), Value::Number(serial));
+            s.set_style(CellRef::new(r, 0), day);
+            s.set_value(CellRef::new(r, 1), Value::Number(10.0 * (i as f64 + 1.0)));
+        }
+    }
+    let mut c = chart(ChartKind::LineMarkers);
+    c.series = vec![Series { categories: Some("Data!$A$2:$A$4".into()), values: "Data!$B$2:$B$4".into(), ..Series::default() }];
+    let d = resolve(&wb, 0, &c);
+    assert_eq!(d.category_dates.len(), 3);
+    assert!(d.category_dates.iter().all(Option::is_some), "the dates resolve to serials: {:?}", d.category_dates);
+    assert_eq!(d.date_system, cella_core::DateSystem::D1900);
+
+    assert_eq!(d.categories, ["2026-01-01", "2026-01-15", "2026-06-01"], "labels keep the cells' format");
+}
+
+#[test]
+fn a_date_axis_columns_sit_at_their_dates_with_one_width() {
+    let m = ApproxMeasure;
+    let col: Rgba = [9, 9, 9, 255];
+    let mut c = date_chart();
+    c.kind = ChartKind::ColumnClustered;
+    let mut d = date_data();
+    d.series = vec![series("S", &[1.0, 2.0, 3.0], col, ChartKind::ColumnClustered)];
+    let prims = render(&c, &d, 640.0, 400.0, &m);
+    let bars: Vec<(f32, f32)> =
+        prims.iter().filter_map(|p| if let Prim::Rect { x, w, fill: Some(f), .. } = p { (*f == col).then_some((*x, *w)) } else { None }).collect();
+    assert_eq!(bars.len(), 3, "three columns: {bars:?}");
+    // As wide as the smallest gap between two dates, so the close pair never overlaps and the
+    // 137-day gap stays empty.
+    assert!(bars[0].1 > 2.0, "visible: {bars:?}");
+    assert!((bars[0].0 + bars[0].1) <= bars[1].0 + 0.01, "the close pair does not overlap: {bars:?}");
+    assert!(bars[2].0 - (bars[1].0 + bars[1].1) > bars[0].1 * 2.0, "the wide gap stays open: {bars:?}");
 }

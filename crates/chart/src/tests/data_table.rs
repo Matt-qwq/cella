@@ -26,6 +26,8 @@ fn rate_and_units() -> ChartData {
     };
     rate.kind = ChartKind::ColumnClustered;
     ChartData {
+        category_dates: vec![],
+        date_system: Default::default(),
         categories: ["Jan", "Feb", "Mar"].map(String::from).to_vec(),
         series: vec![
             rate,

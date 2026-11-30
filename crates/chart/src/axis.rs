@@ -1,7 +1,8 @@
 //! Value-axis scaling ("nice numbers"), Format Axis options and label formatting.
 
+use cella_core::date::{datetime_from_serial, days_in_month_in, serial_from_ymd};
 use cella_core::{DateSystem, Value, number_to_text};
-use cella_model::AxisOptions;
+use cella_model::{AxisOptions, AxisTimeUnit};
 use cella_numfmt::{NumberFormat, format_value};
 
 /// Largest magnitude we plot; bigger values are clamped so ranges stay finite.
@@ -271,4 +272,128 @@ fn general_text(v: f64, step: Option<f64>) -> String {
 /// Formats a number with a format code (General shows up to the precision implied by `step`).
 pub fn format_number(v: f64, code: &str, step: Option<f64>) -> String {
     Fmt::new(code).format(v, step)
+}
+
+/// Formats a date serial with a format code in the workbook's own date system: what a date axis's
+/// tick labels use (a 1904 workbook's serials are 1462 days from a 1900 one's).
+pub(crate) fn format_serial(v: f64, code: &str, sys: DateSystem) -> String {
+    if !v.is_finite() {
+        return String::new();
+    }
+    let t = format_value(&Value::Number(v), &NumberFormat::parse_cached(code), sys).text;
+    t.chars().take(40).collect()
+}
+
+// ---------------------------------------------------------------- date axes
+
+/// A **date axis**: the plotted serials run `min..=max` and each point sits at its own date rather
+/// than in a slot. Built from the category cells' numbers; `None` when they cannot make a span.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DateAxis {
+    pub min: f64,
+    pub max: f64,
+    /// Values run from high to low (`orientation maxMin`).
+    pub reversed: bool,
+}
+
+impl DateAxis {
+    /// The axis for `values` under `options`: explicit serial bounds win (Excel's Format Axis
+    /// bounds on a date axis are dates), otherwise the data's own first and last date.
+    pub fn of(values: impl Iterator<Item = f64>, options: &AxisOptions) -> Option<Self> {
+        let (lo, hi) = match (options.min, options.max) {
+            (Some(a), Some(b)) if a.is_finite() && b.is_finite() && a < b => (a, b),
+            _ => {
+                let mut lo = f64::INFINITY;
+                let mut hi = f64::NEG_INFINITY;
+                for v in values.filter(|v| v.is_finite()) {
+                    lo = lo.min(v);
+                    hi = hi.max(v);
+                }
+                if !(lo.is_finite() && hi.is_finite()) || lo >= hi {
+                    return None;
+                }
+                (lo, hi)
+            }
+        };
+        Some(Self { min: lo, max: hi, reversed: options.reversed })
+    }
+
+    /// Position of serial `v` along the axis: 0 at `min`, 1 at `max`, mirrored when reversed.
+    pub fn frac(&self, v: f64) -> f32 {
+        if !v.is_finite() || !self.min.is_finite() || !self.max.is_finite() || self.max <= self.min {
+            return 0.0;
+        }
+        let f = ((v - self.min) / (self.max - self.min)).clamp(0.0, 1.0);
+        (if self.reversed { 1.0 - f } else { f }) as f32
+    }
+
+    /// Whether `v` falls inside the plotted window (an explicit bound clips the data to it).
+    pub fn holds(&self, v: f64) -> bool {
+        v.is_finite() && v >= self.min && v <= self.max
+    }
+
+    /// Tick serials from `min` to `max`, one every `step` of `unit` (`None` picks a step from the
+    /// span), at most 64. The first tick is the axis's own minimum, as Excel puts it under the
+    /// first point.
+    pub fn ticks(&self, unit: AxisTimeUnit, step: Option<f64>, sys: DateSystem) -> Vec<f64> {
+        let step = step.filter(|s| s.is_finite() && *s >= 1.0).unwrap_or_else(|| auto_date_step(self.max - self.min, unit));
+        let mut out = Vec::new();
+        let mut v = self.min;
+        for _ in 0..4096 {
+            if !(v.is_finite() && v <= self.max + 1e-9) || out.len() >= 64 {
+                break;
+            }
+            out.push(v);
+            let Some(next) = step_date(v, unit, step, sys) else { break };
+            if next <= v {
+                break;
+            }
+            v = next;
+        }
+        out
+    }
+}
+
+/// The step an unset major unit picks: the smallest 1/2/5-style step that keeps the axis under
+/// about eight ticks, or the largest one when the span is wider than that.
+fn auto_date_step(span: f64, unit: AxisTimeUnit) -> f64 {
+    const DAYS: [f64; 9] = [1.0, 2.0, 7.0, 14.0, 30.0, 91.0, 182.0, 365.0, 730.0];
+    const MONTHS: [f64; 7] = [1.0, 2.0, 3.0, 6.0, 12.0, 24.0, 60.0];
+    const YEARS: [f64; 6] = [1.0, 2.0, 5.0, 10.0, 20.0, 50.0];
+    let (candidates, count): (&[f64], f64) = match unit {
+        AxisTimeUnit::Days => (&DAYS, span.max(1.0)),
+        AxisTimeUnit::Months => (&MONTHS, (span / 30.4375).max(1.0)),
+        AxisTimeUnit::Years => (&YEARS, (span / 365.25).max(1.0)),
+    };
+    for c in candidates {
+        if count / c <= 8.0 {
+            return *c;
+        }
+    }
+    candidates.last().copied().unwrap_or(1.0)
+}
+
+/// The serial `step` units after `v`. Months and years are calendar steps, so a month tick keeps
+/// the day of the month (clamped to the shorter month's last day) and a year tick survives
+/// 29 February.
+fn step_date(v: f64, unit: AxisTimeUnit, step: f64, sys: DateSystem) -> Option<f64> {
+    match unit {
+        AxisTimeUnit::Days => Some(v + step),
+        AxisTimeUnit::Months | AxisTimeUnit::Years => {
+            let dt = datetime_from_serial(sys, v)?;
+            let add = if unit == AxisTimeUnit::Months { step } else { step * 12.0 };
+            let add = add.round();
+            if !add.is_finite() || add.abs() > 12_000.0 {
+                return None;
+            }
+            let months = i64::from(dt.year) * 12 + i64::from(dt.month) - 1 + add as i64;
+            let year = months.div_euclid(12);
+            let month = months.rem_euclid(12) + 1;
+            if !(1900..=9999).contains(&year) {
+                return None;
+            }
+            let last = days_in_month_in(sys, year as i32, month as u32).max(1);
+            serial_from_ymd(sys, year, month, i64::from(dt.day.min(last)))
+        }
+    }
 }
