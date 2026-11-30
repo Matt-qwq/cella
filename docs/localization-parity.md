@@ -91,11 +91,19 @@ right-to-left sheets and full complex-script support. Part of
 
 ## Languages
 
-**Two ship: English and Simplified Chinese** (decision 11-14). The other 18 catalogs that had
-accumulated between 10-10 and 11-13 — 12,290 lines of contributed translations, verified by
-nobody — were removed with their `Language` variants, their `app.language.*` commands and their
-picker entries. A `ui.json` that still says `"ja"` or `"de"` loads as English with every other
+**Two ship now: English and Simplified Chinese** (decision 11-14, reaffirmed 11-30). The other 18
+catalogs that had accumulated between 10-10 and 11-13 — 12,290 lines of contributed translations,
+verified by nobody — were removed with their `Language` variants, their `app.language.*` commands and
+their picker entries. A `ui.json` that still says `"ja"` or `"de"` loads as English with every other
 preference intact, and `app.language.set` refuses a removed code by name.
+
+**More languages may be added later** (owner, 11-30): a language comes back as a deliberate project — a
+catalog somebody can verify, its `Language` variant, its picker entry, and the same CI guards — and is a
+**good idle-time task** rather than a promise. Nothing in the design blocks it; what the removal bought is
+that no unverified catalog ships meanwhile. This is separate from **the scripts a workbook may contain**:
+opening, drawing and printing a file that holds Arabic, Hebrew, Thai or Devanagari is engine work (§5 of
+[gaps.md](gaps.md#5-text-in-non-latin-scripts-doesnt-render-or-export-l)) and does not wait for a UI
+language.
 
 | Language | Code | UI strings | Command labels | What is left |
 |---|---|---|---|---|

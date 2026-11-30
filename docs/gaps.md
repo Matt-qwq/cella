@@ -805,11 +805,11 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   tests (18 new), PDF 43 (10 new), `pdftotext` samples per script.
 - **Impact:** text in Arabic, Hebrew, Devanagari and Thai now draws and prints in the right order;
   what remains is font coverage and the shapes of layout (wrapping, labels, mirrored print).
-- **Estimate:** the beta slice's print half landed 11-30; what is left of the slice is **font coverage**
-  — per-run faces in the PDF (`PdfDoc` embeds one face per document, so CJK and Arabic in one workbook
-  cannot both be embedded: it needs a face per shaped run, a resource per face and a per-page used-font
-  set, ~4–8 h), since the mirrored tab bar landed 11-30. The rest is localization work.
-  [localization-parity.md](localization-parity.md)
+- **Estimate:** the beta slice's print and tab-bar halves landed 11-30 (see above); **the font half is
+  taken on** (11-30: cross-border workbooks that mix Chinese with Arabic are common enough to support, and
+  that is engine work rather than UI language): per-run faces in the PDF — a face per shaped run, a
+  resource per face, a per-page used-font set, per-face subsetting, ~4–8 h. The rest of the entry is
+  localization work. [localization-parity.md](localization-parity.md)
 
 ### 6. Calculation correctness bugs (F)
 - **Fixed — every seed of the 11-27 soaks: the nine of the 200 × 200 run, and the one the 300 × 200 run
