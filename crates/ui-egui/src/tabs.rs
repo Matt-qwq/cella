@@ -112,10 +112,15 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
     // File › Options › Advanced, "Display options for this workbook": the tabs and the
     // horizontal scroll bar (which lives in this bar) can be hidden and saved so.
     let view = app.session.active().map(|d| d.wb.view).unwrap_or_default();
+    // A right-to-left sheet mirrors its tab bar too (Excel keeps the sheet's direction for the
+    // strip): the navigation buttons move to the right end, the tabs run right to left, the new
+    // sheet button sits at the left end and the horizontal scrollbar's track ends where the grid
+    // does on the other side.
+    let mirror = app.session.active().is_some_and(|d| d.wb.sheets.get(d.wb.active_sheet).is_some_and(|s| s.right_to_left));
     egui::Panel::bottom("sheet_tabs").exact_size(32.0).frame(egui::Frame::NONE.fill(t.tab_bar)).show(ui, |ui| {
         let rect = ui.max_rect();
         ui.painter().line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0, t.ribbon_border));
-        ui.horizontal_centered(|ui| {
+        let body = |ui: &mut Ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             if view.show_sheet_tabs {
                 ui.add_space(8.0);
@@ -163,7 +168,9 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                 data.insert_temp(reveal_id, reveal_key);
                 changed
             });
-            ui.allocate_ui_with_layout(vec2(tabs_width, 30.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let strip_layout =
+                if mirror { egui::Layout::right_to_left(egui::Align::Center) } else { egui::Layout::left_to_right(egui::Align::Center) };
+            ui.allocate_ui_with_layout(vec2(tabs_width, 30.0), strip_layout, |ui| {
                 // Translate vertical wheel movement into horizontal
                 // worksheet-tab scrolling.
                 let wheel_scroll = if ui.rect_contains_pointer(ui.max_rect()) {
@@ -183,7 +190,9 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                         if wheel_scroll.abs() > 0.0 {
                             ui.scroll_with_delta(vec2(wheel_scroll, 0.0));
                         }
-                        ui.horizontal(|ui| {
+                        let tab_layout =
+                            if mirror { egui::Layout::right_to_left(egui::Align::Center) } else { egui::Layout::left_to_right(egui::Align::Center) };
+                        ui.with_layout(tab_layout, |ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
                             for (i, name, color, active, chart_sheet) in sheets {
                                 let renaming = app.grid.renaming_tab == Some(i);
@@ -262,7 +271,7 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                     && let Some(p) = ui.input(|inp| inp.pointer.interact_pos())
                                 {
                                     let dx = p.x - r.center().x;
-                                    let steps = (dx / w).round() as i64;
+                                    let steps = ((if mirror { -dx } else { dx }) / w).round() as i64;
                                     if let Some(params) = tab_drop(i, steps, copy) {
                                         app.run_or_alert("sheet.move", params);
                                     }
@@ -328,11 +337,19 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
             // The track ends where the grid does, so it stops under the vertical scrollbar.
             let avail = ui.available_rect_before_wrap();
             let right = app.grid.rect.map_or(avail.right(), |r| r.right()).min(avail.right());
-            let track = Rect::from_min_max(pos2(avail.left() + 8.0, avail.center().y - 7.0), pos2(right, avail.center().y + 7.0));
+            let track = if mirror {
+                Rect::from_min_max(
+                    pos2(app.grid.rect.map_or(avail.left(), |r| r.left()).max(avail.left()), avail.center().y - 7.0),
+                    pos2(avail.right() - 8.0, avail.center().y + 7.0),
+                )
+            } else {
+                Rect::from_min_max(pos2(avail.left() + 8.0, avail.center().y - 7.0), pos2(right, avail.center().y + 7.0))
+            };
             if view.show_horizontal_scroll {
                 crate::grid::horizontal_scrollbar(app, ui, track, &t);
             }
-        });
+        };
+        if mirror { ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), body) } else { ui.horizontal_centered(body) }
     });
 }
 

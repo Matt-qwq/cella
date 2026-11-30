@@ -784,6 +784,11 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   through the same engine, and the chart layout measures them with the shaped width, so a label's
   box and its glyphs agree. Shape and text-box text is shaped and wrapped the same way (11-02),
   with the outline halo drawn per line. The PDF's `text_width` remains.
+- **Landed 11-30 (the mirrored tab bar):** a sheet with `right_to_left` set mirrors its **tab bar** —
+  navigation buttons at the right end, tabs running right to left, the new-sheet button at the left end,
+  the horizontal scrollbar's track ending where the grid does on the other side, and a drag counted
+  backwards so dragging a tab from right to left moves it one slot earlier.
+  `a_right_to_left_sheet_mirrors_its_tabs` pins the order (and its restore when the flag goes off).
 - **Landed 11-30 (mirrored printing):** a sheet with `right_to_left` set prints **mirrored** — the page
   lays its columns out from the right edge in, the column headings follow their columns, the gridlines
   take the mirrored edges, and a cell's text still runs left to right inside its box (Excel mirrors the
@@ -792,11 +797,10 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   path. `a_right_to_left_sheet_prints_mirrored` pins it: two cells swap sides between `rightToLeft`
   off and on (it fails without the transform, measured).
 - **Still missing:** CJK and Arabic in one document (no single face covers both), fonts shipped per
-  platform, per-run font fallback, mirrored printing and right-to-left sheet tabs, and shaped
-  *measurement* in the PDF's `text_width`; CFF/OTF (`CIDFontType0`) and TTC faces past index 0 are not embedded; a
-  mixed-direction line cannot extract back to source order through an extractor that re-applies the
-  UBA (documented, not fixable in the file for Xpdf 4.00). Mirrored printing landed 11-30; right-to-left
-  sheet tabs are still to come.
+  platform, per-run font fallback, and shaped *measurement* in the PDF's `text_width`; CFF/OTF
+  (`CIDFontType0`) and TTC faces past index 0 are not embedded; a mixed-direction line cannot extract back
+  to source order through an extractor that re-applies the UBA (documented, not fixable in the file for
+  Xpdf 4.00). Mirrored printing and the mirrored tab bar landed 11-30.
 - **Evidence:** the matrix in [localization-parity.md](localization-parity.md); #142, #54; UI 997
   tests (18 new), PDF 43 (10 new), `pdftotext` samples per script.
 - **Impact:** text in Arabic, Hebrew, Devanagari and Thai now draws and prints in the right order;
@@ -804,7 +808,7 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 - **Estimate:** the beta slice's print half landed 11-30; what is left of the slice is **font coverage**
   — per-run faces in the PDF (`PdfDoc` embeds one face per document, so CJK and Arabic in one workbook
   cannot both be embedded: it needs a face per shaped run, a resource per face and a per-page used-font
-  set, ~4–8 h) and right-to-left sheet tabs (UI, ~1–2 h). The rest is localization work.
+  set, ~4–8 h), since the mirrored tab bar landed 11-30. The rest is localization work.
   [localization-parity.md](localization-parity.md)
 
 ### 6. Calculation correctness bugs (F)

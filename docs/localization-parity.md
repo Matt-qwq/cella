@@ -65,12 +65,14 @@ right-to-left sheets and full complex-script support. Part of
   (`view.rightToLeft`, Page Layout › Sheet Options, XLSX `rightToLeft`, `.xls` WINDOW2 fRightToLeft) mirrors the grid (#146):
   column A and the row headers on the right, the vertical scrollbar on the left; hit-testing,
   arrow keys, editor, popups and floating objects follow; cell text is shaped inside its box but
-  the whole box is not re-anchored, and the sheet tabs and horizontal scrollbar are not mirrored yet.
-  **Printing/PDF mirrors a right-to-left sheet** (11-30): the page's columns are laid out from the
+  the whole box is not re-anchored. **The tab bar mirrors with the sheet** (11-30): the navigation
+  buttons move to the right end, the tabs run right to left, the new-sheet button sits at the left
+  end, the horizontal scrollbar's track ends where the grid does on the other side, and a tab
+  dragged from right to left moves one slot earlier — `a_right_to_left_sheet_mirrors_its_tabs`
+  pins the order. **Printing/PDF mirrors too** (11-30): the page's columns are laid out from the
   right edge in, the column headings follow their columns, and the gridlines take the mirrored
   edges; a cell's text still runs left to right inside its box, which is what Excel does (the
-  layout is mirrored, not the glyphs). `a_right_to_left_sheet_prints_mirrored` pins it: the same
-  two cells swap sides between `rightToLeft` off and on.
+  layout is mirrored, not the glyphs). `a_right_to_left_sheet_prints_mirrored` pins the swap.
   Text boxes and shapes keep their paragraphs' right-to-left direction (`a:pPr rtl`) through XLSX
   save, though Cella still draws that text left to right. IME input goes
   through egui/winit and is unverified for Chinese, Japanese and Korean.

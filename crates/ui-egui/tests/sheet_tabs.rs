@@ -71,6 +71,24 @@ fn opening_and_activating_late_sheets_reveals_their_tabs() {
     }
 }
 
+/// A right-to-left sheet mirrors its tab bar (Excel keeps the sheet's direction for the strip): the
+/// first sheet's tab sits to the right of the second's, and turning the flag off puts it back.
+#[test]
+fn a_right_to_left_sheet_mirrors_its_tabs() {
+    let mut h = harness_with(900.0, 3, 0);
+    let x = |h: &Harness, name: &str| tab(h, name).expect("painted").0.center().x;
+    let (a, b) = (x(&h, "Tab00"), x(&h, "Tab01"));
+    assert!(a < b, "left to right: Tab00 is left of Tab01 ({a} vs {b})");
+    h.state_mut().run("view.rightToLeft", json!({"on": true})).unwrap();
+    h.run_steps(20);
+    let (a, b) = (x(&h, "Tab00"), x(&h, "Tab01"));
+    assert!(a > b, "mirrored: Tab00 is right of Tab01 ({a} vs {b})");
+    h.state_mut().run("view.rightToLeft", json!({"on": false})).unwrap();
+    h.run_steps(20);
+    let (a, b) = (x(&h, "Tab00"), x(&h, "Tab01"));
+    assert!(a < b, "unmirrored again ({a} vs {b})");
+}
+
 #[test]
 fn navigation_arrows_reveal_the_selected_tab() {
     let mut h = harness(700.0, 0);
