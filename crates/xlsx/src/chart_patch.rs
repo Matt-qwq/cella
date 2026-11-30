@@ -1387,6 +1387,16 @@ pub fn patch_chart(xml: &str, then: &Chart, now: &Chart, wb: &Workbook, si: usiz
         let text = (1..=48).contains(&now.style).then(|| format!("<c:style val=\"{}\"/>", now.style));
         plan.set(space, CHARTSPACE_ORDER, "style", text);
     }
+    if then.area_fill != now.area_fill {
+        // Only a solid fill is modelled: a gradient or picture fill is replaced when the model sets
+        // one, and dropped when it clears it.
+        let text = now
+            .area_fill
+            .as_ref()
+            .and_then(|c| crate::drawing::srgb(c, &wb.theme))
+            .map(|fill| format!("<c:spPr><a:solidFill>{fill}</a:solidFill></c:spPr>"));
+        plan.set(space, CHARTSPACE_ORDER, "spPr", text);
+    }
     if then.pivot != now.pivot {
         let text = now.pivot.as_deref().map(str::trim).filter(|l| !l.is_empty()).map(|link| {
             let link = crate::chart::strip_book(link);

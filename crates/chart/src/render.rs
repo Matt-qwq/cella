@@ -629,6 +629,7 @@ fn sanitize(d: &ChartData) -> ChartData {
         category_dates: d.category_dates.iter().take(MAX_POINTS).map(|v| v.filter(|n| n.is_finite())).collect(),
         date_system: d.date_system,
         title_font: d.title_font.clone(),
+        area_fill: d.area_fill,
         series: d
             .series
             .iter()
@@ -674,7 +675,7 @@ pub fn draw(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &dyn Measure) ->
     }
     let data = sanitize(data);
     let mut ctx = Ctx { out: Vec::new(), hits: Vec::new(), m };
-    ctx.out.push(Prim::Rect { x: 0.0, y: 0.0, w, h, fill: Some(WHITE), stroke: Some((GRID, 1.0)), radius: 0.0 });
+    ctx.out.push(Prim::Rect { x: 0.0, y: 0.0, w, h, fill: Some(data.area_fill.unwrap_or(WHITE)), stroke: Some((GRID, 1.0)), radius: 0.0 });
     // Everything not claimed by an axis, a legend entry or a point is the chart area.
     ctx.hit_rect(Hit::ChartArea, 0.0, 0.0, w, h);
     let pad = (w.min(h) * 0.04).clamp(2.0, 10.0);

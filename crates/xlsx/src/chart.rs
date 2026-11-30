@@ -631,6 +631,7 @@ pub fn read_chart(root: &El) -> Option<Chart> {
         anchor: Default::default(),
         title: chart.child("title").and_then(rich_title),
         title_font: chart.child("title").and_then(read_title_font),
+        area_fill: root.path(&["spPr", "solidFill"]).and_then(dml_color),
         series,
         legend,
         data_labels,
@@ -1718,7 +1719,12 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Cha
     if legend_pos_file(ch.legend).is_some() {
         s.push_str(&legend_xml(ch));
     }
-    s.push_str("<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart></c:chartSpace>");
+    s.push_str("<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart>");
+    // CT_ChartSpace: the chart area's own shape comes after the chart.
+    if let Some(fill) = ch.area_fill.as_ref().and_then(|c| srgb(c, &wb.theme)) {
+        let _ = write!(s, "<c:spPr><a:solidFill>{fill}</a:solidFill></c:spPr>");
+    }
+    s.push_str("</c:chartSpace>");
     // A part regenerated from the model gets no kept style: the file's style and colour parts
     // described a chart whose kind or series changed, so they no longer fit it.
     ChartXml { xml: s, style: None, colors: None }

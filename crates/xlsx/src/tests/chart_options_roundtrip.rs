@@ -316,6 +316,21 @@ fn an_axis_edit_is_patched_into_the_part_and_keeps_what_it_does_not_model() {
 }
 
 #[test]
+fn a_chart_area_fill_patches_the_chartspace_shape() {
+    let (mut wb, _rep) = read_xlsx(&rich_fixture()).unwrap();
+    {
+        let sheet = Arc::make_mut(&mut wb.sheets[0]);
+        sheet.charts[0].area_fill = Some(cella_model::Color::rgb(0xEE, 0xEE, 0xEE));
+    }
+    let back = write_xlsx(&wb).unwrap();
+    let part = part_of(&back);
+    assert!(part.contains("<c:spPr><a:solidFill><a:srgbClr val=\"EEEEEE\"/></a:solidFill></c:spPr>"), "{part}");
+    assert!(part.contains("chartSpaceThing"), "the rest of the chart space is untouched: {part}");
+    let (again, _rep) = read_xlsx(&back).unwrap();
+    assert!(again.sheets[0].charts[0].area_fill.is_some(), "the fill reads back");
+}
+
+#[test]
 fn a_minor_unit_is_read_written_and_patched() {
     let (mut wb, _rep) = read_xlsx(&rich_fixture()).unwrap();
     {

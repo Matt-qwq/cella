@@ -6874,6 +6874,25 @@ fn a_combo_charts_secondary_axis_and_category_bounds_are_commands() {
 }
 
 #[test]
+fn a_chart_area_fill_is_set_cleared_and_saved() {
+    use cella_model::Color;
+    let mut s = s();
+    chart_data(&mut s);
+    s.execute("insert.chart", json!({"type": "column", "range": "A1:E7"})).unwrap();
+    let chart = |s: &Session| s.doc().unwrap().wb.active().unwrap().charts[0].clone();
+    s.execute("chart.set", json!({"areaFill": "#EEEEEE"})).unwrap();
+    let want = Some(Color::from_hex("#EEEEEE").unwrap_or_default());
+    assert_eq!(chart(&s).area_fill, want);
+    let r = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let b64 = r["base64"].as_str().unwrap().to_string();
+    s.execute("file.open", json!({"name": "fill.xlsx", "base64": b64})).unwrap();
+    assert_eq!(chart(&s).area_fill, want, "the fill survives the file");
+    s.execute("chart.set", json!({"areaFill": "none"})).unwrap();
+    assert!(chart(&s).area_fill.is_none(), "none clears it");
+    assert!(s.execute("chart.set", json!({"areaFill": "not a colour"})).is_err());
+}
+
+#[test]
 fn a_minor_unit_is_set_on_a_value_axis_and_on_a_date_axis() {
     let mut s = s();
     chart_data(&mut s);

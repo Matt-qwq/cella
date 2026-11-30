@@ -789,6 +789,13 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   `a_minor_unit_spaces_the_minor_gridlines`, `a_minor_unit_is_read_written_and_patched`,
   `a_regenerated_part_writes_the_minor_unit` and
   `a_minor_unit_is_set_on_a_value_axis_and_on_a_date_axis`.
+- **Landed 11-30 (the chart area's fill):** `Chart.area_fill` models `c:chartSpace/c:spPr`'s solid fill,
+  read from the chart space (a plot area's own `spPr` is not confused with it), written after the
+  chart in schema order, patched in place when it changes (a gradient or picture fill is replaced
+  when the model sets one), set from `chart.set {areaFill: hex|none}`, offered as a **Fill** row at
+  the top of the Format pane's Chart Area section, and painted as the chart's background instead of
+  the default white. Tests: `a_chart_area_fill_paints_the_background`,
+  `a_chart_area_fill_is_set_cleared_and_saved` and `a_chart_area_fill_patches_the_chartspace_shape`.
 - **Missing:** an element-level pane for the rest of the **chart** elements (the chart's own font is in;
   axis titles' fonts, the chart-area and plot-area fill are not — a shape's and a picture's own pane
   landed 11-14, `5fef0b6`); a ribbon button and file dialog for the two template commands (they are

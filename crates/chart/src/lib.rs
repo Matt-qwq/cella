@@ -252,6 +252,9 @@ pub struct ChartData {
     /// The chart title's own font, with its colour resolved; `None` draws the default size and colour.
     #[serde(default)]
     pub title_font: Option<LabelStyle>,
+    /// The chart area's fill, resolved; `None` paints the white default.
+    #[serde(default)]
+    pub area_fill: Option<Rgba>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

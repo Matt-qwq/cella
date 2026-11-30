@@ -1135,6 +1135,9 @@ pub struct Chart {
     /// The title's text is [`Chart::title`]; this is how it is drawn and written.
     #[serde(default)]
     pub title_font: Option<LabelFont>,
+    /// The chart area's fill (`c:chartSpace/c:spPr/a:solidFill`); `None` is the white default.
+    #[serde(default)]
+    pub area_fill: Option<Color>,
     pub series: Vec<Series>,
     pub legend: LegendPos,
     pub data_labels: bool,
