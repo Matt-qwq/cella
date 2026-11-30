@@ -17,7 +17,7 @@ use cella_model::{AxisCrossing, AxisOptions, Chart, DisplayUnits, Gridlines, Lab
 
 use crate::chart::{
     MAX_POINTS, cat_data, dlbls_xml, err_bars_children, label_children, num_data, point_xml, scaling_xml, series_sp_pr, series_tx_xml, title_xml,
-    trendline_xml,
+    title_xml_font, trendline_xml,
 };
 use crate::drawing::srgb;
 use crate::xml::{esc, esc_attr, num};
@@ -1382,8 +1382,8 @@ pub fn patch_chart(xml: &str, then: &Chart, now: &Chart, wb: &Workbook, si: usiz
         });
         plan.set(space, CHARTSPACE_ORDER, "pivotSource", text);
     }
-    if then.title != now.title {
-        let text = now.title.as_deref().filter(|t| !t.is_empty()).map(title_xml);
+    if then.title != now.title || then.title_font != now.title_font {
+        let text = now.title.as_deref().filter(|t| !t.is_empty()).map(|t| title_xml_font(t, now.title_font.as_ref(), Some(wb)));
         let deleted = text.is_none();
         plan.set(chart, CHART_ORDER, "title", text);
         plan.set(chart, CHART_ORDER, "autoTitleDeleted", Some(format!("<c:autoTitleDeleted val=\"{}\"/>", deleted as u8)));

@@ -6874,6 +6874,36 @@ fn a_combo_charts_secondary_axis_and_category_bounds_are_commands() {
 }
 
 #[test]
+fn a_chart_title_carries_its_own_font() {
+    use cella_model::Color;
+    let mut s = s();
+    chart_data(&mut s);
+    s.execute("insert.chart", json!({"type": "column", "range": "A1:E7"})).unwrap();
+    s.execute("chart.set", json!({"title": "Revenue", "titleFontSize": 18, "titleBold": true, "titleTypeface": "Georgia", "titleColor": "#C00000"}))
+        .unwrap();
+    let chart = |s: &Session| s.doc().unwrap().wb.active().unwrap().charts[0].clone();
+    let f = chart(&s).title_font.clone().expect("the title has a font");
+    assert_eq!(f.size, Some(18.0));
+    assert_eq!(f.bold, Some(true));
+    assert_eq!(f.typeface.as_deref(), Some("Georgia"));
+    assert_eq!(f.color, Some(Color::from_hex("#C00000").unwrap_or_default()));
+    // It survives a save and reopen (written into the title's rich paragraph).
+    let r = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let b64 = r["base64"].as_str().unwrap().to_string();
+    s.execute("file.open", json!({"name": "title.xlsx", "base64": b64})).unwrap();
+    let f = chart(&s).title_font.clone().expect("the font is still there");
+    assert_eq!((f.size, f.bold), (Some(18.0), Some(true)));
+    assert_eq!(f.typeface.as_deref(), Some("Georgia"));
+    // A present-but-null key clears that field only; clearing them all drops the font.
+    s.execute("chart.set", json!({"titleBold": null})).unwrap();
+    let f = chart(&s).title_font.clone().expect("still a font");
+    assert_eq!(f.bold, None);
+    assert_eq!(f.size, Some(18.0));
+    s.execute("chart.set", json!({"titleFontSize": null, "titleItalic": null, "titleTypeface": null, "titleColor": null})).unwrap();
+    assert!(chart(&s).title_font.is_none(), "an empty font is no font");
+}
+
+#[test]
 fn a_chart_template_applies_its_type_and_formatting_not_its_data() {
     use cella_model::{ChartKind, LegendPos};
     // A template: a line chart with no legend, no labels and a fixed value axis.

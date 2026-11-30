@@ -1128,6 +1128,10 @@ pub struct Chart {
     pub kind: ChartKind,
     pub anchor: Anchor,
     pub title: Option<String>,
+    /// The chart title's own font (`c:title/c:txPr`): size, weight, italic, typeface and colour.
+    /// The title's text is [`Chart::title`]; this is how it is drawn and written.
+    #[serde(default)]
+    pub title_font: Option<LabelFont>,
     pub series: Vec<Series>,
     pub legend: LegendPos,
     pub data_labels: bool,

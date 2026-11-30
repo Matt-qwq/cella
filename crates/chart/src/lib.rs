@@ -249,6 +249,9 @@ pub struct ChartData {
     /// The workbook's date system, so a date axis's ticks read the same serials as its cells.
     #[serde(default)]
     pub date_system: cella_core::DateSystem,
+    /// The chart title's own font, with its colour resolved; `None` draws the default size and colour.
+    #[serde(default)]
+    pub title_font: Option<LabelStyle>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

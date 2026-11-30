@@ -314,6 +314,31 @@ fn an_axis_edit_is_patched_into_the_part_and_keeps_what_it_does_not_model() {
 }
 
 #[test]
+fn a_title_font_is_written_into_the_kept_part() {
+    use cella_model::LabelFont;
+    let bytes = chart_fixture();
+    let (mut wb, _rep) = read_xlsx(&bytes).unwrap();
+    {
+        let sheet = Arc::make_mut(&mut wb.sheets[0]);
+        let c = &mut sheet.charts[0];
+        // The fixture's title carries `sz="1600" b="1"` in its rich paragraph: the reader takes it.
+        let f = c.title_font.clone().expect("the fixture's title carries a font");
+        assert_eq!((f.size, f.bold), (Some(16.0), Some(true)));
+        c.title_font = Some(LabelFont { size: Some(18.0), bold: Some(true), typeface: Some(Arc::from("Georgia")), ..LabelFont::default() });
+    }
+    let back = write_xlsx(&wb).unwrap();
+    let part = chart_part(&back, "xl/charts/chart1.xml");
+    // The font goes where Excel keeps a chart title's formatting: the paragraph's default run.
+    assert!(part.contains("<a:defRPr sz=\"1800\" b=\"1\"><a:latin typeface=\"Georgia\"/></a:defRPr>"), "{part}");
+    assert!(part.contains("manualLayout"), "the rest of the part is untouched: {part}");
+    let (again, _rep) = read_xlsx(&back).unwrap();
+    let f = again.sheets[0].charts[0].title_font.clone().expect("the font reads back");
+    assert_eq!(f.size, Some(18.0));
+    assert_eq!(f.bold, Some(true));
+    assert_eq!(f.typeface.as_deref(), Some("Georgia"));
+}
+
+#[test]
 fn a_regenerated_part_writes_the_date_axis_its_model_carries() {
     let mut wb = bar_workbook();
     {

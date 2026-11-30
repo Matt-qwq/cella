@@ -612,6 +612,7 @@ fn sanitize(d: &ChartData) -> ChartData {
         category_levels: d.category_levels.iter().take(3).map(|l| l.iter().take(MAX_POINTS).cloned().collect()).collect(),
         category_dates: d.category_dates.iter().take(MAX_POINTS).map(|v| v.filter(|n| n.is_finite())).collect(),
         date_system: d.date_system,
+        title_font: d.title_font.clone(),
         series: d
             .series
             .iter()
@@ -663,9 +664,22 @@ pub fn draw(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &dyn Measure) ->
     let pad = (w.min(h) * 0.04).clamp(2.0, 10.0);
     let mut area = Bx { x: pad, y: pad, w: w - 2.0 * pad, h: h - 2.0 * pad };
     if let Some(t) = chart_title(chart, &data) {
-        let size = TITLE_SIZE.min(h * 0.12).max(4.0);
+        let font = data.title_font.as_ref();
+        let size = font.and_then(|f| f.size).unwrap_or(TITLE_SIZE).min(h * 0.12).max(4.0);
+        let color = font.and_then(|f| f.color).unwrap_or(TEXT);
         let t = ctx.fit(&t, size, area.w);
-        ctx.text(w / 2.0, area.y, &t, size, TEXT, HAlign::Center, VAlign::Top);
+        ctx.text_styled(
+            w / 2.0,
+            area.y,
+            &t,
+            size,
+            color,
+            font.and_then(|f| f.bold).unwrap_or(false),
+            font.and_then(|f| f.italic).unwrap_or(false),
+            font.and_then(|f| f.typeface.as_deref()),
+            HAlign::Center,
+            VAlign::Top,
+        );
         let used = size * 1.3 + 4.0;
         area.y += used;
         area.h -= used;

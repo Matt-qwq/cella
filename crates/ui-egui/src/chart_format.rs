@@ -490,6 +490,43 @@ fn chart_area(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32) {
         if let Some(title) = crate::widgets::committed_text(ui, field, chart.title.as_deref().unwrap_or(""), None) {
             app.run_or_alert("chart.set", json!({"chart": id, "title": title}));
         }
+        // The title's own font (`c:title/c:tx/c:rich`), the same fields Excel's Format Chart Title
+        // offers; "Auto" is what an unset field keeps.
+        let t = Tokens::get(ui.ctx());
+        let f = chart.title_font.clone().unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.label(tr(ui, "Text size"));
+            let id_size = egui::Id::new(("cella.chart_title_size", id));
+            if let Some(v) = number(ui, id_size, f64::from(f.size.unwrap_or(14.0)), 1.0..=400.0, "") {
+                app.run_or_alert("chart.set", json!({"chart": id, "titleFontSize": v}));
+            }
+            ui.label(RichText::new(tr(ui, "pt")).small().color(t.text_dim));
+        });
+        ui.horizontal(|ui| {
+            let mut bold = f.bold.unwrap_or(false);
+            if ui.checkbox(&mut bold, tr(ui, "Bold")).changed() {
+                app.run_or_alert("chart.set", json!({"chart": id, "titleBold": bold}));
+            }
+            let mut italic = f.italic.unwrap_or(false);
+            if ui.checkbox(&mut italic, tr(ui, "Italic")).changed() {
+                app.run_or_alert("chart.set", json!({"chart": id, "titleItalic": italic}));
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(tr(ui, "Typeface"));
+            let field = egui::Id::new(("cella.chart_title_font", id));
+            if let Some(name) = crate::widgets::committed_text(ui, field, f.typeface.as_deref().unwrap_or(""), Some(120.0)) {
+                let value = if name.trim().is_empty() { Json::Null } else { json!(name) };
+                app.run_or_alert("chart.set", json!({"chart": id, "titleTypeface": value}));
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(tr(ui, "Text colour"));
+            let theme = app.session.active().map(|d| d.wb.theme.clone()).unwrap_or_default();
+            if let Some(c) = colour_choice(ui, &theme, f.color, tr(ui, "Automatic")) {
+                app.run_or_alert("chart.set", json!({"chart": id, "titleColor": c}));
+            }
+        });
     });
     ui.collapsing(tr(ui, "Chart Type"), |ui| {
         ui.horizontal_wrapped(|ui| {

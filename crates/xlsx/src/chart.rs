@@ -273,7 +273,19 @@ pub(crate) fn label_position_file(p: LabelPosition) -> &'static str {
 /// A label's own text formatting (`c:txPr/a:p/a:pPr/a:defRPr`): typeface, size, bold, italic and
 /// colour. A label without one follows the chart's size and the contrast colour of what it sits on.
 pub(crate) fn read_label_font(e: &El) -> Option<LabelFont> {
-    let def = e.path(&["txPr", "p", "pPr", "defRPr"])?;
+    label_font_from_def(e.path(&["txPr", "p", "pPr", "defRPr"])?)
+}
+
+/// A title's own font. Excel keeps a chart title's formatting in the rich paragraph
+/// (`c:tx/c:rich/a:p/a:pPr/a:defRPr`); a file that spells it as `c:txPr` is read too.
+fn read_title_font(t: &El) -> Option<LabelFont> {
+    let def = t.path(&["tx", "rich", "p", "pPr", "defRPr"]).or_else(|| t.path(&["txPr", "p", "pPr", "defRPr"]))?;
+    label_font_from_def(def)
+}
+
+/// The font a `a:defRPr` element sets (`sz` in hundredths of a point, `b`, `i`, the typeface and
+/// the colour); `None` when it sets nothing worth keeping.
+fn label_font_from_def(def: &El) -> Option<LabelFont> {
     let font = LabelFont {
         // `sz` is hundredths of a point; a hostile or absurd value is not a size.
         size: def.attr("sz").and_then(|v| v.trim().parse::<f32>().ok()).map(|v| v / 100.0).filter(|v| (1.0..=400.0).contains(v)),
@@ -617,6 +629,7 @@ pub fn read_chart(root: &El) -> Option<Chart> {
         kind,
         anchor: Default::default(),
         title: chart.child("title").and_then(rich_title),
+        title_font: chart.child("title").and_then(read_title_font),
         series,
         legend,
         data_labels,
@@ -1078,22 +1091,8 @@ pub(crate) fn label_box_xml(fill: Option<String>, callout: Option<&CalloutShape>
 }
 
 pub(crate) fn label_tx_pr_xml(f: &LabelFont, wb: &Workbook) -> String {
-    let f = f.sane();
-    let mut attrs = String::new();
-    if let Some(size) = f.size {
-        let _ = write!(attrs, " sz=\"{}\"", (size * 100.0).round().clamp(100.0, 40_000.0) as i64);
-    }
-    if let Some(b) = f.bold {
-        let _ = write!(attrs, " b=\"{}\"", b as u8);
-    }
-    if let Some(i) = f.italic {
-        let _ = write!(attrs, " i=\"{}\"", i as u8);
-    }
-    let fill = f.color.as_ref().and_then(|c| srgb(c, &wb.theme)).map(|c| format!("<a:solidFill>{c}</a:solidFill>")).unwrap_or_default();
-    let latin = f.typeface.as_deref().map(|t| format!("<a:latin typeface=\"{}\"/>", esc_attr(t))).unwrap_or_default();
-    format!(
-        "<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr{attrs}>{fill}{latin}</a:defRPr></a:pPr><a:endParaRPr lang=\"en-US\"/></a:p></c:txPr>"
-    )
+    let run = def_rpr_xml(f, wb);
+    format!("<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr>{run}</a:pPr><a:endParaRPr lang=\"en-US\"/></a:p></c:txPr>")
 }
 
 /// `<c:dLbl>` in CT_DLbl order: idx, delete, tx, dLblPos, the show flags.
@@ -1266,12 +1265,43 @@ fn group_xml(g: G, series: &[(usize, &Series)], ch: &Chart, axes: (u32, u32), wb
 }
 
 pub(crate) fn title_xml(t: &str) -> String {
+    title_xml_font(t, None, None)
+}
+
+/// [`title_xml`] with the title's own font in the paragraph's `a:defRPr`, where Excel keeps a
+/// chart title's formatting. The chart title passes its font and the workbook (its colour may be a
+/// theme slot); an axis title has none and `wb` is `None`.
+pub(crate) fn title_xml_font(t: &str, font: Option<&LabelFont>, wb: Option<&Workbook>) -> String {
+    let run = match (font.filter(|f| f.is_set()), wb) {
+        (Some(f), Some(wb)) => def_rpr_xml(f, wb),
+        _ => "<a:defRPr/>".to_string(),
+    };
     let mut s = String::from("<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/>");
     for line in t.split('\n') {
-        let _ = write!(s, "<a:p><a:pPr><a:defRPr/></a:pPr><a:r><a:t>{}</a:t></a:r></a:p>", esc(line));
+        let _ = write!(s, "<a:p><a:pPr>{run}</a:pPr><a:r><a:t>{}</a:t></a:r></a:p>", esc(line));
     }
     s.push_str("</c:rich></c:tx><c:overlay val=\"0\"/></c:title>");
     s
+}
+
+/// The `a:defRPr` a title or label writes for a font: size in hundredths of a point, weight,
+/// italic, the colour (resolved with the workbook's theme, as every written colour is) and the
+/// typeface — CT_TextCharacterProperties' order.
+pub(crate) fn def_rpr_xml(font: &LabelFont, wb: &Workbook) -> String {
+    let f = font.sane();
+    let mut attrs = String::new();
+    if let Some(size) = f.size {
+        let _ = write!(attrs, " sz=\"{}\"", (size * 100.0).round().clamp(100.0, 40_000.0) as i64);
+    }
+    if let Some(b) = f.bold {
+        let _ = write!(attrs, " b=\"{}\"", b as u8);
+    }
+    if let Some(i) = f.italic {
+        let _ = write!(attrs, " i=\"{}\"", i as u8);
+    }
+    let fill = f.color.as_ref().and_then(|c| srgb(c, &wb.theme)).map(|c| format!("<a:solidFill>{c}</a:solidFill>")).unwrap_or_default();
+    let latin = f.typeface.as_deref().map(|t| format!("<a:latin typeface=\"{}\"/>", esc_attr(t))).unwrap_or_default();
+    format!("<a:defRPr{attrs}>{fill}{latin}</a:defRPr>")
 }
 
 struct Ax<'a> {
@@ -1514,7 +1544,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Cha
     s.push_str("<c:chart>");
     match &ch.title {
         Some(t) if !t.is_empty() => {
-            s.push_str(&title_xml(t));
+            s.push_str(&title_xml_font(t, ch.title_font.as_ref(), Some(wb)));
             s.push_str("<c:autoTitleDeleted val=\"0\"/>");
         }
         _ => s.push_str("<c:autoTitleDeleted val=\"1\"/>"),

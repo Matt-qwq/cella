@@ -92,7 +92,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Chart Properties",
             ["Chart Design"],
             None,
-            "{chart?: id, type?, title?, legend?: none|bottom|top|left|right, dataLabels?, gridlines?, dataTable?: bool, dataTableKeys?: bool, dataTableHorizontalBorder?: bool, dataTableVerticalBorder?: bool, dataTableOutline?: bool, quartiles?: exclusive|inclusive, style?, xTitle?, yTitle?, at?, width?, height?, dx?, dy?}",
+            "{chart?: id, type?, title?, titleFontSize?: 1..400, titleBold?: bool|null, titleItalic?: bool|null, titleTypeface?: string|null, titleColor?: hex|none|null (a null clears that field: the title's own font, c:title/c:tx/c:rich), legend?: none|bottom|top|left|right, dataLabels?, gridlines?, dataTable?: bool, dataTableKeys?: bool, dataTableHorizontalBorder?: bool, dataTableVerticalBorder?: bool, dataTableOutline?: bool, quartiles?: exclusive|inclusive, style?, xTitle?, yTitle?, at?, width?, height?, dx?, dy?}",
             has_doc,
             chart_set
         ),
@@ -986,6 +986,34 @@ fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
         }
         if let Some(t) = p.get("title") {
             c.title = t.as_str().map(str::to_string);
+        }
+        // The chart title's own font. A key that is present and null clears that field ("Auto");
+        // an absent key leaves it as it is.
+        let font_keys = ["titleFontSize", "titleBold", "titleItalic", "titleTypeface", "titleColor"];
+        if font_keys.iter().any(|k| p.get(*k).is_some()) {
+            let mut font = c.title_font.take().unwrap_or_default();
+            if let Some(v) = p.get("titleFontSize") {
+                font.size = v.as_f64().map(|s| s as f32);
+            }
+            if let Some(v) = p.get("titleBold") {
+                font.bold = v.as_bool();
+            }
+            if let Some(v) = p.get("titleItalic") {
+                font.italic = v.as_bool();
+            }
+            if let Some(v) = p.get("titleTypeface") {
+                font.typeface = v.as_str().map(str::trim).filter(|t| !t.is_empty()).map(std::sync::Arc::from);
+            }
+            if let Some(v) = p.get("titleColor") {
+                font.color = match v.as_str() {
+                    Some(s) if !s.is_empty() && !s.eq_ignore_ascii_case("none") => {
+                        Some(Color::from_hex(s).ok_or_else(|| bad("chart.set", "titleColor is not a colour"))?)
+                    }
+                    _ => None,
+                };
+            }
+            let font = font.sane();
+            c.title_font = font.is_set().then_some(font);
         }
         if let Some(l) = str_param(p, "legend") {
             c.legend = match l {

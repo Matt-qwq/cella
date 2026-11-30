@@ -771,7 +771,17 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   same way: a template Excel wrote, applied to a column chart, changed its type and legend and kept
   its title and data. Tests: `a_chart_template_applies_its_type_and_formatting_not_its_data`; the
   ledger classifies both commands as `excuse` (a `.crtx` path is an input the bench cannot invent).
-- **Missing:** an element-level pane for **chart** elements (a shape's and a picture's own pane
+- **Landed 11-30 (the chart title's font):** `Chart.title_font` (a `LabelFont`: size, weight, italic,
+  typeface and colour) is read from where Excel keeps a chart title's formatting (`c:title/c:tx/c:rich/
+  a:p/a:pPr/a:defRPr`, with `c:txPr` accepted too), written back there, patched (a font change replaces
+  the title element), set from `chart.set {titleFontSize, titleBold, titleItalic, titleTypeface,
+  titleColor}` (a present-and-null key clears that field; an empty font drops the record), drawn in the
+  title primitive (size, weight, italic, family and resolved colour) and offered by the Format pane's
+  **Chart Title** section. Tests: `a_chart_title_draws_in_its_own_font`,
+  `a_title_font_is_written_into_the_kept_part` and `a_chart_title_carries_its_own_font` (the last
+  through save and reopen).
+- **Missing:** an element-level pane for the rest of the **chart** elements (the chart's own font is in;
+  axis titles' fonts, the chart-area and plot-area fill are not — a shape's and a picture's own pane
   landed 11-14, `5fef0b6`); a ribbon button and file dialog for the two template commands (they are
   reachable through the control channel, CLI and MCP today); a data table under a date axis prints
   its own category row, so its labels stay per slot rather than per tick.
