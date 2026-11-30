@@ -505,11 +505,56 @@ impl DisplayUnits {
     }
 }
 
+/// The unit a **date axis** counts its intervals in (`c:baseTimeUnit`/`c:majorTimeUnit`):
+/// Excel's Days / Months / Years on Format Axis ▸ Axis Options ▸ Units.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AxisTimeUnit {
+    #[default]
+    Days,
+    Months,
+    Years,
+}
+
+impl AxisTimeUnit {
+    /// The name the file spells (`@val` of `baseTimeUnit`/`majorTimeUnit`).
+    pub fn file_name(self) -> &'static str {
+        match self {
+            Self::Days => "days",
+            Self::Months => "months",
+            Self::Years => "years",
+        }
+    }
+
+    /// A unit name as the file, `chart.setAxis` and the pane spell it.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "days" | "day" => Some(Self::Days),
+            "months" | "month" => Some(Self::Months),
+            "years" | "year" => Some(Self::Years),
+            _ => None,
+        }
+    }
+
+    /// The name Format Axis shows.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Days => "Days",
+            Self::Months => "Months",
+            Self::Years => "Years",
+        }
+    }
+}
+
 /// A value or category axis's scaling (Format Axis ▸ Axis Options).
 ///
 /// Bounds are data values, except on a category axis, where `min`/`max` are 1-based category
 /// numbers and `major_unit` is the number of categories between labels. All of them are
 /// automatic when `None`.
+///
+/// A **date axis** (`c:dateAx`) is a category axis whose categories are dates: `date` says the
+/// axis is one, and `base_time_unit`/`major_time_unit` say what an interval counts. The axis is
+/// read, written and patched; the drawing still spaces the categories evenly (the dates' own
+/// spacing is not laid out yet — see `docs/gaps.md` §4).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AxisOptions {
@@ -529,6 +574,13 @@ pub struct AxisOptions {
     pub display_units: Option<DisplayUnits>,
     /// Number format code of the axis labels; `None` follows the plotted values.
     pub number_format: Option<String>,
+    /// This category axis is a **date axis** (`c:dateAx` instead of `c:catAx`).
+    pub date: bool,
+    /// The unit a date axis's intervals are counted in (`c:baseTimeUnit`).
+    pub base_time_unit: AxisTimeUnit,
+    /// The unit of the major interval on a date axis (`c:majorTimeUnit`): Excel's Units list.
+    /// `major_unit` is a count of this unit.
+    pub major_time_unit: AxisTimeUnit,
 }
 
 /// Gridlines on one axis (Add Chart Element ▸ Gridlines): Excel has a major and a minor set on

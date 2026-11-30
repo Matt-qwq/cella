@@ -51,6 +51,21 @@ pub(crate) struct Node {
     pub(crate) children: Vec<Node>,
 }
 
+/// `tag` (an opening or closing tag) with its local name replaced: `<c:catAx …>` → `<c:dateAx …>`.
+/// The first occurrence of the old name is the tag's own, since attributes come after it.
+fn retag(tag: &str, old: &str, new: &str) -> String {
+    match tag.find(old) {
+        Some(i) => {
+            let mut s = String::with_capacity(tag.len() + new.len());
+            s.push_str(tag.get(..i).unwrap_or_default());
+            s.push_str(new);
+            s.push_str(tag.get(i + old.len()..).unwrap_or_default());
+            s
+        }
+        None => tag.to_string(),
+    }
+}
+
 fn local_name(raw: &str) -> &str {
     match raw.rfind(':') {
         Some(i) => raw.get(i + 1..).unwrap_or(raw),
@@ -288,6 +303,34 @@ const CATAX_ORDER: &[&str] = &[
     "noMultiLvlLbl",
     "extLst",
 ];
+/// CT_DateAx: a `catAx` that counts time. Same children as `CATAX_ORDER` up to the crossing, then
+/// the date units and the interval they count.
+const DATEAX_ORDER: &[&str] = &[
+    "axId",
+    "scaling",
+    "delete",
+    "axPos",
+    "majorGridlines",
+    "minorGridlines",
+    "title",
+    "numFmt",
+    "majorTickMark",
+    "minorTickMark",
+    "tickLblPos",
+    "spPr",
+    "txPr",
+    "crossAx",
+    "crosses",
+    "crossesAt",
+    "auto",
+    "lblOffset",
+    "baseTimeUnit",
+    "majorUnit",
+    "majorTimeUnit",
+    "minorUnit",
+    "minorTimeUnit",
+    "extLst",
+];
 const BAR_GROUP_ORDER: &[&str] = &["barDir", "grouping", "varyColors", "ser", "dLbls", "gapWidth", "overlap", "serLines", "axId", "extLst"];
 const LINE_GROUP_ORDER: &[&str] =
     &["grouping", "varyColors", "ser", "dLbls", "dropLines", "hiLowLines", "upDownBars", "marker", "smooth", "axId", "extLst"];
@@ -458,6 +501,8 @@ pub(crate) struct Plan {
     children: BTreeMap<usize, ParentEdits>,
     /// Changed attributes (`None` removes one) of an element's opening tag.
     attrs: BTreeMap<usize, Vec<(String, Option<String>)>>,
+    /// An element whose own name changes (`catAx` ↔ `dateAx`), keyed like the rest.
+    rename: BTreeMap<usize, String>,
 }
 
 impl Plan {
@@ -480,6 +525,12 @@ impl Plan {
     /// Replaces the whole element `node`.
     pub(crate) fn replace(&mut self, node: &Node, text: String) {
         self.replace.insert(node.start, text);
+    }
+
+    /// Renames `node`'s element (`catAx` ↔ `dateAx`): the opening and closing tags change and
+    /// every child stays, so the file's own `spPr`, `txPr`, `extLst` and title formatting survive.
+    pub(crate) fn rename(&mut self, node: &Node, name: &str) {
+        self.rename.insert(node.start, name.to_string());
     }
 
     /// Sets (or removes, with `None`) one attribute of `node`'s opening tag.
@@ -610,10 +661,15 @@ fn render(xml: &str, n: &Node, plan: &Plan) -> String {
     if let Some(r) = plan.replace.get(&n.start) {
         return r.clone();
     }
-    let open = match plan.attrs.get(&n.start) {
+    let rename_to = plan.rename.get(&n.start);
+    let mut open = match plan.attrs.get(&n.start) {
         Some(edits) => open_tag(xml, n, edits),
         None => xml.get(n.start..n.open_end).unwrap_or_default().to_string(),
     };
+    // A renamed element keeps its attributes and every child; only its own name changes.
+    if let Some(name) = rename_to {
+        open = retag(&open, &n.name, name);
+    }
     let empty = ParentEdits::default();
     let pe = plan.children.get(&n.start).unwrap_or(&empty);
     // New elements go before the first child the schema puts after them.
@@ -657,7 +713,10 @@ fn render(xml: &str, n: &Node, plan: &Plan) -> String {
             out.push_str(t);
         }
     }
-    push(&mut out, xml.get(n.close_start..n.end));
+    match rename_to {
+        Some(name) => out.push_str(&retag(xml.get(n.close_start..n.end).unwrap_or_default(), &n.name, name)),
+        None => push(&mut out, xml.get(n.close_start..n.end)),
+    }
     out
 }
 
@@ -753,6 +812,30 @@ fn patch_axis(
     then_title: Option<&String>,
     now_title: Option<&String>,
 ) {
+    // A date axis is a category axis whose element is named `dateAx`: the name is the option, so
+    // switching it renames the element in place (its attributes and every child stay).
+    let date = cat && now.date;
+    if cat && then.date != now.date {
+        plan.rename(a, if now.date { "dateAx" } else { "catAx" });
+        if now.date {
+            // Children only CT_CatAx has leave; the date scaffolding takes their place.
+            for tag in ["lblAlgn", "tickLblSkip", "tickMarkSkip", "noMultiLvlLbl"] {
+                plan.set(a, order, tag, None);
+            }
+            plan.set(a, order, "auto", Some("<c:auto val=\"1\"/>".to_string()));
+            plan.set(a, order, "lblOffset", Some("<c:lblOffset val=\"100\"/>".to_string()));
+            plan.set(a, order, "baseTimeUnit", Some(format!("<c:baseTimeUnit val=\"{}\"/>", now.base_time_unit.file_name())));
+        } else {
+            // The date-only children have no place in CT_CatAx.
+            for tag in ["baseTimeUnit", "majorTimeUnit", "minorUnit", "minorTimeUnit"] {
+                plan.set(a, order, tag, None);
+            }
+            plan.set(a, order, "lblAlgn", Some("<c:lblAlgn val=\"ctr\"/>".to_string()));
+            plan.set(a, order, "noMultiLvlLbl", Some("<c:noMultiLvlLbl val=\"0\"/>".to_string()));
+        }
+    } else if date && then.base_time_unit != now.base_time_unit {
+        plan.set(a, order, "baseTimeUnit", Some(format!("<c:baseTimeUnit val=\"{}\"/>", now.base_time_unit.file_name())));
+    }
     if then_title != now_title {
         plan.set(a, order, "title", now_title.map(|t| title_xml(t)));
     }
@@ -776,8 +859,15 @@ fn patch_axis(
         plan.set(a, order, "crosses", crosses);
         plan.set(a, order, "crossesAt", at);
     }
-    if then.major_unit != now.major_unit {
-        if cat {
+    // On a date axis the major interval is `majorUnit` counted in `majorTimeUnit`, not a number of
+    // categories: switching the axis switches which of the two elements carries it.
+    let interval_changed = cat && (then.date != now.date || then.major_time_unit != now.major_time_unit);
+    if then.major_unit != now.major_unit || interval_changed {
+        if date {
+            let set = now.major_unit.filter(|u| u.is_finite() && *u > 0.0);
+            plan.set(a, order, "majorUnit", set.map(|u| format!("<c:majorUnit val=\"{}\"/>", num(u))));
+            plan.set(a, order, "majorTimeUnit", set.map(|_| format!("<c:majorTimeUnit val=\"{}\"/>", now.major_time_unit.file_name())));
+        } else if cat {
             let text = now
                 .major_unit
                 .filter(|u| u.is_finite() && *u >= 1.0)
@@ -1381,16 +1471,13 @@ pub fn patch_chart(xml: &str, then: &Chart, now: &Chart, wb: &Workbook, si: usiz
     if then.x_axis != now.x_axis || then.x_title != now.x_title {
         let a = x_ax?;
         let cat = matches!(a.name.as_str(), "catAx" | "dateAx");
-        patch_axis(
-            &mut plan,
-            a,
-            &then.x_axis,
-            &now.x_axis,
-            if cat { CATAX_ORDER } else { VALAX_ORDER },
-            cat,
-            then.x_title.as_ref(),
-            now.x_title.as_ref(),
-        );
+        // The order is the one the element will have after the edit: switching the axis renames it.
+        let order = match (cat, now.x_axis.date) {
+            (false, _) => VALAX_ORDER,
+            (true, true) => DATEAX_ORDER,
+            (true, false) => CATAX_ORDER,
+        };
+        patch_axis(&mut plan, a, &then.x_axis, &now.x_axis, order, cat, then.x_title.as_ref(), now.x_title.as_ref());
     }
     if then.y_axis != now.y_axis || then.y_title != now.y_title {
         let a = y_ax?;

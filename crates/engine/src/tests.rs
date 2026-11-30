@@ -6874,6 +6874,47 @@ fn a_combo_charts_secondary_axis_and_category_bounds_are_commands() {
 }
 
 #[test]
+fn a_date_axis_is_a_category_axis_and_carries_its_time_units() {
+    use cella_model::AxisTimeUnit;
+    let mut sess = s();
+    chart_data(&mut sess);
+    sess.execute("insert.chart", json!({"type": "column", "range": "A1:E7"})).unwrap();
+    let chart = |s: &Session| s.doc().unwrap().wb.active().unwrap().charts[0].clone();
+    sess.execute("chart.setAxis", json!({"axis": "x", "dateAxis": true})).unwrap();
+    assert!(chart(&sess).x_axis.date, "the category axis counts time now");
+    sess.execute("chart.setAxis", json!({"axis": "x", "majorUnit": 2, "majorTimeUnit": "months"})).unwrap();
+    let x = chart(&sess).x_axis;
+    assert_eq!((x.major_unit, x.major_time_unit), (Some(2.0), AxisTimeUnit::Months));
+    // A date axis counts whole days, months or years ...
+    assert!(sess.execute("chart.setAxis", json!({"axis": "x", "majorUnit": 0.5})).is_err(), "a date axis counts whole units");
+    // ... and belongs to the horizontal axis of a chart whose categories are labels.
+    assert!(sess.execute("chart.setAxis", json!({"axis": "y", "dateAxis": true})).is_err(), "a value axis cannot be a date axis");
+    assert!(sess.execute("chart.setAxis", json!({"axis": "x", "dateAxis": false, "majorTimeUnit": "years"})).is_err(), "a unit needs a date axis");
+    sess.execute("chart.setAxis", json!({"axis": "x", "dateAxis": false})).unwrap();
+    let x = chart(&sess).x_axis;
+    assert!(!x.date);
+    assert_eq!(x.major_time_unit, AxisTimeUnit::Days, "the time units go with the date axis");
+    // The axis is written as a date axis and comes back as one through a save.
+    sess.execute("chart.setAxis", json!({"axis": "x", "dateAxis": true, "majorUnit": 1, "majorTimeUnit": "months"})).unwrap();
+    let r = sess.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let b64 = r["base64"].as_str().unwrap().to_string();
+    sess.execute("file.open", json!({"name": "dates.xlsx", "base64": b64})).unwrap();
+    let x = chart(&sess).x_axis;
+    assert!(x.date, "the file says dateAx");
+    assert_eq!((x.major_unit, x.major_time_unit), (Some(1.0), AxisTimeUnit::Months));
+
+    // A scatter's X axis plots numbers and a radar's category axis is its spokes: neither is a date axis.
+    let mut sc = s();
+    chart_data(&mut sc);
+    sc.execute("insert.chart", json!({"type": "scatter", "range": "A1:B7"})).unwrap();
+    assert!(sc.execute("chart.setAxis", json!({"axis": "x", "dateAxis": true})).is_err(), "a numeric X axis has no dates");
+    let mut ra = s();
+    chart_data(&mut ra);
+    ra.execute("insert.chart", json!({"type": "radar", "range": "A1:B7"})).unwrap();
+    assert!(ra.execute("chart.setAxis", json!({"axis": "x", "dateAxis": true})).is_err(), "a radar has no date axis");
+}
+
+#[test]
 fn chart_options_are_refused_where_they_cannot_be_saved() {
     let mut pie = s();
     chart_data(&mut pie);

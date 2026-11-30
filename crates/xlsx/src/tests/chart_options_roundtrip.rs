@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use cella_core::CellRef;
 use cella_model::{
-    Anchor, AxisCrossing, AxisOptions, Chart, ChartDataTable, ChartKind, Color, DisplayUnits, ErrorBarDirection, ErrorBarKind, ErrorBars, Gridlines,
-    LabelFont, LabelOptions, LabelPosition, LegendPos, PointFormat, PointLabel, Series, Sheet, Workbook,
+    Anchor, AxisCrossing, AxisOptions, AxisTimeUnit, Chart, ChartDataTable, ChartKind, Color, DisplayUnits, ErrorBarDirection, ErrorBarKind,
+    ErrorBars, Gridlines, LabelFont, LabelOptions, LabelPosition, LegendPos, PointFormat, PointLabel, Series, Sheet, Workbook,
 };
 
 use crate::{read_xlsx, write_xlsx};
@@ -42,6 +42,9 @@ fn full_chart() -> Chart {
         crosses: AxisCrossing::At(2.0),
         display_units: None,
         number_format: Some("0".into()),
+        date: false,
+        base_time_unit: AxisTimeUnit::Days,
+        major_time_unit: AxisTimeUnit::Days,
     };
     c.y_axis = AxisOptions {
         min: Some(0.0),
@@ -52,6 +55,9 @@ fn full_chart() -> Chart {
         crosses: AxisCrossing::Min,
         display_units: Some(DisplayUnits::Thousands),
         number_format: Some("$#,##0".into()),
+        date: false,
+        base_time_unit: AxisTimeUnit::Days,
+        major_time_unit: AxisTimeUnit::Days,
     };
     c.data_labels = true;
     c.data_table = Some(ChartDataTable { show_keys: false, ..ChartDataTable::default() });
@@ -305,6 +311,93 @@ fn an_axis_edit_is_patched_into_the_part_and_keeps_what_it_does_not_model() {
     assert!(part.contains("unknownChartThing"), "{part}");
     assert!(part.contains("<c:max val=\"20\"/><c:min val=\"2\"/>"), "{part}");
     assert!(part.contains("<c:showVal val=\"1\"/>"), "{part}");
+}
+
+#[test]
+fn a_regenerated_part_writes_the_date_axis_its_model_carries() {
+    let mut wb = bar_workbook();
+    {
+        let sheet = Arc::make_mut(&mut wb.sheets[0]);
+        let c = &mut sheet.charts[0];
+        c.x_axis = AxisOptions {
+            date: true,
+            major_unit: Some(2.0),
+            major_time_unit: AxisTimeUnit::Months,
+            number_format: Some("mmm".into()),
+            ..AxisOptions::default()
+        };
+    }
+    let back = write_xlsx(&wb).unwrap();
+    let part = chart_part(&back, "xl/charts/chart1.xml");
+    assert!(part.contains("<c:dateAx>"), "a date axis is written dateAx: {part}");
+    assert!(part.contains("<c:baseTimeUnit val=\"days\"/>"), "{part}");
+    assert!(part.contains("<c:majorUnit val=\"2\"/><c:majorTimeUnit val=\"months\"/>"), "{part}");
+    assert!(!part.contains("<c:tickLblSkip"), "a date axis spaces its ticks by date: {part}");
+    let (again, _rep) = read_xlsx(&back).unwrap();
+    let x = &again.sheets[0].charts[0].x_axis;
+    assert!(x.date);
+    assert_eq!(x.major_unit, Some(2.0));
+    assert_eq!(x.major_time_unit, AxisTimeUnit::Months);
+    assert_eq!(x.base_time_unit, AxisTimeUnit::Days);
+}
+
+#[test]
+fn switching_a_kept_category_axis_to_a_date_axis_renames_the_element_in_place() {
+    let bytes = chart_fixture();
+    let (mut wb, _rep) = read_xlsx(&bytes).unwrap();
+    {
+        let sheet = Arc::make_mut(&mut wb.sheets[0]);
+        let c = &mut sheet.charts[0];
+        assert!(!c.x_axis.date, "the fixture's category axis counts categories");
+        c.x_axis.date = true;
+        c.x_axis.major_unit = Some(7.0);
+        c.x_axis.major_time_unit = AxisTimeUnit::Days;
+    }
+    let back = write_xlsx(&wb).unwrap();
+    let part = chart_part(&back, "xl/charts/chart1.xml");
+    assert!(part.contains("<c:dateAx>"), "{part}");
+    assert!(!part.contains("<c:catAx>"), "the element was renamed, not duplicated: {part}");
+    let start = part.find("<c:dateAx>").unwrap_or_default();
+    let end = part.find("</c:dateAx>").unwrap_or(start);
+    let axis = part.get(start..end).unwrap_or_default();
+    assert!(axis.contains("<c:baseTimeUnit val=\"days\"/>"), "{axis}");
+    assert!(axis.contains("<c:majorUnit val=\"7\"/><c:majorTimeUnit val=\"days\"/>"), "{axis}");
+    assert!(axis.contains("<c:auto val=\"1\"/>"), "{axis}");
+    assert!(!axis.contains("<c:lblAlgn"), "CT_DateAx has no label alignment: {axis}");
+    assert!(!axis.contains("<c:noMultiLvlLbl"), "nor a multi-level label flag: {axis}");
+    // Everything else in the part is untouched.
+    assert!(part.contains("manualLayout"), "{part}");
+    assert!(part.contains("printSettings"), "{part}");
+    assert!(part.contains("unknownSerThing"), "{part}");
+    // And it reads back as a date axis.
+    let (again, _rep) = read_xlsx(&back).unwrap();
+    assert!(again.sheets[0].charts[0].x_axis.date);
+}
+
+#[test]
+fn switching_a_kept_date_axis_back_to_a_category_axis_drops_its_time_units() {
+    let (mut wb, _rep) = read_xlsx(&rich_fixture()).unwrap();
+    {
+        let sheet = Arc::make_mut(&mut wb.sheets[0]);
+        let c = &mut sheet.charts[0];
+        assert!(c.x_axis.date, "the fixture's category axis is a date axis");
+        assert_eq!(c.x_axis.major_unit, Some(1.0));
+        assert_eq!(c.x_axis.major_time_unit, AxisTimeUnit::Months);
+        c.x_axis.date = false;
+    }
+    let back = write_xlsx(&wb).unwrap();
+    let part = part_of(&back);
+    assert!(!part.contains("<c:dateAx"), "the axis is a category axis again: {part}");
+    let start = part.find("<c:catAx>").unwrap_or_default();
+    let end = part.find("</c:catAx>").unwrap_or(start);
+    let axis = part.get(start..end).unwrap_or_default();
+    assert!(axis.contains("<c:tickLblSkip val=\"1\"/>"), "the interval is the label skip now: {axis}");
+    assert!(!axis.contains("<c:baseTimeUnit"), "{axis}");
+    assert!(!axis.contains("<c:majorTimeUnit"), "{axis}");
+    assert!(axis.contains("<c:lblAlgn val=\"ctr\"/>"), "{axis}");
+    assert!(axis.contains("<c:noMultiLvlLbl val=\"0\"/>"), "{axis}");
+    // The title the file gave the axis is still there.
+    assert!(axis.contains("Month"), "{axis}");
 }
 
 #[test]

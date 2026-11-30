@@ -1576,6 +1576,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Currency [0]" => "货币[0]",
         "Data and Model" => "数据和模型",
         "Date:" => "日期：",
+        "Date axis" => "日期轴",
+        "Units" => "单位",
         "Days" => "天",
         "Default sheet name" => "默认工作表名称",
         "Display name" => "显示名称",
@@ -1923,6 +1925,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "A radar chart's category axis is its ring of spokes: it has no category gridlines." => {
             "雷达图的分类轴就是它的一圈辐射线，因此没有分类网格线。"
         }
+        "A radar chart's category axis is its ring of spokes: it has no date axis." => "雷达图的分类轴就是它的一圈辐射线，因此没有日期轴。",
+        "A date axis is a category axis: only the horizontal axis can be one." => "日期轴是分类轴：只有水平轴可以是日期轴。",
+        "A scatter or bubble chart's X axis plots numbers: it cannot be a date axis." => "散点图或气泡图的 X 轴绘制的是数值，不能是日期轴。",
         "No chartex chart type draws markers: a chartex point takes a fill and an outline only." => {
             "chartex 图表类型都不绘制标记：chartex 数据点只接受填充和轮廓。"
         }

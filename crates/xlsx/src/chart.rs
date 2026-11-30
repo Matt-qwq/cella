@@ -6,9 +6,9 @@ use std::fmt::Write as _;
 use cella_core::{RangeRef, Value, category_levels};
 use cella_formula::{Expr, SheetSel};
 use cella_model::{
-    AxisCrossing, AxisOptions, CalloutShape, Chart, ChartDataTable, ChartKind, Color, DefinedName, DisplayUnits, ErrorBarDirection, ErrorBarKind,
-    ErrorBars, Gridlines, LabelFont, LabelOptions, LabelPosition, LegendPos, LineDash, PointFormat, PointLabel, Series, Trendline, TrendlineKind,
-    Workbook,
+    AxisCrossing, AxisOptions, AxisTimeUnit, CalloutShape, Chart, ChartDataTable, ChartKind, Color, DefinedName, DisplayUnits, ErrorBarDirection,
+    ErrorBarKind, ErrorBars, Gridlines, LabelFont, LabelOptions, LabelPosition, LegendPos, LineDash, PointFormat, PointLabel, Series, Trendline,
+    TrendlineKind, Workbook,
 };
 
 use crate::drawing::{dml_color, srgb};
@@ -460,13 +460,15 @@ fn read_axis(a: &El) -> AxisOptions {
             None => AxisCrossing::AutoZero,
         },
     };
-    // A category axis carries the interval between labels as `tickLblSkip`.
+    // A category axis carries the interval between labels as `tickLblSkip`; a date axis counts its
+    // major interval in `majorUnit` and names the unit in `majorTimeUnit` instead.
+    let date = a.name == "dateAx";
     let cat = matches!(a.name.as_str(), "catAx" | "dateAx");
     let skip = a.child_val("tickLblSkip").and_then(|v| v.trim().parse::<f64>().ok());
     AxisOptions {
         min: bound("min"),
         max: bound("max"),
-        major_unit: a.child("majorUnit").and_then(|e| e.attr_f64("val")).or(if cat { skip } else { None }),
+        major_unit: a.child("majorUnit").and_then(|e| e.attr_f64("val")).or(if cat && !date { skip } else { None }),
         log_base: scaling.and_then(|s| s.child("logBase")).and_then(|e| e.attr_f64("val")).filter(|b| (2.0..=1000.0).contains(b)),
         reversed: scaling.and_then(|s| s.child("orientation")).and_then(|o| o.attr("val")) == Some("maxMin"),
         crosses,
@@ -479,6 +481,9 @@ fn read_axis(a: &El) -> AxisOptions {
             .and_then(|n| n.attr("formatCode"))
             .map(str::to_string)
             .filter(|c| !c.is_empty()),
+        date,
+        base_time_unit: a.child_val("baseTimeUnit").and_then(AxisTimeUnit::parse).unwrap_or_default(),
+        major_time_unit: a.child_val("majorTimeUnit").and_then(AxisTimeUnit::parse).unwrap_or_default(),
     }
 }
 
@@ -1371,7 +1376,15 @@ pub(crate) fn scaling_xml(o: &AxisOptions) -> String {
 
 fn axis_xml(a: &Ax<'_>) -> String {
     let o = a.options;
-    let tag = if a.cat && !a.numeric_cat { "catAx" } else { "valAx" };
+    // A date axis is a category axis written as `dateAx`: its intervals count time, not categories.
+    let date = a.cat && !a.numeric_cat && o.date;
+    let tag = if date {
+        "dateAx"
+    } else if a.cat && !a.numeric_cat {
+        "catAx"
+    } else {
+        "valAx"
+    };
     let mut s = format!("<c:{tag}><c:axId val=\"{}\"/>{}<c:delete val=\"{}\"/><c:axPos val=\"{}\"/>", a.id, scaling_xml(o), a.delete as u8, a.pos);
     // CT_*Ax order: majorGridlines, then minorGridlines.
     if a.grid.major {
@@ -1399,7 +1412,14 @@ fn axis_xml(a: &Ax<'_>) -> String {
         }
         _ => s.push_str("<c:crosses val=\"autoZero\"/>"),
     }
-    if a.cat && !a.numeric_cat {
+    if date {
+        // CT_DateAx after the crossing: auto, lblOffset, then the time units the intervals count.
+        s.push_str("<c:auto val=\"1\"/><c:lblOffset val=\"100\"/>");
+        let _ = write!(s, "<c:baseTimeUnit val=\"{}\"/>", o.base_time_unit.file_name());
+        if let Some(u) = o.major_unit.filter(|u| u.is_finite() && *u > 0.0) {
+            let _ = write!(s, "<c:majorUnit val=\"{}\"/><c:majorTimeUnit val=\"{}\"/>", num(u), o.major_time_unit.file_name());
+        }
+    } else if a.cat && !a.numeric_cat {
         s.push_str("<c:auto val=\"1\"/><c:lblAlgn val=\"ctr\"/><c:lblOffset val=\"100\"/>");
         if let Some(u) = o.major_unit.filter(|u| u.is_finite() && *u >= 1.0) {
             let _ = write!(s, "<c:tickLblSkip val=\"{}\"/>", u.round().clamp(1.0, 31_999.0) as u32);

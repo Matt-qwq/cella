@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use cella_model::{
-    Anchor, AnchorMode, AxisCrossing, AxisOptions, CalloutShape, Chart, ChartKind, Color, DisplayUnits, ErrorBarDirection, ErrorBarKind, ErrorBars,
-    Gridlines, LabelFont, LabelOptions, LabelPosition, LegendPos, PointFormat, PointLabel, Series, Sheet,
+    Anchor, AnchorMode, AxisCrossing, AxisOptions, AxisTimeUnit, CalloutShape, Chart, ChartKind, Color, DisplayUnits, ErrorBarDirection,
+    ErrorBarKind, ErrorBars, Gridlines, LabelFont, LabelOptions, LabelPosition, LegendPos, PointFormat, PointLabel, Series, Sheet,
 };
 use serde_json::{Value as Json, json};
 
@@ -20,7 +20,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Format Axis",
             ["Format", "Current Selection"],
             None,
-            "{chart?, axis?: x|y|y2 (default y; y2 is the secondary axis of a combo chart), reset?: bool, min?, max?, majorUnit?, logBase?: 2..1000|0, reversed?: bool, crosses?: autoZero|min|max|<axis value>, displayUnits?: none|hundreds|thousands|tenThousands|hundredThousands|millions|tenMillions|hundredMillions|billions|trillions, numberFormat?: code (\"\" follows the plotted values)}",
+            "{chart?, axis?: x|y|y2 (default y; y2 is the secondary axis of a combo chart), reset?: bool, min?, max?, majorUnit?, logBase?: 2..1000|0, reversed?: bool, crosses?: autoZero|min|max|<axis value>, displayUnits?: none|hundreds|thousands|tenThousands|hundredThousands|millions|tenMillions|hundredMillions|billions|trillions, numberFormat?: code (\"\" follows the plotted values), dateAxis?: bool (axis x only: a category axis whose categories are dates), majorTimeUnit?: days|months|years (the unit majorUnit counts on a date axis)}",
             has_doc,
             set_axis
         ),
@@ -448,6 +448,11 @@ fn crossing_param(v: &Json, cmd: &str) -> Result<AxisCrossing> {
     parsed.ok_or_else(|| bad(cmd, "crosses must be autoZero, min, max or an axis value"))
 }
 
+/// `majorTimeUnit`: the unit a date axis's major interval counts.
+fn time_unit_param(v: &Json, cmd: &str) -> Result<AxisTimeUnit> {
+    v.as_str().and_then(AxisTimeUnit::parse).ok_or_else(|| bad(cmd, "majorTimeUnit must be days, months or years"))
+}
+
 fn units_param(v: &Json) -> Result<Option<DisplayUnits>> {
     let name = v.as_str().ok_or_else(|| bad("chart.setAxis", "displayUnits must be a unit name or \"none\""))?;
     Ok(Some(match name {
@@ -502,10 +507,17 @@ fn set_axis(s: &mut Session, p: &Json) -> Result<Json> {
     let axis_sel = axis_param(p, CMD)?;
     let value_axis = axis_sel.is_value();
     let reset = bool_param(p, "reset").unwrap_or(false);
-    let changes = ["min", "max", "majorUnit", "logBase", "reversed", "crosses", "displayUnits", "numberFormat"].iter().any(|k| p.get(*k).is_some());
+    let changes = ["min", "max", "majorUnit", "logBase", "reversed", "crosses", "displayUnits", "numberFormat", "dateAxis", "majorTimeUnit"]
+        .iter()
+        .any(|k| p.get(*k).is_some());
     if !reset && !changes {
-        return Err(bad(CMD, "give at least one axis option (min, max, majorUnit, logBase, reversed, crosses, displayUnits, numberFormat)"));
+        return Err(bad(
+            CMD,
+            "give at least one axis option (min, max, majorUnit, logBase, reversed, crosses, displayUnits, numberFormat, dateAxis, majorTimeUnit)",
+        ));
     }
+    let date_axis = bool_param(p, "dateAxis");
+    let major_time_unit = p.get("majorTimeUnit").map(|v| time_unit_param(v, CMD)).transpose()?;
     let min = finite(p, "min", CMD)?;
     let max = finite(p, "max", CMD)?;
     let major_unit = finite(p, "majorUnit", CMD)?;
@@ -562,6 +574,23 @@ fn set_axis(s: &mut Session, p: &Json) -> Result<Json> {
             // Bounds crop (or extend) the categories, and a crossing puts the value axis at a
             // category; both are drawn.
         }
+        // A date axis is a category axis: it belongs to the horizontal axis of a classic chart whose
+        // categories are labels, never to a value axis or to a scatter's numeric X.
+        let date_after = date_axis.unwrap_or(c.x_axis.date);
+        if (date_axis.is_some() || major_time_unit.is_some()) && axis_sel != AxisSel::X {
+            return Err(bad(CMD, "dateAxis and majorTimeUnit apply to the horizontal (category) axis: pass axis \"x\""));
+        }
+        if date_axis == Some(true) {
+            if numeric_cat {
+                return Err(bad(CMD, "a scatter or bubble chart's X axis plots numbers: it cannot be a date axis"));
+            }
+            if c.kind == ChartKind::Radar {
+                return Err(bad(CMD, "a radar chart's category axis is its ring of spokes: it has no date axis"));
+            }
+        }
+        if major_time_unit.is_some() && !date_after {
+            return Err(bad(CMD, "majorTimeUnit needs a date axis: pass dateAxis true first"));
+        }
         if axis_sel == AxisSel::Y2 && !c.series.iter().any(|s| s.secondary) {
             return Err(bad(CMD, "this chart has no secondary axis: no series is plotted against one"));
         }
@@ -601,6 +630,25 @@ fn set_axis(s: &mut Session, p: &Json) -> Result<Json> {
         }
         if let Some(v) = number_format {
             o.number_format = Some(v).filter(|c| !c.is_empty());
+        }
+        if axis_sel == AxisSel::X {
+            if let Some(d) = date_axis {
+                o.date = d;
+                // Leaving the date axis takes its time units with it.
+                if !d {
+                    o.base_time_unit = AxisTimeUnit::Days;
+                    o.major_time_unit = AxisTimeUnit::Days;
+                }
+            }
+            if let Some(u) = major_time_unit {
+                o.major_time_unit = u;
+            }
+        }
+        if o.date
+            && let Some(u) = o.major_unit
+            && u < 1.0
+        {
+            return Err(bad(CMD, "a date axis's major unit is a whole number of days, months or years"));
         }
         Ok(())
     })

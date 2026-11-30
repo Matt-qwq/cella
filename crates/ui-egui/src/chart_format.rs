@@ -19,8 +19,8 @@ use std::ops::RangeInclusive;
 
 use cella_chart::ChartKind;
 use cella_engine::model::{
-    Anchor, AnchorMode, AxisCrossing, AxisOptions, Chart, Color, DisplayUnits, ErrorBarDirection, ErrorBarKind, Image, LabelFont, LabelOptions,
-    LabelPosition, Shape, ShapeTextAlign, ShapeTextAnchor,
+    Anchor, AnchorMode, AxisCrossing, AxisOptions, AxisTimeUnit, Chart, Color, DisplayUnits, ErrorBarDirection, ErrorBarKind, Image, LabelFont,
+    LabelOptions, LabelPosition, Shape, ShapeTextAlign, ShapeTextAnchor,
 };
 use egui::{RichText, Ui, vec2};
 use serde_json::{Map, Value as Json, json};
@@ -154,6 +154,8 @@ pub enum AxisOption {
     Crossing,
     DisplayUnits,
     NumberFormat,
+    /// The axis is a date axis (`c:dateAx`): its categories are dates and its intervals count time.
+    DateAxis,
 }
 
 /// Whether `option` of `chart`'s value (`value_axis`) or category axis can be stored, and if not,
@@ -168,13 +170,23 @@ pub fn axis_reason(chart: &Chart, value_axis: bool, option: AxisOption) -> Optio
     }
     let numeric_cat = matches!(chart.kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);
     if !value_axis && !numeric_cat {
+        if chart.kind == ChartKind::Radar && option == DateAxis {
+            return Some("A radar chart's category axis is its ring of spokes: it has no date axis.");
+        }
         return match option {
             LogBase => Some("A category axis has no logarithmic scale."),
             DisplayUnits => Some("Display units apply to a value axis."),
             Bounds => Some("Category bounds are not drawn; only a numeric X axis takes them."),
             Crossing => Some("Where the value axis crosses a category axis is not drawn."),
-            MajorUnit | Reversed | NumberFormat => None,
+            MajorUnit | Reversed | NumberFormat | DateAxis => None,
         };
+    }
+    if option == DateAxis {
+        return Some(if value_axis {
+            "A date axis is a category axis: only the horizontal axis can be one."
+        } else {
+            "A scatter or bubble chart's X axis plots numbers: it cannot be a date axis."
+        });
     }
     if value_axis && chart.kind == ChartKind::Radar && option == Crossing {
         return Some("A radar chart has no axis crossing.");
@@ -356,6 +368,12 @@ pub fn axis_params(chart: &Chart, value_axis: bool) -> Map<String, Json> {
     }
     if let Some(code) = o.number_format.as_deref().filter(|c| !c.is_empty()) {
         m.insert("numberFormat".into(), json!(code));
+    }
+    // `reset` puts every option back to its default, so the pane's "clear one option" flow (a reset
+    // plus these params) carries the date axis and its unit along to keep them.
+    if !value_axis && o.date {
+        m.insert("dateAxis".into(), json!(true));
+        m.insert("majorTimeUnit".into(), json!(o.major_time_unit.file_name()));
     }
     m
 }
@@ -742,13 +760,41 @@ fn axis(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32, value_axis: boo
             }
         }
         if reason(AxisOption::MajorUnit).is_none() {
-            let step = if hi > lo { nice_step((hi - lo) / 5.0) } else { 1.0 };
-            let label = if value_axis { "Major unit" } else { "Labels every" };
-            if let Some(b) = bound(ui, egui::Id::new(("chart_axis_unit", id, value_axis)), o.major_unit, label, step, 1e-9..=1e15) {
+            // A date axis counts its major interval in whole days, months or years.
+            let dated = !value_axis && o.date;
+            let step = if dated {
+                1.0
+            } else if hi > lo {
+                nice_step((hi - lo) / 5.0)
+            } else {
+                1.0
+            };
+            let label = if value_axis || dated { "Major unit" } else { "Labels every" };
+            let range = if dated { 1.0..=31_999.0 } else { 1e-9..=1e15 };
+            if let Some(b) = bound(ui, egui::Id::new(("chart_axis_unit", id, value_axis)), o.major_unit, label, step, range) {
                 match b {
                     Bound::Auto => app.run_or_alert("chart.setAxis", clear_axis_params(chart, value_axis, axis_name, "majorUnit")),
                     Bound::Set(v) => run_axis(app, id, axis_name, json!({"majorUnit": v})),
                 }
+            }
+        }
+        // A date axis: the category axis of a classic chart can count time instead of categories.
+        if !value_axis && reason(AxisOption::DateAxis).is_none() {
+            let mut dated = o.date;
+            if ui.checkbox(&mut dated, tr(ui, "Date axis")).changed() {
+                run_axis(app, id, axis_name, json!({"dateAxis": dated}));
+            }
+            if o.date {
+                ui.horizontal(|ui| {
+                    ui.label(tr(ui, "Units"));
+                    egui::ComboBox::from_id_salt(("chart_axis_time_unit", id)).selected_text(tr(ui, o.major_time_unit.label())).show_ui(ui, |ui| {
+                        for unit in [AxisTimeUnit::Days, AxisTimeUnit::Months, AxisTimeUnit::Years] {
+                            if ui.selectable_label(o.major_time_unit == unit, tr(ui, unit.label())).clicked() {
+                                run_axis(app, id, axis_name, json!({"majorTimeUnit": unit.file_name()}));
+                            }
+                        }
+                    });
+                });
             }
         }
         // Log scale: unchecking sends 0, which the command reads as "linear".
@@ -1755,6 +1801,7 @@ mod tests {
         assert_eq!(axis_reason(&c, false, AxisOption::MajorUnit), None, "the label interval is a category option");
         assert_eq!(axis_reason(&c, false, AxisOption::Reversed), None);
         assert_eq!(axis_reason(&c, false, AxisOption::NumberFormat), None);
+        assert_eq!(axis_reason(&c, false, AxisOption::DateAxis), None, "a label category axis can count time");
         for option in [AxisOption::Bounds, AxisOption::LogBase, AxisOption::Crossing, AxisOption::DisplayUnits] {
             assert_eq!(axis_reason(&c, true, option), None, "{option:?}");
         }
@@ -1771,10 +1818,13 @@ mod tests {
         assert_eq!(axis_reason(&c, false, AxisOption::Bounds), None);
         assert_eq!(axis_reason(&c, false, AxisOption::LogBase), None);
         assert_eq!(axis_reason(&c, false, AxisOption::Crossing), None);
+        assert!(axis_reason(&c, false, AxisOption::DateAxis).is_some(), "a numeric X axis has no dates");
         let s = chart("radar");
         let c = only_chart(&s);
         assert!(axis_reason(&c, true, AxisOption::Crossing).is_some());
         assert_eq!(axis_reason(&c, true, AxisOption::Bounds), None);
+        assert!(axis_reason(&c, false, AxisOption::DateAxis).is_some(), "a radar's category axis is its spokes");
+        assert!(axis_reason(&c, true, AxisOption::DateAxis).is_some(), "a value axis never counts time");
     }
 
     #[test]
@@ -1874,6 +1924,22 @@ mod tests {
         assert!(after.reversed, "the other options stay");
     }
 
+    #[test]
+    fn a_date_axis_survives_a_reset_of_its_other_options() {
+        let mut s = chart("column");
+        s.execute("chart.setAxis", json!({"axis": "x", "dateAxis": true, "majorUnit": 2, "majorTimeUnit": "months"})).unwrap();
+        let c = only_chart(&s);
+        let params = clear_axis_params(&c, false, "x", "majorUnit");
+        let Json::Object(m) = &params else { panic!("params must be an object") };
+        assert_eq!(m.get("dateAxis"), Some(&json!(true)), "a reset keeps the axis a date axis");
+        assert_eq!(m.get("majorTimeUnit"), Some(&json!("months")), "and the unit its interval counts");
+        s.execute("chart.setAxis", params).unwrap();
+        let after = only_chart(&s).x_axis;
+        assert!(after.date, "the axis still counts time");
+        assert_eq!(after.major_unit, None, "only the dropped option is cleared");
+        assert_eq!(after.major_time_unit, AxisTimeUnit::Months);
+    }
+
     /// Every reason the pane prints in place of a control reads Chinese: a reason is a sentence,
     /// and a sentence with no catalog entry is English on a Chinese screen. The sweep drives the
     /// functions the pane asks (not a hand-kept list of the strings they return, which would drift).
@@ -1895,6 +1961,7 @@ mod tests {
                     AxisOption::Crossing,
                     AxisOption::DisplayUnits,
                     AxisOption::NumberFormat,
+                    AxisOption::DateAxis,
                 ] {
                     reasons.extend(axis_reason(&c, value_axis, option));
                 }

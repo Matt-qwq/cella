@@ -1760,6 +1760,7 @@ fn every_kind_renders_sanely_with_every_option_set() {
             crosses: AxisCrossing::Max,
             display_units: Some(DisplayUnits::Millions),
             number_format: Some("0.0".into()),
+            ..AxisOptions::default()
         };
         c.labels = LabelOptions {
             font: None,
@@ -1824,6 +1825,7 @@ fn hostile_chart_options_do_not_panic_or_go_non_finite() {
         crosses: AxisCrossing::At(f64::NAN),
         display_units: None,
         number_format: Some("General".into()),
+        ..AxisOptions::default()
     };
     c.x_axis = AxisOptions { min: Some(-1e300), max: Some(1e300), major_unit: Some(1e-300), ..AxisOptions::default() };
     c.labels = LabelOptions { font: None, show_value: true, ..LabelOptions::default() };
