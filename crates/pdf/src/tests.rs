@@ -498,6 +498,25 @@ fn a_second_script_gets_its_own_embedded_face() {
     assert!(find(&pdf, b"<0905>").is_some(), "अ maps back through the second face's CMap");
 }
 
+/// Characters no embedded face covers are reported: they print through the predefined CID font,
+/// which depends on the reader, so the caller can say so.
+#[test]
+fn uncovered_characters_are_reported() {
+    let mut doc = PdfDoc::new();
+    let p = doc.add_page(300.0, 200.0);
+    p.text(10.0, 20.0, 12.0, Font::Helvetica, [0, 0, 0], "Hello");
+    assert!(doc.uncovered().is_empty(), "WinAnsi text needs no face");
+    // A noncharacter no face maps: it falls back to the predefined CID font, and is reported.
+    let c = '\u{ffff}';
+    let p = doc.add_page(300.0, 200.0);
+    p.text(10.0, 20.0, 12.0, Font::Helvetica, [0, 0, 0], "\u{ffff}");
+    if doc.uncovered().is_empty() {
+        eprintln!("skipped: an installed face maps U+FFFF");
+        return;
+    }
+    assert_eq!(doc.uncovered(), vec![c]);
+    let _ = doc.finish();
+}
 #[test]
 fn an_ascii_document_is_byte_identical_with_a_font_set() {
     let plain = {

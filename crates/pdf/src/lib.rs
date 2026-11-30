@@ -300,6 +300,9 @@ pub fn win_ansi(c: char) -> u8 {
 const CID_FONT: usize = Font::ALL.len();
 /// Index of the embedded TrueType subset in a page's font flags.
 const EMBED_FONT: usize = CID_FONT + 1;
+/// Characters a page remembers as uncovered (enough to name the scripts involved).
+const MAX_UNCOVERED: usize = 8;
+
 /// Embedded faces a document can carry: one per script it draws. A workbook with Chinese and
 /// Arabic needs two, because no single face covers both.
 const MAX_FACES: usize = 4;
@@ -742,6 +745,9 @@ pub struct Page {
     depth: u32,
     /// Which embedded faces this page drew with (their objects are only then written).
     faces_used: [bool; MAX_FACES],
+    /// Characters that went to the predefined CID font because no embedded face covered them
+    /// (distinct, bounded): the caller reports them, so a reader knows what may print as garbage.
+    uncovered: Vec<char>,
     /// The document's embedded faces: glyph ids are handed out as text is drawn.
     faces: Rc<RefCell<Vec<FontUse>>>,
 }
@@ -1033,6 +1039,7 @@ impl Page {
         // The face this item needs: the one covering its script, resolved on demand (a document with
         // Chinese and Arabic carries two).
         let face = self.face_for(text);
+        self.note_uncovered(text, face);
         // Plain WinAnsi text is written in stored order (byte for byte as it always was): a
         // standard font has no layout features, so shaping it could not change a glyph.
         let shaped = if plain_ltr(text, direction) {
@@ -1114,6 +1121,24 @@ impl Page {
         }
         if stroked {
             s.push_str(&bold_state(false, size));
+        }
+    }
+
+    /// Records the characters of `text` the chosen face cannot set: those fall back to the
+    /// predefined CID font, and the caller reports them.
+    fn note_uncovered(&mut self, text: &str, face: Option<usize>) {
+        if self.uncovered.len() >= MAX_UNCOVERED {
+            return;
+        }
+        let Ok(bank) = self.faces.try_borrow() else { return };
+        let covers = |c: char| face.is_some_and(|k| bank.get(k).is_some_and(|f| cella_core::fonts::covers(f.face.bytes().as_ref(), c)));
+        for c in text.chars().filter(|c| needs_cid(*c)) {
+            if self.uncovered.len() >= MAX_UNCOVERED {
+                break;
+            }
+            if !covers(c) && !self.uncovered.contains(&c) {
+                self.uncovered.push(c);
+            }
         }
     }
 
@@ -1717,6 +1742,7 @@ impl PdfDoc {
             links: Vec::new(),
             depth: 0,
             faces_used: [false; MAX_FACES],
+            uncovered: Vec::new(),
             faces: Rc::clone(&self.faces),
         });
         let i = self.pages.len() - 1;
@@ -1725,6 +1751,20 @@ impl PdfDoc {
 
     pub fn page_count(&self) -> usize {
         self.pages.len()
+    }
+
+    /// The characters drawn with the predefined CID font because no embedded face covered them, in
+    /// page order and without duplicates. Empty means every script in the document was embedded.
+    pub fn uncovered(&self) -> Vec<char> {
+        let mut out: Vec<char> = Vec::new();
+        for p in &self.pages {
+            for c in &p.uncovered {
+                if out.len() < MAX_UNCOVERED && !out.contains(c) {
+                    out.push(*c);
+                }
+            }
+        }
+        out
     }
 
     /// The page at `i`, to keep drawing on it.

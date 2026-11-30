@@ -795,7 +795,10 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   the embedded path when a face exists and the CID fallback when none does, and
   `a_character_the_font_lacks_keeps_the_cid_fallback` pins the mixed-item fallback. **Limit:** one text
   item mixing two scripts still gets one face (the other falls back); per-run splitting is the next step
-  if it matters.
+  if it matters. **The export also reports what it could not embed:** `file.exportPdf`/`file.print` add
+  `uncovered: ["Arabic"]` (script names) when a character went to the predefined CID font, so a reader
+  knows that script depends on their own fonts instead of discovering it on paper
+  (`uncovered_characters_are_reported`).
 - **Landed 11-30 (the mirrored tab bar):** a sheet with `right_to_left` set mirrors its **tab bar** —
   navigation buttons at the right end, tabs running right to left, the new-sheet button at the left end,
   the horizontal scrollbar's track ending where the grid does on the other side, and a drag counted

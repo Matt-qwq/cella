@@ -1611,7 +1611,7 @@ fn seg_size(sh: &Sheet, seg: (u32, u32), rows: bool) -> f32 {
 
 /// Renders laid-out sheets to a PDF. `face` is the font embedded for text WinAnsiEncoding cannot
 /// set; `None` keeps the standard fonts (and their bytes) as they were.
-pub fn render_pdf(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str, face: Option<&cella_pdf::Face>) -> (Vec<u8>, usize) {
+pub fn render_pdf(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str, face: Option<&cella_pdf::Face>) -> (Vec<u8>, usize, Vec<char>) {
     let mut doc = PdfDoc::new();
     if let Some(f) = face {
         doc.set_font(f.clone());
@@ -1690,20 +1690,32 @@ pub fn render_pdf(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str
         }
     }
     let n = doc.page_count();
-    (doc.finish(), n)
+    let uncovered = doc.uncovered();
+    (doc.finish(), n, uncovered)
 }
 
 // ---------------------------------------------------------------- commands
 
-fn build_pdf(s: &Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize, Option<String>)> {
+fn build_pdf(s: &Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize, Option<String>, Vec<String>)> {
     let opts = PrintOptions::from_params(p, cmd)?;
     let d = s.doc()?;
     let lays = layouts(&d.wb, &opts);
     let path = d.path.clone().unwrap_or_default();
     let font = resolve_font(p, &needed_chars(&d.wb, &lays), cmd)?;
     let name = font.as_ref().map(|(path, _)| path.display().to_string());
-    let (bytes, pages) = render_pdf(&d.wb, &lays, &d.display_title(), &path, font.as_ref().map(|(_, face)| face));
-    Ok((bytes, pages, name))
+    let (bytes, pages, uncovered) = render_pdf(&d.wb, &lays, &d.display_title(), &path, font.as_ref().map(|(_, face)| face));
+    // The scripts no face covered: they print through the predefined CID font, which depends on the
+    // reader having a font for them, so the caller can say so instead of leaving it to be discovered.
+    let mut scripts: Vec<String> = Vec::new();
+    for c in uncovered {
+        if let Some(s) = cella_core::fonts::Script::of(c) {
+            let name = format!("{s:?}");
+            if !scripts.contains(&name) {
+                scripts.push(name);
+            }
+        }
+    }
+    Ok((bytes, pages, name, scripts))
 }
 
 /// Most characters the pre-scan collects (bounds the work and the memory for a huge workbook).
@@ -1796,10 +1808,13 @@ fn resolve_font(p: &Json, needed: &str, cmd: &str) -> Result<Option<(std::path::
 }
 
 pub(crate) fn export_pdf(s: &mut Session, p: &Json) -> Result<Json> {
-    let (bytes, pages, font) = build_pdf(s, p, "file.exportPdf")?;
+    let (bytes, pages, font, uncovered) = build_pdf(s, p, "file.exportPdf")?;
     let mut out = json!({"pages": pages, "bytes": bytes.len()});
     if let Some(font) = font {
         out["font"] = json!(font);
+    }
+    if !uncovered.is_empty() {
+        out["uncovered"] = json!(uncovered);
     }
     match str_param(p, "path").filter(|x| !x.is_empty()) {
         Some(path) => {
@@ -1812,10 +1827,13 @@ pub(crate) fn export_pdf(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 fn print(s: &mut Session, p: &Json) -> Result<Json> {
-    let (bytes, pages, font) = build_pdf(s, p, "file.print")?;
+    let (bytes, pages, font, uncovered) = build_pdf(s, p, "file.print")?;
     let mut out = json!({"pages": pages, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)});
     if let Some(font) = font {
         out["font"] = json!(font);
+    }
+    if !uncovered.is_empty() {
+        out["uncovered"] = json!(uncovered);
     }
     if let Some(path) = str_param(p, "path").filter(|x| !x.is_empty()) {
         crate::io::write_file(path, &bytes)?;
