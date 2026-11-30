@@ -10,6 +10,26 @@ Standards and learnings shared across the crafting apps live in `../../craftrule
 
 `plan/` is gitignored (local only).
 
+## Public repository hygiene
+
+This repository is **public**: everything committed is world-readable forever (a later edit does not remove
+it from the history). Before a commit, ask what a stranger may see.
+
+**Never commit:**
+- an absolute local path (`C:\Users\…`, `D:\…\project`), a user name, a machine name, an internal host,
+  an IP address, an email address, a token, a key or a password — including inside scripts, fixtures and
+  commit messages;
+- **the owner's private context**: where they live, who their customers are, what they plan to build next,
+  private repo names or URLs, and anything quoted from a private conversation. That belongs in `plan/`,
+  which is gitignored; the public docs say **what** the product does, not why somebody wants it;
+- files produced by Excel or other vendor software, screenshots of vendor software, and vendor artwork
+  (see the asset rules above);
+- a real customer's or company's data. Test workbooks are built in code from synthetic values.
+
+**When in doubt, write it in `plan/`** (local only) and put the neutral version in `docs/`. A measurement,
+a design note or a benchmark script that names a local directory gets a relative path and an environment
+override so it runs anywhere.
+
 ## Assets and iconography — absolute rule
 **No Microsoft, Adobe, Avid, Autodesk (or any other vendor's) iconography, images, artwork, fonts, templates, themes or sample files — ever.** This is the most important rule in this repository; breaking it is a serious failure.
 - Every asset in the repo is original work by Cella contributors, or public domain / CC0, or open source / Creative Commons that allows redistribution (or licensed open source by the contributor who created it).

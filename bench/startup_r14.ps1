@@ -102,5 +102,7 @@ function Case-File([string]$Path) {
 Write-Output "prime: $(Case-Empty)"
 for ($i = 1; $i -le $Runs; $i++) { Write-Output "empty-$i`: $(Case-Empty)" }
 for ($i = 1; $i -le $Runs; $i++) { Write-Output "sample-$i`: $(Case-Sample)" }
-$ref = "D:\pycharm_projects\cella\plan\bench\ref-1m.xlsx"
+# The reference workbook is a local measurement artefact (plan/ is not in the repository): point
+# CELLA_BENCH_REF at one, or drop it at the path below.
+$ref = if ($env:CELLA_BENCH_REF) { $env:CELLA_BENCH_REF } else { Join-Path (Split-Path $PSScriptRoot -Parent) "plan\bench\ref-1m.xlsx" }
 for ($i = 1; $i -le $FileRuns; $i++) { Write-Output "file-$i`: $(Case-File $ref)" }
