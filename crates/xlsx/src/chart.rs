@@ -481,6 +481,7 @@ fn read_axis(a: &El) -> AxisOptions {
         min: bound("min"),
         max: bound("max"),
         major_unit: a.child("majorUnit").and_then(|e| e.attr_f64("val")).or(if cat && !date { skip } else { None }),
+        minor_unit: a.child("minorUnit").and_then(|e| e.attr_f64("val")).filter(|v| v.is_finite() && *v > 0.0),
         log_base: scaling.and_then(|s| s.child("logBase")).and_then(|e| e.attr_f64("val")).filter(|b| (2.0..=1000.0).contains(b)),
         reversed: scaling.and_then(|s| s.child("orientation")).and_then(|o| o.attr("val")) == Some("maxMin"),
         crosses,
@@ -1449,6 +1450,9 @@ fn axis_xml(a: &Ax<'_>) -> String {
         if let Some(u) = o.major_unit.filter(|u| u.is_finite() && *u > 0.0) {
             let _ = write!(s, "<c:majorUnit val=\"{}\"/><c:majorTimeUnit val=\"{}\"/>", num(u), o.major_time_unit.file_name());
         }
+        if let Some(u) = o.minor_unit.filter(|u| u.is_finite() && *u > 0.0) {
+            let _ = write!(s, "<c:minorUnit val=\"{}\"/><c:minorTimeUnit val=\"{}\"/>", num(u), o.major_time_unit.file_name());
+        }
     } else if a.cat && !a.numeric_cat {
         s.push_str("<c:auto val=\"1\"/><c:lblAlgn val=\"ctr\"/><c:lblOffset val=\"100\"/>");
         if let Some(u) = o.major_unit.filter(|u| u.is_finite() && *u >= 1.0) {
@@ -1459,6 +1463,9 @@ fn axis_xml(a: &Ax<'_>) -> String {
         s.push_str("<c:crossBetween val=\"between\"/>");
         if let Some(u) = o.major_unit.filter(|u| u.is_finite() && *u > 0.0) {
             let _ = write!(s, "<c:majorUnit val=\"{}\"/>", num(u));
+        }
+        if let Some(u) = o.minor_unit.filter(|u| u.is_finite() && *u > 0.0) {
+            let _ = write!(s, "<c:minorUnit val=\"{}\"/>", num(u));
         }
         if let Some(unit) = o.display_units {
             let name = match unit {

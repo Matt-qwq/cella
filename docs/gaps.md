@@ -780,6 +780,15 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   **Chart Title** section. Tests: `a_chart_title_draws_in_its_own_font`,
   `a_title_font_is_written_into_the_kept_part` and `a_chart_title_carries_its_own_font` (the last
   through save and reopen).
+- **Landed 11-30 (minor units):** `AxisOptions.minor_unit` models `c:minorUnit` (an unset unit keeps
+  the derived half-way ticks), read on value and date axes, written back in schema order
+  (`minorUnit`/`minorTimeUnit` on a date axis), patched when it changes, set from
+  `chart.setAxis {minorUnit}` (refused on a label category axis and a chartex part; a date axis has
+  one) and from a **Minor unit** row in the Format pane; the renderer spaces minor gridlines at the
+  fixed unit and still skips the values a major gridline already draws. Tests:
+  `a_minor_unit_spaces_the_minor_gridlines`, `a_minor_unit_is_read_written_and_patched`,
+  `a_regenerated_part_writes_the_minor_unit` and
+  `a_minor_unit_is_set_on_a_value_axis_and_on_a_date_axis`.
 - **Missing:** an element-level pane for the rest of the **chart** elements (the chart's own font is in;
   axis titles' fonts, the chart-area and plot-area fill are not — a shape's and a picture's own pane
   landed 11-14, `5fef0b6`); a ribbon button and file dialog for the two template commands (they are

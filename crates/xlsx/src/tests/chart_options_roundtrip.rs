@@ -37,6 +37,7 @@ fn full_chart() -> Chart {
         min: Some(1.0),
         max: Some(5.0),
         major_unit: Some(2.0),
+        minor_unit: None,
         log_base: None,
         reversed: true,
         crosses: AxisCrossing::At(2.0),
@@ -50,6 +51,7 @@ fn full_chart() -> Chart {
         min: Some(0.0),
         max: Some(40.0),
         major_unit: Some(5.0),
+        minor_unit: None,
         log_base: None,
         reversed: false,
         crosses: AxisCrossing::Min,
@@ -314,6 +316,39 @@ fn an_axis_edit_is_patched_into_the_part_and_keeps_what_it_does_not_model() {
 }
 
 #[test]
+fn a_minor_unit_is_read_written_and_patched() {
+    let (mut wb, _rep) = read_xlsx(&rich_fixture()).unwrap();
+    {
+        let sheet = Arc::make_mut(&mut wb.sheets[0]);
+        let c = &mut sheet.charts[0];
+        assert_eq!(c.y_axis.minor_unit, Some(0.5), "the fixture's value axis sets one");
+        assert!(c.x_axis.minor_unit.is_some(), "its date axis sets one too");
+        c.y_axis.minor_unit = Some(2.5);
+    }
+    let back = write_xlsx(&wb).unwrap();
+    let part = part_of(&back);
+    assert!(part.contains("<c:minorUnit val=\"2.5\"/>"), "the edited axis writes the new unit: {part}");
+    assert!(part.contains("<c:minorUnit val=\"1\"/>"), "the date axis keeps its own: {part}");
+    let (again, _rep) = read_xlsx(&back).unwrap();
+    assert_eq!(again.sheets[0].charts[0].y_axis.minor_unit, Some(2.5));
+}
+
+#[test]
+fn a_regenerated_part_writes_the_minor_unit() {
+    let mut wb = bar_workbook();
+    {
+        let sheet = Arc::make_mut(&mut wb.sheets[0]);
+        let c = &mut sheet.charts[0];
+        c.y_axis.minor_unit = Some(0.25);
+    }
+    let back = write_xlsx(&wb).unwrap();
+    let part = chart_part(&back, "xl/charts/chart1.xml");
+    assert!(part.contains("<c:minorUnit val=\"0.25\"/>"), "{part}");
+    let (again, _rep) = read_xlsx(&back).unwrap();
+    assert_eq!(again.sheets[0].charts[0].y_axis.minor_unit, Some(0.25));
+}
+
+#[test]
 fn a_title_font_is_written_into_the_kept_part() {
     use cella_model::LabelFont;
     let bytes = chart_fixture();
@@ -347,6 +382,7 @@ fn a_regenerated_part_writes_the_date_axis_its_model_carries() {
         c.x_axis = AxisOptions {
             date: true,
             major_unit: Some(2.0),
+            minor_unit: None,
             major_time_unit: AxisTimeUnit::Months,
             number_format: Some("mmm".into()),
             ..AxisOptions::default()

@@ -187,9 +187,25 @@ impl GridSpans {
     }
 }
 
-/// Minor gridline values: halfway between two major ticks (the geometric mean between two powers
-/// of the base on a log axis, where Excel puts the sub-powers).
-fn minor_ticks(s: &Scale) -> Vec<f64> {
+/// Minor gridline values: a fixed `minor` apart when the axis sets one (the major ticks are
+/// skipped), else halfway between two major ticks (the geometric mean between two powers of the
+/// base on a log axis, where Excel puts the sub-powers).
+fn minor_ticks(s: &Scale, minor: Option<f64>) -> Vec<f64> {
+    if let Some(m) = minor.filter(|m| m.is_finite() && *m > 0.0)
+        && s.log.is_none()
+    {
+        let span = s.max - s.min;
+        let n = (span / m).floor();
+        if !(n.is_finite() && (1.0..=MAX_AXIS_LINES as f64).contains(&n)) {
+            return Vec::new();
+        }
+        let n = n as i64;
+        return (1..n)
+            .map(|i| s.min + i as f64 * m)
+            // A value that lands on a major tick is drawn by the major set, not twice.
+            .filter(|v| (((v - s.min) / s.step).round() - (v - s.min) / s.step).abs() > 1e-9)
+            .collect();
+    }
     let ticks = s.ticks();
     let mut out = Vec::with_capacity(ticks.len());
     for w in ticks.windows(2) {
@@ -967,6 +983,8 @@ struct ValAxis<'a> {
     fmt: &'a Fmt,
     /// Display units the labels are divided by, with the unit named beside the axis.
     units: Option<DisplayUnits>,
+    /// A fixed distance between minor gridlines (`c:minorUnit`); `None` divides the major interval.
+    minor: Option<f64>,
     /// Where the category axis crosses this value axis.
     crosses: AxisCrossing,
 }
@@ -1035,7 +1053,7 @@ fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis
             ctx.text(plot.x - 4.0, yy, t, ls, TEXT, HAlign::Right, VAlign::Middle);
         }
         if grid.y.minor {
-            for v in minor_ticks(&y.scale) {
+            for v in minor_ticks(&y.scale, y.minor) {
                 let yy = plot.bottom() - y.scale.frac(v) * plot.h;
                 ctx.dashed([plot.x, yy], [plot.right(), yy], GRID_MINOR, 0.75);
             }
@@ -1121,7 +1139,7 @@ fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis
                     if !c {
                         continue;
                     }
-                    for v in if dashed { minor_ticks(&s) } else { ticks.clone() } {
+                    for v in if dashed { minor_ticks(&s, None) } else { ticks.clone() } {
                         let xx = plot.x + s.frac(v) * plot.w;
                         if dashed {
                             ctx.dashed([xx, plot.y], [xx, plot.bottom()], GRID_MINOR, 0.75);
@@ -1249,7 +1267,7 @@ fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis
             }
         }
         if grid.y.minor {
-            for v in minor_ticks(&y.scale) {
+            for v in minor_ticks(&y.scale, y.minor) {
                 let xx = plot.x + y.scale.frac(v) * plot.w;
                 ctx.dashed([xx, plot.y], [xx, plot.bottom()], GRID_MINOR, 0.75);
             }
@@ -1915,8 +1933,14 @@ fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, horizonta
         }
     }
     let Some((s1, f1)) = axes.first() else { return };
-    let y1 = ValAxis { scale: *s1, fmt: f1, units: chart.y_axis.display_units, crosses: chart.y_axis.crosses };
-    let y2 = axes.get(1).map(|(s, f)| ValAxis { scale: *s, fmt: f, units: chart.y2_axis.display_units, crosses: chart.y2_axis.crosses });
+    let y1 = ValAxis { scale: *s1, fmt: f1, units: chart.y_axis.display_units, minor: chart.y_axis.minor_unit, crosses: chart.y_axis.crosses };
+    let y2 = axes.get(1).map(|(s, f)| ValAxis {
+        scale: *s,
+        fmt: f,
+        units: chart.y2_axis.display_units,
+        minor: chart.y2_axis.minor_unit,
+        crosses: chart.y2_axis.crosses,
+    });
     // A forward forecast on a category axis adds empty category slots after the data.
     let fwd = data
         .series
@@ -2301,7 +2325,7 @@ fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     let ys = axis_scale(ylo, yhi, false, &chart.y_axis);
     let fx = Fmt::new(chart.x_axis.number_format.as_deref().unwrap_or("General"));
     let fy = Fmt::new(chart.y_axis.number_format.as_deref().or_else(|| data.series.first().map(|s| s.number_format.as_str())).unwrap_or("General"));
-    let y_axis = ValAxis { scale: ys, fmt: &fy, units: chart.y_axis.display_units, crosses: chart.y_axis.crosses };
+    let y_axis = ValAxis { scale: ys, fmt: &fy, units: chart.y_axis.display_units, minor: chart.y_axis.minor_unit, crosses: chart.y_axis.crosses };
     let plot =
         frame(ctx, area, CatAxis::Numeric(xs, &fx, chart.x_axis.crosses, chart.x_axis.display_units), &y_axis, None, false, GridSpans::of(chart));
     if !plot.ok() {
@@ -2428,7 +2452,7 @@ fn histogram(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         ctx,
         area,
         CatAxis::Labels(&labels, &[], AxisCrossing::AutoZero),
-        &ValAxis { scale: ys, fmt: &fc, units: chart.y_axis.display_units, crosses: chart.y_axis.crosses },
+        &ValAxis { scale: ys, fmt: &fc, units: chart.y_axis.display_units, minor: chart.y_axis.minor_unit, crosses: chart.y_axis.crosses },
         None,
         false,
         GridSpans::of(chart),
@@ -2491,7 +2515,7 @@ fn waterfall(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         ctx,
         area,
         CatAxis::Labels(&labels, &[], AxisCrossing::AutoZero),
-        &ValAxis { scale: ys, fmt: &f, units: chart.y_axis.display_units, crosses: chart.y_axis.crosses },
+        &ValAxis { scale: ys, fmt: &f, units: chart.y_axis.display_units, minor: chart.y_axis.minor_unit, crosses: chart.y_axis.crosses },
         None,
         false,
         GridSpans::of(chart),
@@ -2776,7 +2800,7 @@ fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         pts
     };
     if chart.gridlines_minor {
-        for v in minor_ticks(&sc) {
+        for v in minor_ticks(&sc, None) {
             let rr = sc.frac(v) * r;
             if rr > 0.5 {
                 ctx.out.push(Prim::Line { pts: ring(rr), color: GRID_MINOR, width: 0.75, dash: true });
@@ -2858,7 +2882,7 @@ fn box_whisker(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         ctx,
         area,
         CatAxis::Labels(&labels, &[], AxisCrossing::AutoZero),
-        &ValAxis { scale: ys, fmt: &f, units: chart.y_axis.display_units, crosses: chart.y_axis.crosses },
+        &ValAxis { scale: ys, fmt: &f, units: chart.y_axis.display_units, minor: chart.y_axis.minor_unit, crosses: chart.y_axis.crosses },
         None,
         false,
         GridSpans::of(chart),
@@ -2918,7 +2942,7 @@ fn stock(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         ctx,
         area,
         CatAxis::Labels(&labels, &[], AxisCrossing::AutoZero),
-        &ValAxis { scale: ys, fmt: &f, units: chart.y_axis.display_units, crosses: chart.y_axis.crosses },
+        &ValAxis { scale: ys, fmt: &f, units: chart.y_axis.display_units, minor: chart.y_axis.minor_unit, crosses: chart.y_axis.crosses },
         None,
         false,
         GridSpans::of(chart),

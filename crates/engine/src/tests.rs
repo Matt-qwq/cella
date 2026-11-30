@@ -6874,6 +6874,29 @@ fn a_combo_charts_secondary_axis_and_category_bounds_are_commands() {
 }
 
 #[test]
+fn a_minor_unit_is_set_on_a_value_axis_and_on_a_date_axis() {
+    let mut s = s();
+    chart_data(&mut s);
+    s.execute("insert.chart", json!({"type": "column", "range": "A1:E7"})).unwrap();
+    let chart = |s: &Session| s.doc().unwrap().wb.active().unwrap().charts[0].clone();
+    s.execute("chart.setAxis", json!({"axis": "y", "majorUnit": 10, "minorUnit": 2.5})).unwrap();
+    assert_eq!(chart(&s).y_axis.minor_unit, Some(2.5));
+    assert!(s.execute("chart.setAxis", json!({"axis": "y", "minorUnit": 0})).is_err(), "a minor unit is positive");
+    assert!(s.execute("chart.setAxis", json!({"axis": "x", "minorUnit": 1})).is_err(), "a label category axis has no minor unit");
+    // A date axis does, in the axis's own unit.
+    s.execute("chart.setAxis", json!({"axis": "x", "dateAxis": true})).unwrap();
+    s.execute("chart.setAxis", json!({"axis": "x", "majorUnit": 3, "majorTimeUnit": "months", "minorUnit": 1})).unwrap();
+    assert_eq!(chart(&s).x_axis.minor_unit, Some(1.0));
+    // Both survive a save and reopen.
+    let r = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let b64 = r["base64"].as_str().unwrap().to_string();
+    s.execute("file.open", json!({"name": "minor.xlsx", "base64": b64})).unwrap();
+    let c = chart(&s);
+    assert_eq!(c.y_axis.minor_unit, Some(2.5), "the value axis");
+    assert_eq!(c.x_axis.minor_unit, Some(1.0), "the date axis");
+}
+
+#[test]
 fn a_chart_title_carries_its_own_font() {
     use cella_model::Color;
     let mut s = s();

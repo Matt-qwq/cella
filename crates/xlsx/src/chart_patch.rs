@@ -878,6 +878,18 @@ fn patch_axis(
             plan.set(a, order, "majorUnit", text);
         }
     }
+    if then.minor_unit != now.minor_unit {
+        let set = now.minor_unit.filter(|u| u.is_finite() && *u > 0.0);
+        if date {
+            plan.set(a, order, "minorUnit", set.map(|u| format!("<c:minorUnit val=\"{}\"/>", num(u))));
+            plan.set(a, order, "minorTimeUnit", set.map(|_| format!("<c:minorTimeUnit val=\"{}\"/>", now.major_time_unit.file_name())));
+        } else if cat {
+            // A label category axis has no minor unit.
+            plan.set(a, order, "minorUnit", None);
+        } else {
+            plan.set(a, order, "minorUnit", set.map(|u| format!("<c:minorUnit val=\"{}\"/>", num(u))));
+        }
+    }
     if !cat && then.display_units != now.display_units {
         let text = now.display_units.map(|u| format!("<c:dispUnits><c:builtInUnit val=\"{}\"/></c:dispUnits>", display_unit_name(u)));
         plan.set(a, order, "dispUnits", text);

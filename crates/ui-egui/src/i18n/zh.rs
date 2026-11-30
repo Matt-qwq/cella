@@ -1929,6 +1929,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         }
         "A radar chart's category axis is its ring of spokes: it has no date axis." => "雷达图的分类轴就是它的一圈辐射线，因此没有日期轴。",
         "A date axis is a category axis: only the horizontal axis can be one." => "日期轴是分类轴：只有水平轴可以是日期轴。",
+        "A category axis has no minor unit." => "分类轴没有次要单位。",
         "A scatter or bubble chart's X axis plots numbers: it cannot be a date axis." => "散点图或气泡图的 X 轴绘制的是数值，不能是日期轴。",
         "No chartex chart type draws markers: a chartex point takes a fill and an outline only." => {
             "chartex 图表类型都不绘制标记：chartex 数据点只接受填充和轮廓。"

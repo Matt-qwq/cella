@@ -20,7 +20,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Format Axis",
             ["Format", "Current Selection"],
             None,
-            "{chart?, axis?: x|y|y2 (default y; y2 is the secondary axis of a combo chart), reset?: bool, min?, max?, majorUnit?, logBase?: 2..1000|0, reversed?: bool, crosses?: autoZero|min|max|<axis value>, displayUnits?: none|hundreds|thousands|tenThousands|hundredThousands|millions|tenMillions|hundredMillions|billions|trillions, numberFormat?: code (\"\" follows the plotted values), dateAxis?: bool (axis x only: a category axis whose categories are dates), majorTimeUnit?: days|months|years (the unit majorUnit counts on a date axis)}",
+            "{chart?, axis?: x|y|y2 (default y; y2 is the secondary axis of a combo chart), reset?: bool, min?, max?, majorUnit?, minorUnit?, logBase?: 2..1000|0, reversed?: bool, crosses?: autoZero|min|max|<axis value>, displayUnits?: none|hundreds|thousands|tenThousands|hundredThousands|millions|tenMillions|hundredMillions|billions|trillions, numberFormat?: code (\"\" follows the plotted values), dateAxis?: bool (axis x only: a category axis whose categories are dates), majorTimeUnit?: days|months|years (the unit majorUnit counts on a date axis)}",
             has_doc,
             set_axis
         ),
@@ -525,13 +525,14 @@ fn set_axis(s: &mut Session, p: &Json) -> Result<Json> {
     let axis_sel = axis_param(p, CMD)?;
     let value_axis = axis_sel.is_value();
     let reset = bool_param(p, "reset").unwrap_or(false);
-    let changes = ["min", "max", "majorUnit", "logBase", "reversed", "crosses", "displayUnits", "numberFormat", "dateAxis", "majorTimeUnit"]
-        .iter()
-        .any(|k| p.get(*k).is_some());
+    let changes =
+        ["min", "max", "majorUnit", "minorUnit", "logBase", "reversed", "crosses", "displayUnits", "numberFormat", "dateAxis", "majorTimeUnit"]
+            .iter()
+            .any(|k| p.get(*k).is_some());
     if !reset && !changes {
         return Err(bad(
             CMD,
-            "give at least one axis option (min, max, majorUnit, logBase, reversed, crosses, displayUnits, numberFormat, dateAxis, majorTimeUnit)",
+            "give at least one axis option (min, max, majorUnit, minorUnit, logBase, reversed, crosses, displayUnits, numberFormat, dateAxis, majorTimeUnit)",
         ));
     }
     let date_axis = bool_param(p, "dateAxis");
@@ -543,6 +544,12 @@ fn set_axis(s: &mut Session, p: &Json) -> Result<Json> {
         && u <= 0.0
     {
         return Err(bad(CMD, "majorUnit must be greater than zero"));
+    }
+    let minor_unit = finite(p, "minorUnit", CMD)?;
+    if let Some(u) = minor_unit
+        && u <= 0.0
+    {
+        return Err(bad(CMD, "minorUnit must be greater than zero"));
     }
     let log_base = finite(p, "logBase", CMD)?;
     if let Some(b) = log_base
@@ -575,6 +582,9 @@ fn set_axis(s: &mut Session, p: &Json) -> Result<Json> {
             if number_format.is_some() {
                 return Err(bad(CMD, "a chartex value axis has no number format Cella can save"));
             }
+            if minor_unit.is_some() {
+                return Err(bad(CMD, "a chartex value axis has no minor unit Cella can save"));
+            }
         }
         // A category axis of labels has no log scale, display units or axis-value crossing, and
         // cropping its categories by bound is not drawn: refuse rather than store a dead option.
@@ -583,6 +593,9 @@ fn set_axis(s: &mut Session, p: &Json) -> Result<Json> {
         }
         let numeric_cat = matches!(c.kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);
         if !value_axis && !numeric_cat {
+            if minor_unit.is_some() && !c.x_axis.date {
+                return Err(bad(CMD, "a label category axis has no minor unit (a date axis has one)"));
+            }
             if log_base.is_some() {
                 return Err(bad(CMD, "a label category axis has no logarithmic scale"));
             }
@@ -633,6 +646,9 @@ fn set_axis(s: &mut Session, p: &Json) -> Result<Json> {
         }
         if let Some(v) = major_unit {
             o.major_unit = Some(v);
+        }
+        if let Some(v) = minor_unit {
+            o.minor_unit = Some(v);
         }
         if let Some(v) = log_base {
             o.log_base = (v != 0.0).then_some(v);

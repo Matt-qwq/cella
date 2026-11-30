@@ -149,6 +149,8 @@ fn axis_group_reason(chart: &Chart, value_axis: bool) -> Option<&'static str> {
 pub enum AxisOption {
     Bounds,
     MajorUnit,
+    /// The fixed distance between minor gridlines (`c:minorUnit`).
+    MinorUnit,
     LogBase,
     Reversed,
     Crossing,
@@ -178,6 +180,7 @@ pub fn axis_reason(chart: &Chart, value_axis: bool, option: AxisOption) -> Optio
             DisplayUnits => Some("Display units apply to a value axis."),
             Bounds => Some("Category bounds are not drawn; only a numeric X axis takes them."),
             Crossing => Some("Where the value axis crosses a category axis is not drawn."),
+            MinorUnit => Some("A category axis has no minor unit."),
             MajorUnit | Reversed | NumberFormat | DateAxis => None,
         };
     }
@@ -354,6 +357,9 @@ pub fn axis_params(chart: &Chart, value_axis: bool) -> Map<String, Json> {
     }
     if let Some(v) = o.major_unit {
         m.insert("majorUnit".into(), json!(v));
+    }
+    if let Some(v) = o.minor_unit {
+        m.insert("minorUnit".into(), json!(v));
     }
     if axis_reason(chart, value_axis, AxisOption::LogBase).is_none() {
         // 0 turns the log scale off.
@@ -812,6 +818,18 @@ fn axis(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32, value_axis: boo
                 match b {
                     Bound::Auto => app.run_or_alert("chart.setAxis", clear_axis_params(chart, value_axis, axis_name, "majorUnit")),
                     Bound::Set(v) => run_axis(app, id, axis_name, json!({"majorUnit": v})),
+                }
+            }
+        }
+        // A fixed distance between minor gridlines: a value axis (and a date axis) has one; a label
+        // category axis does not.
+        if value_axis || (!value_axis && o.date) {
+            let step = if hi > lo { nice_step((hi - lo) / 20.0) } else { 1.0 };
+            let id_minor = egui::Id::new(("chart_axis_minor", id, value_axis));
+            if let Some(b) = bound(ui, id_minor, o.minor_unit, "Minor unit", step, 1e-9..=1e15) {
+                match b {
+                    Bound::Auto => app.run_or_alert("chart.setAxis", clear_axis_params(chart, value_axis, axis_name, "minorUnit")),
+                    Bound::Set(v) => run_axis(app, id, axis_name, json!({"minorUnit": v})),
                 }
             }
         }
@@ -1993,6 +2011,7 @@ mod tests {
                 for option in [
                     AxisOption::Bounds,
                     AxisOption::MajorUnit,
+                    AxisOption::MinorUnit,
                     AxisOption::LogBase,
                     AxisOption::Reversed,
                     AxisOption::Crossing,

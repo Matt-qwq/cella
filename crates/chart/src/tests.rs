@@ -2889,6 +2889,32 @@ fn a_date_axis_columns_sit_at_their_dates_with_one_width() {
 }
 
 #[test]
+fn a_minor_unit_spaces_the_minor_gridlines() {
+    let m = ApproxMeasure;
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.gridlines_minor = true;
+    c.y_axis = cella_model::AxisOptions {
+        min: Some(0.0),
+        max: Some(10.0),
+        major_unit: Some(5.0),
+        minor_unit: Some(2.5),
+        ..cella_model::AxisOptions::default()
+    };
+    let prims = render(&c, &sample(ChartKind::ColumnClustered), 640.0, 400.0, &m);
+    // Minor gridlines at 2.5 and 7.5; 0, 5 and 10 are major ones and are not drawn twice.
+    let dashed: Vec<f32> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Line { pts, dash: true, .. } if pts.len() == 2 && (pts[0][1] - pts[1][1]).abs() < 0.01 => Some(pts[0][1]),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dashed.len(), 2, "two minor gridlines: {dashed:?}");
+    let (lo, hi) = (dashed[0].max(dashed[1]), dashed[0].min(dashed[1]));
+    assert!((lo - hi) > 1.0, "they are apart: {dashed:?}");
+}
+
+#[test]
 fn a_chart_title_draws_in_its_own_font() {
     let m = ApproxMeasure;
     let c = chart(ChartKind::ColumnClustered);

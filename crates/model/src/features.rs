@@ -564,6 +564,9 @@ pub struct AxisOptions {
     pub max: Option<f64>,
     /// Distance between major gridlines and labels.
     pub major_unit: Option<f64>,
+    /// Distance between minor gridlines and tick marks (`c:minorUnit`); `None` divides the major
+    /// interval evenly, which is what Excel does when the minor unit is automatic.
+    pub minor_unit: Option<f64>,
     /// Logarithmic scale base (2..=1000); `None` is a linear axis.
     pub log_base: Option<f64>,
     /// Values (or categories) run from high to low: `orientation maxMin`.
