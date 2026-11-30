@@ -6874,6 +6874,49 @@ fn a_combo_charts_secondary_axis_and_category_bounds_are_commands() {
 }
 
 #[test]
+fn a_chart_template_applies_its_type_and_formatting_not_its_data() {
+    use cella_model::{ChartKind, LegendPos};
+    // A template: a line chart with no legend, no labels and a fixed value axis.
+    let mut src = s();
+    chart_data(&mut src);
+    src.execute("insert.chart", json!({"type": "line", "range": "A1:E7"})).unwrap();
+    src.execute("chart.set", json!({"legend": "none", "dataLabels": false})).unwrap();
+    src.execute("chart.setAxis", json!({"axis": "y", "min": 0, "max": 100})).unwrap();
+    let saved = src.execute("chart.saveTemplate", json!({"base64": true})).unwrap();
+    let b64 = saved["base64"].as_str().unwrap_or_default().to_string();
+    assert!(saved["bytes"].as_u64().unwrap_or(0) > 0, "the package has bytes");
+
+    // The target: a column chart with its own title and its own data.
+    let mut dst = s();
+    chart_data(&mut dst);
+    dst.execute("insert.chart", json!({"type": "column", "range": "A1:C7"})).unwrap();
+    dst.execute("chart.set", json!({"title": "Mine"})).unwrap();
+    let before = dst.doc().unwrap().wb.active().unwrap().charts[0].clone();
+    assert_eq!(before.kind, ChartKind::ColumnClustered);
+    assert_eq!(before.legend, LegendPos::Bottom);
+    assert_eq!(before.series.len(), 2);
+    let applied = dst.execute("chart.applyTemplate", json!({"base64": b64})).unwrap();
+    assert_eq!(applied["kind"], json!("Line"), "the command says what it applied");
+    let after = dst.doc().unwrap().wb.active().unwrap().charts[0].clone();
+    // Excel's behaviour, measured: the template's type and formatting apply, the data stays.
+    assert_eq!(after.kind, ChartKind::Line, "the template's type applies");
+    assert_eq!(after.legend, LegendPos::None, "and its legend setting");
+    assert_eq!((after.y_axis.min, after.y_axis.max), (Some(0.0), Some(100.0)), "and its axis options");
+    assert!(!after.data_labels, "and its label setting");
+    assert_eq!(after.title.as_deref(), Some("Mine"), "the user's title stays");
+    assert_eq!(after.series.len(), before.series.len(), "the series stay");
+    assert_eq!(after.series[0].values, before.series[0].values, "and their data");
+    assert_eq!(after.series[1].categories, before.series[1].categories);
+
+    // Only a chart template applies; an ordinary workbook and an empty call are refused.
+    let xlsx = dst.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let bytes = xlsx["base64"].as_str().unwrap_or_default().to_string();
+    assert!(dst.execute("chart.applyTemplate", json!({"base64": bytes})).is_err(), "an xlsx is not a chart template");
+    assert!(dst.execute("chart.applyTemplate", json!({})).is_err(), "path or base64 is required");
+    assert!(dst.execute("chart.saveTemplate", json!({})).is_err(), "a path or base64 is required to save one");
+}
+
+#[test]
 fn a_date_axis_is_a_category_axis_and_carries_its_time_units() {
     use cella_model::AxisTimeUnit;
     let mut sess = s();

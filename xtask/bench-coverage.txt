@@ -38,6 +38,7 @@ cell.get                                     bench
 cell.set                                     bench
 cell.toggleCheckbox                          bench
 chart.addElement                             bench
+chart.applyTemplate                          excuse: reads a chart template (a .crtx file is an input the generator will not invent)
 chart.changeColors                           bench
 chart.changeType                             bench
 chart.delete                                 bench
@@ -47,6 +48,7 @@ chart.move                                   bench
 chart.moveToObject                           bench
 chart.moveToSheet                            bench
 chart.quickLayout                            bench
+chart.saveTemplate                           excuse: writes a chart template file
 chart.selectData                             bench
 chart.set                                    bench
 chart.setAxis                                bench

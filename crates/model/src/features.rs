@@ -1207,6 +1207,42 @@ impl Chart {
         eligible(self.kind) || (self.kind == ChartKind::Combo && self.series.iter().all(|s| eligible(s.kind.unwrap_or(ChartKind::Line))))
     }
 
+    /// Applies a **chart template** the way Excel does: its chart type, style, legend, labels,
+    /// gridlines, data table and axis options, and its series' formatting (colour, smooth, a combo
+    /// series' kind and axis) by position, with the template's last series repeating when the chart
+    /// has more. The data, the series' names, categories and values, and the chart's and axes'
+    /// titles stay this chart's — measured in Excel 16, where a line template applied to a
+    /// three-series column chart changed the type to line and took the legend setting, while the
+    /// title and every series' values were kept.
+    pub fn apply_template(&mut self, tpl: &Chart) {
+        self.kind = tpl.kind;
+        self.style = tpl.style;
+        self.legend = tpl.legend;
+        self.legend_overlay = tpl.legend_overlay;
+        self.data_labels = tpl.data_labels;
+        self.labels = tpl.labels.clone();
+        self.gridlines = tpl.gridlines;
+        self.gridlines_minor = tpl.gridlines_minor;
+        self.x_gridlines = tpl.x_gridlines;
+        self.data_table = tpl.data_table;
+        self.x_axis = tpl.x_axis.clone();
+        self.y_axis = tpl.y_axis.clone();
+        self.y2_axis = tpl.y2_axis.clone();
+        if !tpl.series.is_empty() {
+            let last = tpl.series.len().saturating_sub(1);
+            for (i, s) in self.series.iter_mut().enumerate() {
+                let Some(t) = tpl.series.get(i.min(last)) else { continue };
+                s.color = t.color;
+                s.smooth = t.smooth;
+                s.kind = t.kind;
+                s.secondary = t.secondary;
+                s.labels = t.labels.clone();
+            }
+        }
+        // The formatting is this chart's now, so a part read from a file no longer describes it.
+        self.part = None;
+    }
+
     /// The value axis's gridlines: the legacy [`Chart::gridlines`] flag is its major set.
     pub fn y_gridlines(&self) -> Gridlines {
         Gridlines { major: self.gridlines, minor: self.gridlines_minor }

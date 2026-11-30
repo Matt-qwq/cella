@@ -1577,6 +1577,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Data and Model" => "数据和模型",
         "Date:" => "日期：",
         "Date axis" => "日期轴",
+        "Save as Template" => "另存为模板",
+        "Apply Chart Template" => "应用图表模板",
         "Units" => "单位",
         "Days" => "天",
         "Default sheet name" => "默认工作表名称",

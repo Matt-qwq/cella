@@ -16,6 +16,7 @@ mod array_formula;
 mod cfb;
 mod chart;
 mod chart_patch;
+mod chart_template;
 mod chartex;
 mod controls;
 mod crypto;
@@ -53,6 +54,7 @@ mod tests;
 use cella_core::DateSystem;
 use cella_model::Workbook;
 
+pub use chart_template::{read_chart_template, write_chart_template};
 pub use crypto::{DecryptError, EncryptionScheme, check_encryption, decrypt, encrypt_workbook, encrypt_workbook_as, encryption_scheme};
 pub use csv::{MAX_CSV_BYTES, read_csv, write_csv, write_csv_limited};
 pub use fmla::{KnownFunctions, needs_file_rewrite};

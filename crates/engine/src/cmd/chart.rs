@@ -25,6 +25,24 @@ pub fn specs() -> Vec<CommandSpec> {
             set_axis
         ),
         cmd!(
+            noundo "chart.saveTemplate",
+            "Save as Template",
+            ["Chart Design", "Type"],
+            None,
+            "{chart?, path?: \".crtx\" path to write, base64?: true to return the package instead of writing it} → {path, bytes} or {base64, bytes}: saves the chart as a chart template another chart (or Excel) can apply",
+            has_doc,
+            save_template
+        ),
+        cmd!(
+            "chart.applyTemplate",
+            "Apply Chart Template",
+            ["Chart Design", "Type"],
+            None,
+            "{chart?, path?: \".crtx\" path, base64?: the package's bytes (exactly one)} → {chart, kind, series}: applies the template's chart type, axis, label, legend, gridline, table and series formatting to this chart; its data, series names, categories and titles stay",
+            has_doc,
+            apply_template
+        ),
+        cmd!(
             "chart.setDataLabels",
             "Format Data Labels",
             ["Chart Design", "Chart Layouts"],
@@ -651,6 +669,51 @@ fn set_axis(s: &mut Session, p: &Json) -> Result<Json> {
             return Err(bad(CMD, "a date axis's major unit is a whole number of days, months or years"));
         }
         Ok(())
+    })
+}
+
+/// Excel's Chart Design ▸ Type ▸ Save as Template: writes the chart part as a `.crtx` package.
+fn save_template(s: &mut Session, p: &Json) -> Result<Json> {
+    const C: &str = "chart.saveTemplate";
+    let as_base64 = bool_param(p, "base64").unwrap_or(false);
+    let path = str_param(p, "path").map(str::to_string);
+    if !as_base64 && path.is_none() {
+        return Err(bad(C, "give a path for the .crtx, or base64 true to return the package"));
+    }
+    let (si, ci) = find_chart(s, p)?;
+    let d = s.doc()?;
+    let sheet = d.wb.sheet(si).ok_or(EngineError::NoDocument)?;
+    let chart = sheet.charts.get(ci).ok_or_else(|| bad(C, "no such chart"))?;
+    let bytes = cella_xlsx::write_chart_template(&d.wb, si, chart).map_err(|e| EngineError::Other(format!("{C}: {e}")))?;
+    if let Some(path) = &path {
+        crate::io::write_file(path, &bytes)?;
+    }
+    if as_base64 {
+        return Ok(json!({"base64": crate::io::base64_encode(&bytes), "bytes": bytes.len()}));
+    }
+    Ok(json!({"path": path.unwrap_or_default(), "bytes": bytes.len()}))
+}
+
+/// Excel's Chart Design ▸ Type ▸ Change Chart Type ▸ Templates: applies a chart template's type and
+/// formatting to this chart, keeping its data, series names and titles.
+fn apply_template(s: &mut Session, p: &Json) -> Result<Json> {
+    const C: &str = "chart.applyTemplate";
+    let bytes = match (str_param(p, "path"), str_param(p, "base64")) {
+        (Some(path), None) => crate::io::read_file(path)?,
+        (None, Some(b64)) => crate::io::base64_decode(b64).ok_or_else(|| bad(C, "base64 is not valid"))?,
+        (Some(_), Some(_)) => return Err(bad(C, "give path or base64, not both")),
+        (None, None) => return Err(bad(C, "give path or base64 (a .crtx chart template)")),
+    };
+    let template = cella_xlsx::read_chart_template(&bytes).ok_or_else(|| {
+        bad(C, "this file is not a chart template Cella can read (its main part is missing or its chart type is one Cella does not model)")
+    })?;
+    let (si, ci) = find_chart(s, p)?;
+    let series = template.series.len();
+    let kind = template.kind;
+    edit(s, |cx| {
+        let c = cx.sheet_mut(si)?.charts.get_mut(ci).ok_or_else(|| bad(C, "no such chart"))?;
+        c.apply_template(&template);
+        Ok(json!({"chart": c.id, "kind": kind, "series": series}))
     })
 }
 
