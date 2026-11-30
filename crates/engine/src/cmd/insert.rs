@@ -92,7 +92,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Chart Properties",
             ["Chart Design"],
             None,
-            "{chart?: id, type?, title?, areaFill?: hex|none|null, plotFill?: hex|none|null, titleFontSize?: 1..400, titleBold?: bool|null, titleItalic?: bool|null, titleTypeface?: string|null, titleColor?: hex|none|null (a null clears that field: the title's own font, c:title/c:tx/c:rich), legend?: none|bottom|top|left|right, dataLabels?, gridlines?, dataTable?: bool, dataTableKeys?: bool, dataTableHorizontalBorder?: bool, dataTableVerticalBorder?: bool, dataTableOutline?: bool, quartiles?: exclusive|inclusive, style?, xTitle?, yTitle?, at?, width?, height?, dx?, dy?}",
+            "{chart?: id, type?, title?, areaFill?: hex|none|null, plotFill?: hex|none|null, titleFontSize?: 1..400, titleBold?: bool|null, titleItalic?: bool|null, titleTypeface?: string|null, titleColor?: hex|none|null, xTitleFontSize?, xTitleBold?, xTitleItalic?, xTitleTypeface?, xTitleColor?, yTitleFontSize?, yTitleBold?, yTitleItalic?, yTitleTypeface?, yTitleColor? (a present-and-null key clears that field; the groups are the chart title's and either axis title's own font), legend?: none|bottom|top|left|right, dataLabels?, gridlines?, dataTable?: bool, dataTableKeys?: bool, dataTableHorizontalBorder?: bool, dataTableVerticalBorder?: bool, dataTableOutline?: bool, quartiles?: exclusive|inclusive, style?, xTitle?, yTitle?, at?, width?, height?, dx?, dy?}",
             has_doc,
             chart_set
         ),
@@ -686,6 +686,41 @@ pub fn chart_kind(t: &str, sub: &str) -> ChartKind {
     }
 }
 
+/// A title's font from `chart.set`: `{prefix}FontSize`, `{prefix}Bold`, `{prefix}Italic`,
+/// `{prefix}Typeface` and `{prefix}Color`, where a key that is present and null clears that field.
+/// A font that ends up setting nothing is dropped.
+fn apply_title_font(p: &Json, prefix: &str, slot: &mut Option<LabelFont>) -> Result<()> {
+    let key = |suffix: &str| format!("{prefix}{suffix}");
+    let [size_key, bold_key, italic_key, typeface_key, color_key] = ["FontSize", "Bold", "Italic", "Typeface", "Color"].map(key);
+    if ![&size_key, &bold_key, &italic_key, &typeface_key, &color_key].iter().any(|k| p.get(k.as_str()).is_some()) {
+        return Ok(());
+    }
+    let mut font = slot.take().unwrap_or_default();
+    if let Some(v) = p.get(&size_key) {
+        font.size = v.as_f64().map(|s| s as f32);
+    }
+    if let Some(v) = p.get(&bold_key) {
+        font.bold = v.as_bool();
+    }
+    if let Some(v) = p.get(&italic_key) {
+        font.italic = v.as_bool();
+    }
+    if let Some(v) = p.get(&typeface_key) {
+        font.typeface = v.as_str().map(str::trim).filter(|t| !t.is_empty()).map(std::sync::Arc::from);
+    }
+    if let Some(v) = p.get(&color_key) {
+        font.color = match v.as_str() {
+            Some(s) if !s.is_empty() && !s.eq_ignore_ascii_case("none") => {
+                Some(Color::from_hex(s).ok_or_else(|| bad("chart.set", format!("{prefix}Color is not a colour")))?)
+            }
+            _ => None,
+        };
+    }
+    let font = font.sane();
+    *slot = font.is_set().then_some(font);
+    Ok(())
+}
+
 /// Builds series from a block: first row/column as names/categories when they're text.
 pub fn series_from_range(sh: &Sheet, r: RangeRef, by_rows: bool) -> Vec<Series> {
     let q = cella_formula::quote_sheet(&sh.name);
@@ -1003,34 +1038,11 @@ fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
                 _ => None,
             };
         }
-        // The chart title's own font. A key that is present and null clears that field ("Auto");
-        // an absent key leaves it as it is.
-        let font_keys = ["titleFontSize", "titleBold", "titleItalic", "titleTypeface", "titleColor"];
-        if font_keys.iter().any(|k| p.get(*k).is_some()) {
-            let mut font = c.title_font.take().unwrap_or_default();
-            if let Some(v) = p.get("titleFontSize") {
-                font.size = v.as_f64().map(|s| s as f32);
-            }
-            if let Some(v) = p.get("titleBold") {
-                font.bold = v.as_bool();
-            }
-            if let Some(v) = p.get("titleItalic") {
-                font.italic = v.as_bool();
-            }
-            if let Some(v) = p.get("titleTypeface") {
-                font.typeface = v.as_str().map(str::trim).filter(|t| !t.is_empty()).map(std::sync::Arc::from);
-            }
-            if let Some(v) = p.get("titleColor") {
-                font.color = match v.as_str() {
-                    Some(s) if !s.is_empty() && !s.eq_ignore_ascii_case("none") => {
-                        Some(Color::from_hex(s).ok_or_else(|| bad("chart.set", "titleColor is not a colour"))?)
-                    }
-                    _ => None,
-                };
-            }
-            let font = font.sane();
-            c.title_font = font.is_set().then_some(font);
-        }
+        // A title's own font: the chart title, then either axis title. A key that is present and
+        // null clears that field ("Auto"); an absent key leaves it as it is.
+        apply_title_font(p, "title", &mut c.title_font)?;
+        apply_title_font(p, "xTitle", &mut c.x_title_font)?;
+        apply_title_font(p, "yTitle", &mut c.y_title_font)?;
         if let Some(l) = str_param(p, "legend") {
             c.legend = match l {
                 "none" => LegendPos::None,

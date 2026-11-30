@@ -13,10 +13,10 @@
 
 use std::collections::BTreeMap;
 
-use cella_model::{AxisCrossing, AxisOptions, Chart, DisplayUnits, Gridlines, LabelOptions, PointFormat, PointLabel, Series, Workbook};
+use cella_model::{AxisCrossing, AxisOptions, Chart, DisplayUnits, Gridlines, LabelFont, LabelOptions, PointFormat, PointLabel, Series, Workbook};
 
 use crate::chart::{
-    MAX_POINTS, cat_data, dlbls_xml, err_bars_children, label_children, num_data, point_xml, scaling_xml, series_sp_pr, series_tx_xml, title_xml,
+    MAX_POINTS, cat_data, dlbls_xml, err_bars_children, label_children, num_data, point_xml, scaling_xml, series_sp_pr, series_tx_xml,
     title_xml_font, trendline_xml,
 };
 use crate::drawing::srgb;
@@ -811,6 +811,9 @@ fn patch_axis(
     cat: bool,
     then_title: Option<&String>,
     now_title: Option<&String>,
+    then_font: Option<&LabelFont>,
+    now_font: Option<&LabelFont>,
+    wb: &Workbook,
 ) {
     // A date axis is a category axis whose element is named `dateAx`: the name is the option, so
     // switching it renames the element in place (its attributes and every child stay).
@@ -836,8 +839,8 @@ fn patch_axis(
     } else if date && then.base_time_unit != now.base_time_unit {
         plan.set(a, order, "baseTimeUnit", Some(format!("<c:baseTimeUnit val=\"{}\"/>", now.base_time_unit.file_name())));
     }
-    if then_title != now_title {
-        plan.set(a, order, "title", now_title.map(|t| title_xml(t)));
+    if then_title != now_title || then_font != now_font {
+        plan.set(a, order, "title", now_title.map(|t| title_xml_font(t, now_font, Some(wb))));
     }
     if scaling_changed(then, now) {
         plan.set(a, order, "scaling", Some(scaling_xml(now)));
@@ -1507,15 +1510,39 @@ pub fn patch_chart(xml: &str, then: &Chart, now: &Chart, wb: &Workbook, si: usiz
             (true, true) => DATEAX_ORDER,
             (true, false) => CATAX_ORDER,
         };
-        patch_axis(&mut plan, a, &then.x_axis, &now.x_axis, order, cat, then.x_title.as_ref(), now.x_title.as_ref());
+        patch_axis(
+            &mut plan,
+            a,
+            &then.x_axis,
+            &now.x_axis,
+            order,
+            cat,
+            then.x_title.as_ref(),
+            now.x_title.as_ref(),
+            then.x_title_font.as_ref(),
+            now.x_title_font.as_ref(),
+            wb,
+        );
     }
     if then.y_axis != now.y_axis || then.y_title != now.y_title {
         let a = y_ax?;
-        patch_axis(&mut plan, a, &then.y_axis, &now.y_axis, VALAX_ORDER, false, then.y_title.as_ref(), now.y_title.as_ref());
+        patch_axis(
+            &mut plan,
+            a,
+            &then.y_axis,
+            &now.y_axis,
+            VALAX_ORDER,
+            false,
+            then.y_title.as_ref(),
+            now.y_title.as_ref(),
+            then.y_title_font.as_ref(),
+            now.y_title_font.as_ref(),
+            wb,
+        );
     }
     if then.y2_axis != now.y2_axis {
         let a = y2_ax?;
-        patch_axis(&mut plan, a, &then.y2_axis, &now.y2_axis, VALAX_ORDER, false, None, None);
+        patch_axis(&mut plan, a, &then.y2_axis, &now.y2_axis, VALAX_ORDER, false, None, None, None, None, wb);
     }
     if then.y_gridlines() != now.y_gridlines() {
         patch_gridlines(&mut plan, y_ax, then.y_gridlines(), now.y_gridlines());

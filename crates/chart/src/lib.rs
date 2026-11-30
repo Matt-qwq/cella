@@ -258,6 +258,12 @@ pub struct ChartData {
     /// The plot area's own fill, resolved; `None` shows the chart's.
     #[serde(default)]
     pub plot_fill: Option<Rgba>,
+    /// The horizontal axis title's own font, resolved; `None` draws the default size and colour.
+    #[serde(default)]
+    pub x_title_font: Option<LabelStyle>,
+    /// The vertical axis title's own font, resolved.
+    #[serde(default)]
+    pub y_title_font: Option<LabelStyle>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

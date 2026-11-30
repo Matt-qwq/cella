@@ -612,6 +612,33 @@ fn chart_area(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32) {
                     app.run_or_alert("chart.set", json!({"chart": id, key: if text.is_empty() { Json::Null } else { json!(text) }}));
                 }
             });
+            // The title's own font (`c:catAx|valAx/title/…`): a present-and-null key clears a field.
+            let font = if key == "xTitle" { chart.x_title_font.clone() } else { chart.y_title_font.clone() }.unwrap_or_default();
+            ui.horizontal(|ui| {
+                ui.label(tr(ui, "Text size"));
+                let id_size = egui::Id::new(("cella.axis_title_size", id, key));
+                if let Some(v) = number(ui, id_size, f64::from(font.size.unwrap_or(10.0)), 1.0..=400.0, "") {
+                    run_font(app, id, &format!("{key}FontSize"), json!(v));
+                }
+                ui.label(RichText::new(tr(ui, "pt")).small().color(Tokens::get(ui.ctx()).text_dim));
+            });
+            ui.horizontal(|ui| {
+                let mut bold = font.bold.unwrap_or(false);
+                if ui.checkbox(&mut bold, tr(ui, "Bold")).changed() {
+                    run_font(app, id, &format!("{key}Bold"), json!(bold));
+                }
+                let mut italic = font.italic.unwrap_or(false);
+                if ui.checkbox(&mut italic, tr(ui, "Italic")).changed() {
+                    run_font(app, id, &format!("{key}Italic"), json!(italic));
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(tr(ui, "Text colour"));
+                let theme = app.session.active().map(|d| d.wb.theme.clone()).unwrap_or_default();
+                if let Some(c) = colour_choice(ui, &theme, font.color, tr(ui, "Automatic")) {
+                    run_font(app, id, &format!("{key}Color"), json!(c));
+                }
+            });
         }
     });
     ui.collapsing(tr(ui, "Colors & Layout"), |ui| {
@@ -782,6 +809,15 @@ fn series_fill(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32, i: usize
             });
         });
     });
+}
+
+/// `chart.set` with one title-font key: `{prefix}{field}` on the chart `id` (a present-and-null
+/// value clears that field).
+fn run_font(app: &mut SheetApp, id: u32, key: &str, value: Json) {
+    let mut m = Map::new();
+    m.insert("chart".into(), json!(id));
+    m.insert(key.to_string(), value);
+    app.run_or_alert("chart.set", Json::Object(m));
 }
 
 /// What a bound row decided: make the option automatic, or fix it at a value.

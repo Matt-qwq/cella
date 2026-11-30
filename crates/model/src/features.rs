@@ -1141,6 +1141,12 @@ pub struct Chart {
     /// The plot area's own fill (`c:plotArea/c:spPr/a:solidFill`); `None` shows the chart's.
     #[serde(default)]
     pub plot_fill: Option<Color>,
+    /// The horizontal axis title's own font (`c:catAx/title/…/a:defRPr`); text is `x_title`.
+    #[serde(default)]
+    pub x_title_font: Option<LabelFont>,
+    /// The vertical axis title's own font; text is `y_title`.
+    #[serde(default)]
+    pub y_title_font: Option<LabelFont>,
     pub series: Vec<Series>,
     pub legend: LegendPos,
     pub data_labels: bool,

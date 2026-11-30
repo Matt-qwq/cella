@@ -631,6 +631,8 @@ fn sanitize(d: &ChartData) -> ChartData {
         title_font: d.title_font.clone(),
         area_fill: d.area_fill,
         plot_fill: d.plot_fill,
+        x_title_font: d.x_title_font.clone(),
+        y_title_font: d.y_title_font.clone(),
         series: d
             .series
             .iter()
@@ -738,7 +740,7 @@ fn draw_kind(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         Funnel => funnel(ctx, chart, data, area),
         Radar => radar(ctx, chart, data, area),
         _ => {
-            let area = axis_titles(ctx, chart, area);
+            let area = axis_titles(ctx, chart, data, area);
             if !area.ok() {
                 return;
             }
@@ -757,32 +759,47 @@ fn draw_kind(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     }
 }
 
-fn axis_titles(ctx: &mut Ctx, chart: &Chart, mut area: Bx) -> Bx {
-    let lh = AXIS_TITLE_SIZE * 1.4 + 2.0;
+fn axis_titles(ctx: &mut Ctx, chart: &Chart, data: &ChartData, mut area: Bx) -> Bx {
+    // Each title's own font: size, weight, italic, typeface and colour, or the default 10 pt grey.
+    let x_font = data.x_title_font.as_ref();
+    let y_font = data.y_title_font.as_ref();
+    let x_size = x_font.and_then(|f| f.size).unwrap_or(AXIS_TITLE_SIZE);
+    let y_size = y_font.and_then(|f| f.size).unwrap_or(AXIS_TITLE_SIZE);
     if let Some(t) = chart.x_title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        let t = ctx.fit(t, AXIS_TITLE_SIZE, area.w);
-        ctx.text(area.cx(), area.bottom(), &t, AXIS_TITLE_SIZE, TEXT, HAlign::Center, VAlign::Bottom);
-        area.h -= lh;
+        let t = ctx.fit(t, x_size, area.w);
+        ctx.text_styled(
+            area.cx(),
+            area.bottom(),
+            &t,
+            x_size,
+            x_font.and_then(|f| f.color).unwrap_or(TEXT),
+            x_font.and_then(|f| f.bold).unwrap_or(false),
+            x_font.and_then(|f| f.italic).unwrap_or(false),
+            x_font.and_then(|f| f.typeface.as_deref()),
+            HAlign::Center,
+            VAlign::Bottom,
+        );
+        area.h -= x_size * 1.4 + 2.0;
     }
     if let Some(t) = chart.y_title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        let t = ctx.fit(t, AXIS_TITLE_SIZE, area.h);
+        let t = ctx.fit(t, y_size, area.h);
         if !t.is_empty() {
             ctx.out.push(Prim::Text {
                 x: area.x,
                 y: area.cy(),
                 text: t,
-                size: AXIS_TITLE_SIZE,
-                color: TEXT,
-                bold: false,
-                italic: false,
-                family: None,
+                size: y_size,
+                color: y_font.and_then(|f| f.color).unwrap_or(TEXT),
+                bold: y_font.and_then(|f| f.bold).unwrap_or(false),
+                italic: y_font.and_then(|f| f.italic).unwrap_or(false),
+                family: y_font.and_then(|f| f.typeface.as_deref()).map(str::to_string),
                 align: HAlign::Center,
                 valign: VAlign::Top,
                 rotation: -PI / 2.0,
             });
         }
-        area.x += lh;
-        area.w -= lh;
+        area.x += y_size * 1.4 + 2.0;
+        area.w -= y_size * 1.4 + 2.0;
     }
     area
 }

@@ -644,6 +644,8 @@ pub fn read_chart(root: &El) -> Option<Chart> {
         style: root.child_val("style").and_then(|v| v.parse().ok()).unwrap_or(2),
         x_title: x_ax.and_then(|a| a.child("title")).and_then(rich_title),
         y_title: y_ax.and_then(|a| a.child("title")).and_then(rich_title),
+        x_title_font: x_ax.and_then(|a| a.child("title")).and_then(read_title_font),
+        y_title_font: y_ax.and_then(|a| a.child("title")).and_then(read_title_font),
         source: None,
         by_rows: false,
         pivot: root.path(&["pivotSource", "name"]).map(|n| strip_book(n.text.trim()).to_string()).filter(|n| !n.is_empty()),
@@ -1267,13 +1269,9 @@ fn group_xml(g: G, series: &[(usize, &Series)], ch: &Chart, axes: (u32, u32), wb
     }
 }
 
-pub(crate) fn title_xml(t: &str) -> String {
-    title_xml_font(t, None, None)
-}
-
-/// [`title_xml`] with the title's own font in the paragraph's `a:defRPr`, where Excel keeps a
-/// chart title's formatting. The chart title passes its font and the workbook (its colour may be a
-/// theme slot); an axis title has none and `wb` is `None`.
+/// A title (`c:title`) with its own font in the paragraph's `a:defRPr`, where Excel keeps a title's
+/// formatting. The chart and the axis titles pass their font and the workbook (a colour may be a
+/// theme slot); a caller with no font passes `None`.
 pub(crate) fn title_xml_font(t: &str, font: Option<&LabelFont>, wb: Option<&Workbook>) -> String {
     let run = match (font.filter(|f| f.is_set()), wb) {
         (Some(f), Some(wb)) => def_rpr_xml(f, wb),
@@ -1315,6 +1313,10 @@ struct Ax<'a> {
     delete: bool,
     grid: Gridlines,
     title: Option<&'a str>,
+    /// The axis title's own font, when the model carries one.
+    title_font: Option<&'a LabelFont>,
+    /// For the title font's colour, which may be a theme slot.
+    wb: &'a Workbook,
     options: &'a AxisOptions,
     /// A category axis that plots numbers (a scatter chart's X axis) is written `valAx`.
     numeric_cat: bool,
@@ -1427,7 +1429,7 @@ fn axis_xml(a: &Ax<'_>) -> String {
         s.push_str("<c:minorGridlines/>");
     }
     if let Some(t) = a.title {
-        s.push_str(&title_xml(t));
+        s.push_str(&title_xml_font(t, a.title_font, Some(a.wb)));
     }
     match o.number_format.as_deref().filter(|c| !c.is_empty()) {
         Some(code) => {
@@ -1618,6 +1620,8 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Cha
                 delete: false,
                 grid: ch.x_gridlines,
                 title: ch.x_title.as_deref(),
+                title_font: ch.x_title_font.as_ref(),
+                wb,
                 options: &ch.x_axis,
                 numeric_cat: true,
             }));
@@ -1629,6 +1633,8 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Cha
                 delete: false,
                 grid: y_grid,
                 title: ch.y_title.as_deref(),
+                title_font: ch.y_title_font.as_ref(),
+                wb,
                 options: &ch.y_axis,
                 numeric_cat: true,
             }));
@@ -1642,6 +1648,8 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Cha
                 delete: false,
                 grid: ch.x_gridlines,
                 title: ch.x_title.as_deref(),
+                title_font: ch.x_title_font.as_ref(),
+                wb,
                 options: &ch.x_axis,
                 numeric_cat: false,
             }));
@@ -1653,6 +1661,8 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Cha
                 delete: false,
                 grid: y_grid,
                 title: ch.y_title.as_deref(),
+                title_font: ch.y_title_font.as_ref(),
+                wb,
                 options: &ch.y_axis,
                 numeric_cat: true,
             }));
@@ -1666,6 +1676,8 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Cha
                 delete: false,
                 grid: ch.x_gridlines,
                 title: ch.x_title.as_deref(),
+                title_font: ch.x_title_font.as_ref(),
+                wb,
                 options: &ch.x_axis,
                 numeric_cat: false,
             }));
@@ -1677,6 +1689,8 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Cha
                 delete: false,
                 grid: y_grid,
                 title: ch.y_title.as_deref(),
+                title_font: ch.y_title_font.as_ref(),
+                wb,
                 options: &ch.y_axis,
                 numeric_cat: true,
             }));
@@ -1698,6 +1712,8 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Cha
             delete: true,
             grid: no_grid,
             title: None,
+            title_font: None,
+            wb,
             options: &no_options,
             numeric_cat: false,
         }));
@@ -1709,6 +1725,8 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Cha
             delete: false,
             grid: no_grid,
             title: None,
+            title_font: None,
+            wb,
             options: &secondary_y,
             numeric_cat: true,
         }));

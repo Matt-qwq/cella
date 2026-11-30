@@ -79,6 +79,8 @@ fn sample(kind: ChartKind) -> ChartData {
     let mut b = series("East", &[38000.0, 30000.0, 45000.0, 61870.0, 52000.0, 41000.0], [200, 80, 40, 255], k2);
     b.secondary = kind == ChartKind::Combo;
     ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -392,6 +394,8 @@ fn scatter_with_text_x_values_numbers_the_points() {
         let empty = render(
             &c,
             &ChartData {
+                x_title_font: None,
+                y_title_font: None,
                 plot_fill: None,
                 area_fill: None,
                 title_font: None,
@@ -500,6 +504,8 @@ fn pie_starts_at_twelve_clockwise() {
 fn negative_values_put_axis_below_zero() {
     let c = chart(ChartKind::ColumnClustered);
     let d = ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -522,6 +528,8 @@ fn edge_cases_never_panic() {
     let m = ApproxMeasure;
     let empty = ChartData::default();
     let zeros = ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -534,6 +542,8 @@ fn edge_cases_never_panic() {
         series: vec![series("z", &[0.0, 0.0], [0, 0, 0, 255], ChartKind::Line)],
     };
     let weird = ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -574,6 +584,8 @@ fn thousands_of_points_are_decimated() {
     let mut c = chart(ChartKind::Line);
     c.data_labels = true;
     let d = ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -610,6 +622,8 @@ fn smooth_line_adds_interpolated_points_and_keeps_endpoints() {
         let mut s = series("L", &[1.0, 5.0, 2.0, 6.0], [10, 20, 30, 255], ChartKind::Line);
         s.smooth = smooth;
         let d = ChartData {
+            x_title_font: None,
+            y_title_font: None,
             plot_fill: None,
             area_fill: None,
             title_font: None,
@@ -638,6 +652,8 @@ fn smooth_line_adds_interpolated_points_and_keeps_endpoints() {
     let mut s = series("L", &[1.0, 5.0, 2.0, 6.0], [10, 20, 30, 255], ChartKind::Line);
     s.smooth = true;
     let d = ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -659,6 +675,8 @@ fn smooth_line_splits_at_gaps() {
     s.smooth = true;
     s.values[1] = None; // gap between two data points
     let d = ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -749,6 +767,8 @@ fn fuzz_random_data_and_sizes() {
             .collect();
         let ncat = (r.next() % 50) as usize;
         let d = ChartData {
+            x_title_font: None,
+            y_title_font: None,
             plot_fill: None,
             area_fill: None,
             title_font: None,
@@ -935,6 +955,8 @@ fn line_chart_draws_trendline_forecast_and_labels() {
     s.trendlines =
         vec![TrendlineData { spec: Trendline { forward: 1.0, display_equation: true, display_r_squared: true, ..Trendline::default() }, color: tc }];
     let d = ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -970,6 +992,8 @@ fn line_chart_draws_trendline_forecast_and_labels() {
     // One point: nothing to fit, nothing drawn.
     s.values.truncate(1);
     let one = ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -1001,6 +1025,8 @@ fn scatter_trendlines_use_x_values_and_stay_in_the_plot() {
         TrendlineData { spec: Trendline { kind: TrendlineKind::MovingAverage(2), ..Trendline::default() }, color: colors[2] },
     ];
     let d = ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -1026,6 +1052,8 @@ fn scatter_trendlines_use_x_values_and_stay_in_the_plot() {
 #[test]
 fn treemap_and_histogram_shapes() {
     let d = ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -1055,6 +1083,8 @@ fn treemap_and_histogram_shapes() {
 
     let vals: Vec<f64> = (0..100).map(|i| i as f64).collect();
     let d = ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -1075,6 +1105,8 @@ fn treemap_and_histogram_shapes() {
 fn histogram_boundary_values_match_interval_labels() {
     let heights = |vals: &[f64]| -> Vec<f32> {
         let d = ChartData {
+            x_title_font: None,
+            y_title_font: None,
             plot_fill: None,
             area_fill: None,
             title_font: None,
@@ -1284,6 +1316,8 @@ fn an_overlaid_legend_sits_inside_the_plot_area() {
 #[test]
 fn funnel_value_labels_follow_the_data_labels_flag() {
     let data = ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -1320,6 +1354,8 @@ fn a_label_box_is_drawn_behind_the_text() {
     c.data_labels = true;
     c.labels = LabelOptions { show_value: true, fill: Some(cella_model::Color::Rgb(0xF2F2F2)), ..LabelOptions::default() };
     let d = ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -1367,6 +1403,8 @@ fn a_rounded_label_box_draws_with_rounded_corners() {
         ..LabelOptions::default()
     };
     let d = ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -1399,6 +1437,8 @@ fn a_point_fill_overrides_the_series_fill_for_chartex_kinds() {
         let mut c = chart(kind);
         c.data_labels = false;
         let mut d = ChartData {
+            x_title_font: None,
+            y_title_font: None,
             plot_fill: None,
             area_fill: None,
             title_font: None,
@@ -1446,6 +1486,8 @@ fn a_label_font_is_resolved_field_by_field_for_a_chartex_kind() {
     c.data_labels = true;
     c.labels = LabelOptions::values();
     let mut d = ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -1665,6 +1707,8 @@ fn a_huge_trendline_forecast_does_not_collapse_the_columns() {
     let mut s = series("Sales", &[1.0, 3.0, 2.0, 5.0, 4.0], col, ChartKind::ColumnClustered);
     s.trendlines = vec![TrendlineData { spec: Trendline { forward: 1e6, backward: 1e6, ..Trendline::default() }, color: tc }];
     let d = ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -1697,6 +1741,8 @@ fn box_whisker_draws_each_series_quartile_method() {
     c.series = vec![Series::default(), Series { quartiles: QuartileMethod::Inclusive, ..Default::default() }];
     let color = [12, 34, 56, 255];
     let d = ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -1734,6 +1780,8 @@ fn axis_bounds_and_major_unit_set_the_scale() {
     let mut log = chart(ChartKind::Line);
     log.y_axis = AxisOptions { log_base: Some(10.0), ..AxisOptions::default() };
     let log_data = ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -2103,6 +2151,8 @@ fn point_labels_draw_their_own_text_and_position() {
         PointLabelData { font: None, index: 3, text: None, show_value: Some(false), ..PointLabelData::default() },
     ];
     let d = ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -2145,6 +2195,8 @@ fn a_point_flag_overrides_the_series_labels() {
     s.point_labels =
         vec![PointLabelData { font: None, index: 1, text: None, show_value: Some(false), show_category: Some(true), ..PointLabelData::default() }];
     let d = ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -2422,6 +2474,8 @@ fn assert_near(what: &str, a: f32, b: f32) {
 fn combo_bar_groups_share_the_category_slot() {
     let m = ApproxMeasure;
     let d = ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -2470,6 +2524,8 @@ fn combo_line_on_the_secondary_axis_meets_the_bar_centre() {
     let mut c = bare(ChartKind::Combo);
     c.y2_axis.reversed = true;
     let d = ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -2520,6 +2576,8 @@ fn combo_scatter_on_the_secondary_axis_keeps_the_category_slots() {
     let with_x = |xs: [f64; 3]| {
         let dots = SeriesData { x: Some(xs.iter().map(|x| Some(*x)).collect()), ..drawn("dots", &[10.0, 20.0, 30.0], S, ChartKind::Scatter, true) };
         ChartData {
+            x_title_font: None,
+            y_title_font: None,
             plot_fill: None,
             area_fill: None,
             title_font: None,
@@ -2553,6 +2611,8 @@ fn combo_bar_groups_keep_their_slot_on_a_reversed_cropped_axis() {
     c.x_axis.min = Some(2.0);
     c.x_axis.max = Some(4.0);
     let d = ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -2585,6 +2645,8 @@ fn combo_bar_groups_keep_their_slot_on_a_reversed_cropped_axis() {
 fn single_axis_geometry_is_unchanged() {
     let m = ApproxMeasure;
     let data = |n: usize| ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -2626,6 +2688,8 @@ fn single_axis_geometry_is_unchanged() {
     }
     // A line: the points are the slot centres.
     let line = ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -2702,6 +2766,8 @@ fn combo_bar_chart_draws_horizontal_groups_on_their_own_axes() {
     c.y2_axis.min = Some(0.0);
     c.y2_axis.max = Some(60.0);
     let d = ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -2774,6 +2840,8 @@ fn combo_bar_chart_draws_horizontal_groups_on_their_own_axes() {
 fn single_axis_bar_geometry_is_unchanged() {
     let m = ApproxMeasure;
     let data = |n: usize| ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -2843,6 +2911,8 @@ fn date_data() -> ChartData {
     let (a, b, c) = date_serials();
     let col: Rgba = [9, 9, 9, 255];
     ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -2898,6 +2968,8 @@ fn text_categories_keep_the_slot_layout_even_when_the_axis_says_date() {
     let m = ApproxMeasure;
     let col: Rgba = [9, 9, 9, 255];
     let text_data = ChartData {
+        x_title_font: None,
+        y_title_font: None,
         plot_fill: None,
         area_fill: None,
         title_font: None,
@@ -2964,7 +3036,7 @@ fn a_date_axis_columns_sit_at_their_dates_with_one_width() {
 fn a_plot_area_fill_paints_the_plot_not_the_whole_chart() {
     let m = ApproxMeasure;
     let plot_col: Rgba = [230, 240, 250, 255];
-    let d = ChartData { plot_fill: Some(plot_col), ..sample(ChartKind::ColumnClustered) };
+    let d = ChartData { x_title_font: None, y_title_font: None, plot_fill: Some(plot_col), ..sample(ChartKind::ColumnClustered) };
     let c = chart(ChartKind::ColumnClustered);
     let prims = render(&c, &d, 640.0, 400.0, &m);
     let background = match prims.first() {
@@ -2989,7 +3061,7 @@ fn a_plot_area_fill_paints_the_plot_not_the_whole_chart() {
 fn a_chart_area_fill_paints_the_background() {
     let m = ApproxMeasure;
     let col: Rgba = [240, 240, 240, 255];
-    let d = ChartData { plot_fill: None, area_fill: Some(col), ..sample(ChartKind::ColumnClustered) };
+    let d = ChartData { x_title_font: None, y_title_font: None, plot_fill: None, area_fill: Some(col), ..sample(ChartKind::ColumnClustered) };
     let c = chart(ChartKind::ColumnClustered);
     let prims = render(&c, &d, 640.0, 400.0, &m);
     match prims.first() {
@@ -3028,6 +3100,42 @@ fn a_minor_unit_spaces_the_minor_gridlines() {
 }
 
 #[test]
+fn axis_titles_draw_in_their_own_fonts() {
+    let m = ApproxMeasure;
+    let c = chart(ChartKind::ColumnClustered);
+    let x_col: Rgba = [180, 0, 0, 255];
+    let y_col: Rgba = [0, 0, 180, 255];
+    let d = ChartData {
+        x_title_font: Some(LabelStyle { size: Some(16.0), bold: Some(true), color: Some(x_col), ..LabelStyle::default() }),
+        y_title_font: Some(LabelStyle {
+            size: Some(12.0),
+            italic: Some(true),
+            typeface: Some(Arc::from("Georgia")),
+            color: Some(y_col),
+            ..LabelStyle::default()
+        }),
+        ..sample(ChartKind::ColumnClustered)
+    };
+    let prims = render(&c, &d, 640.0, 400.0, &m);
+    let find = |want: &str| {
+        prims.iter().find_map(|p| match p {
+            Prim::Text { text, size, bold, italic, family, color, .. } if text == want => Some((*size, *bold, *italic, family.clone(), *color)),
+            _ => None,
+        })
+    };
+    let (size, bold, italic, family, color) = find("Quarter").expect("the horizontal axis title is drawn");
+    assert!((size - 16.0).abs() < 0.01, "its size: {size}");
+    assert!(bold && !italic);
+    assert_eq!(family, None);
+    assert_eq!(color, x_col);
+    let (size, bold, italic, family, color) = find("Revenue").expect("the vertical axis title is drawn");
+    assert!((size - 12.0).abs() < 0.01, "its size: {size}");
+    assert!(!bold && italic);
+    assert_eq!(family.as_deref(), Some("Georgia"));
+    assert_eq!(color, y_col);
+}
+
+#[test]
 fn a_chart_title_draws_in_its_own_font() {
     let m = ApproxMeasure;
     let c = chart(ChartKind::ColumnClustered);
@@ -3040,7 +3148,14 @@ fn a_chart_title_draws_in_its_own_font() {
         color: Some(col),
         ..LabelStyle::default()
     };
-    let d = ChartData { plot_fill: None, area_fill: None, title_font: Some(font), ..sample(ChartKind::ColumnClustered) };
+    let d = ChartData {
+        x_title_font: None,
+        y_title_font: None,
+        plot_fill: None,
+        area_fill: None,
+        title_font: Some(font),
+        ..sample(ChartKind::ColumnClustered)
+    };
     let prims = render(&c, &d, 640.0, 400.0, &m);
     let title = prims.iter().find_map(|p| match p {
         Prim::Text { text, size, bold, italic, family, color, .. } if text == "Quarterly Sales" => {

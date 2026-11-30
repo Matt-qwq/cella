@@ -6935,6 +6935,35 @@ fn a_minor_unit_is_set_on_a_value_axis_and_on_a_date_axis() {
 }
 
 #[test]
+fn axis_titles_carry_their_own_fonts() {
+    use cella_model::Color;
+    let mut s = s();
+    chart_data(&mut s);
+    s.execute("insert.chart", json!({"type": "column", "range": "A1:E7"})).unwrap();
+    let chart = |s: &Session| s.doc().unwrap().wb.active().unwrap().charts[0].clone();
+    s.execute("chart.set", json!({"xTitle": "Quarter", "xTitleFontSize": 16, "xTitleBold": true, "yTitle": "Revenue", "yTitleColor": "#0000B4"}))
+        .unwrap();
+    let c = chart(&s);
+    let xf = c.x_title_font.clone().expect("the horizontal title has a font");
+    assert_eq!((xf.size, xf.bold), (Some(16.0), Some(true)));
+    let yf = c.y_title_font.clone().expect("the vertical title has a font");
+    assert_eq!(yf.color, Some(Color::from_hex("#0000B4").unwrap_or_default()));
+    assert_eq!(c.title_font, None, "the chart title is untouched");
+    // Both survive a save and reopen.
+    let r = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let b64 = r["base64"].as_str().unwrap().to_string();
+    s.execute("file.open", json!({"name": "axes.xlsx", "base64": b64})).unwrap();
+    let c = chart(&s);
+    assert_eq!(c.x_title_font.and_then(|f| f.size), Some(16.0));
+    assert_eq!(c.y_title_font.and_then(|f| f.color), Some(Color::from_hex("#0000B4").unwrap_or_default()));
+    // A null key clears one field; clearing them all drops the font.
+    s.execute("chart.set", json!({"xTitleBold": null})).unwrap();
+    assert_eq!(chart(&s).x_title_font.and_then(|f| f.bold), None);
+    s.execute("chart.set", json!({"xTitleFontSize": null, "xTitleItalic": null, "xTitleTypeface": null, "xTitleColor": null})).unwrap();
+    assert!(chart(&s).x_title_font.is_none());
+}
+
+#[test]
 fn a_chart_title_carries_its_own_font() {
     use cella_model::Color;
     let mut s = s();

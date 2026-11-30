@@ -803,10 +803,16 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   the top of the Format pane's Chart Area section, and painted as the chart's background instead of
   the default white. Tests: `a_chart_area_fill_paints_the_background`,
   `a_chart_area_fill_is_set_cleared_and_saved` and `a_chart_area_fill_patches_the_chartspace_shape`.
-- **Missing:** an element-level pane for the rest of the **chart** elements (the chart title's font
-  and both fills are in; axis titles' fonts and gridline/tick-label formatting are not — a shape's and
-  a picture's own pane landed 11-14, `5fef0b6`); a ribbon button and file dialog for the two template
-  commands (they are
+- **Landed 11-30 (axis titles' fonts):** `Chart.x_title_font`/`Chart.y_title_font` (a `LabelFont` each)
+  are read from each axis's own `c:title` (`c:catAx`/`c:valAx`), written into the axis element, patched by
+  `patch_axis` when either the text or the font changes, set from `chart.set`'s `xTitleFont*`/`yTitleFont*`
+  keys (through the same helper as the chart title's `titleFont*`), drawn in the two axis-title primitives
+  (size, weight, italic, family, resolved colour) and offered by the Elements section's size/Bold/Italic/
+  colour rows. Tests: `axis_titles_draw_in_their_own_fonts` and `axis_titles_carry_their_own_fonts`
+  (the second through save and reopen, then a null key and a full clear).
+- **Missing:** an element-level pane for the rest of the **chart** elements (all three titles' fonts and
+  both fills are in; gridline and tick-label formatting are not — a shape's and a picture's own pane landed
+  11-14, `5fef0b6`); a ribbon button and file dialog for the two template commands (they are
   reachable through the control channel, CLI and MCP today); a data table under a date axis prints
   its own category row, so its labels stay per slot rather than per tick.
 - **Evidence:** `Chart` (`crates/model/src/features.rs`) holds the option families above;
