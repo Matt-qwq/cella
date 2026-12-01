@@ -8,7 +8,7 @@ use super::*;
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(query "document.inspect", "Inspect Workbook", [], None, "{} → sheets, selection, names, tables, charts, dirty, history", has_doc, inspect),
-        cmd!(noundo "document.compact", "Compact Workbook", [], None, "{} | {sheet?} → {cells, bands, pages, changed} reclaimed", has_doc, compact),
+        cmd!(noundo "document.compact", "Compact Workbook", [], None, "{} | {sheet?} → {cells, bands, pages, pageBytes, changed} reclaimed", has_doc, compact),
         cmd!(query "sheet.read", "Read Range", [], None, "{range?: \"A1:D10\" (default: used range), sheet?, formulas?: bool, formatted?: bool} → rows of values", has_doc, read),
         cmd!(query "cell.get", "Get Cell", [], None, "{cell?, sheet?} → value, formula, display text, style, comment, link", has_doc, cell_get),
         cmd!(query "selection.stats", "Selection Statistics", [], None, "{} → count, sum, average, min, max", has_doc, sel_stats),
@@ -93,7 +93,7 @@ fn inspect(s: &mut Session, _: &Json) -> Result<Json> {
 fn compact(s: &mut Session, p: &Json) -> Result<Json> {
     let only = if p.get("sheet").is_some() { Some(target_any_sheet(s, p)?) } else { None };
     let out = compact_document(s.doc_mut()?, only);
-    Ok(json!({"cells": out.cells, "bands": out.bands, "pages": out.pages, "changed": out.changed}))
+    Ok(json!({"cells": out.cells, "bands": out.bands, "pages": out.pages, "pageBytes": out.page_bytes, "changed": out.changed}))
 }
 
 /// Compacts the sheets of `d` (`only`: one sheet, else all) with the view-state dirty idiom: a
@@ -105,8 +105,10 @@ pub(crate) fn compact_document(d: &mut DocState, only: Option<usize>) -> cella_m
         None => (0..d.wb.sheets.len()).collect(),
     };
     // A sheet whose maps are the identity has nothing to reclaim, and copying the workbook just to
-    // run that check would cost more than the compaction itself.
-    if !targets.iter().any(|i| d.wb.sheets.get(*i).is_some_and(|sh| sh.cells.needs_compaction())) {
+    // run that check would cost more than the compaction itself. A page file can still hold the
+    // bytes an earlier pass appended or a page it dropped, so a file with waste is asked about too.
+    let wanted = targets.iter().any(|i| d.wb.sheets.get(*i).is_some_and(|sh| sh.cells.needs_compaction() || sh.cells.page_waste() > 0));
+    if !wanted {
         return cella_model::Compacted::default();
     }
     let dirty = d.is_dirty();
@@ -114,14 +116,25 @@ pub(crate) fn compact_document(d: &mut DocState, only: Option<usize>) -> cella_m
     let wb = std::sync::Arc::make_mut(&mut d.wb);
     for i in targets {
         let Some(sh) = wb.sheets.get_mut(i) else { continue };
-        if !sh.cells.needs_compaction() {
+        if !sh.cells.needs_compaction() && sh.cells.page_waste() == 0 {
             continue;
         }
-        let out = std::sync::Arc::make_mut(sh).cells.compact();
-        total.cells = total.cells.saturating_add(out.cells);
-        total.bands = total.bands.saturating_add(out.bands);
-        total.pages = total.pages.saturating_add(out.pages);
-        total.changed = total.changed || out.changed;
+        let sheet = std::sync::Arc::make_mut(sh);
+        if sheet.cells.needs_compaction() {
+            let out = sheet.cells.compact();
+            total.cells = total.cells.saturating_add(out.cells);
+            total.bands = total.bands.saturating_add(out.bands);
+            total.pages = total.pages.saturating_add(out.pages);
+            total.changed = total.changed || out.changed;
+        }
+        // The page file the compaction just appended to (and anything an earlier pass left) is
+        // rewritten once at least half of it is history (the dead bytes are at least the live
+        // ones); a file under that line is left alone, because a rewrite copies every live page.
+        let reclaimed = sheet.cells.rewrite_pages();
+        if reclaimed > 0 {
+            total.page_bytes = total.page_bytes.saturating_add(reclaimed);
+            total.changed = true;
+        }
     }
     if !dirty {
         d.saved = d.wb.clone();

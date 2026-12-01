@@ -6391,8 +6391,11 @@ fn document_compact_preserves_content() {
     let history = |s: &mut Session| s.execute("history.list", json!({})).unwrap();
     let (before_read, before_inspect, before_history) = (read(&mut s), inspect(&mut s), history(&mut s));
     assert!(!s.doc().unwrap().is_dirty());
-    assert_eq!(s.execute("document.compact", json!({})).unwrap(), json!({"cells": 0, "bands": 0, "pages": 0, "changed": false}));
-    assert_eq!(s.execute("document.compact", json!({"sheet": 0})).unwrap(), json!({"cells": 0, "bands": 0, "pages": 0, "changed": false}));
+    assert_eq!(s.execute("document.compact", json!({})).unwrap(), json!({"cells": 0, "bands": 0, "pages": 0, "pageBytes": 0, "changed": false}));
+    assert_eq!(
+        s.execute("document.compact", json!({"sheet": 0})).unwrap(),
+        json!({"cells": 0, "bands": 0, "pages": 0, "pageBytes": 0, "changed": false})
+    );
     assert!(s.execute("document.compact", json!({"sheet": 9})).is_err(), "a sheet that does not exist is refused");
     assert_eq!(read(&mut s), before_read);
     assert_eq!(inspect(&mut s), before_inspect);
@@ -6411,7 +6414,7 @@ fn document_compact_preserves_content() {
     let orphaned = dirty_inspect["sheets"][0]["cells"].as_u64().unwrap();
     assert_eq!(orphaned, 4, "the two cells of the dropped row still count");
     let out = s.execute("document.compact", json!({})).unwrap();
-    assert_eq!(out, json!({"cells": 2, "bands": 0, "pages": 0, "changed": true}));
+    assert_eq!(out, json!({"cells": 2, "bands": 0, "pages": 0, "pageBytes": 0, "changed": true}));
     assert_eq!(read(&mut s), dirty_read, "the reachable content is unchanged");
     assert_eq!(history(&mut s), dirty_history, "compaction is not an edit");
     assert!(s.doc().unwrap().is_dirty(), "a dirty document stays dirty");
@@ -6468,6 +6471,34 @@ fn file_save_compacts_without_changing_the_bytes() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A compaction appends the page it rewrote; the command folds the file back to its live pages
+/// once the history is at least half of it, and the cells read the same before and after.
+#[test]
+fn document_compact_rewrites_the_page_file_when_most_of_it_is_history() {
+    let mut s = s();
+    let values: Vec<Vec<i32>> = (0..200).map(|i| vec![i]).collect();
+    s.execute("range.setValues", json!({"range": "A1", "values": values})).unwrap();
+    {
+        let d = s.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        let sh = std::sync::Arc::make_mut(&mut wb.sheets[0]);
+        // Page the sheet and delete the three bands' rows below the first, leaving their cells
+        // without an inverse: only compaction can reclaim them, and the file keeps their bytes.
+        assert!(sh.cells.enable_paging());
+        sh.cells.shift_rows(200, -136);
+    }
+    let before = s.doc().unwrap().wb.active().unwrap().cells.page_file_bytes();
+    let out = s.execute("document.compact", json!({})).unwrap();
+    let reclaimed = out["pageBytes"].as_u64().unwrap();
+    assert!(reclaimed > 0, "the rewritten page is history now: {out}");
+    let after = s.doc().unwrap().wb.active().unwrap().cells.page_file_bytes();
+    assert_eq!(after + reclaimed, before, "the file kept the live pages and gave the copy back");
+    let cells = s.doc().unwrap().wb.active().unwrap().cells.clone();
+    assert_eq!(cells.page_waste(), 0);
+    assert_eq!(cells.len(), 64, "the orphans are gone and every survivor is still there");
+    assert_eq!(v(&s, "A1"), Value::Number(0.0));
+    assert_eq!(v(&s, "A64"), Value::Number(63.0));
+}
 /// Compaction runs outside `commit`, so a protected sheet (whose locked cells `commit` would
 /// refuse to change) does not refuse it.
 #[test]
@@ -6481,7 +6512,7 @@ fn document_compact_does_not_orphan_on_a_protected_sheet() {
     let before = s.doc().unwrap().wb.active().unwrap().cells.len();
     assert_eq!(before, 7);
     let out = s.execute("document.compact", json!({})).unwrap();
-    assert_eq!(out, json!({"cells": 3, "bands": 0, "pages": 0, "changed": true}), "the locked orphans were reclaimed");
+    assert_eq!(out, json!({"cells": 3, "bands": 0, "pages": 0, "pageBytes": 0, "changed": true}), "the locked orphans were reclaimed");
     let cells = s.doc().unwrap().wb.active().unwrap().cells.clone();
     assert_eq!(cells.len(), before - 3);
     assert_eq!(cells.iter().count(), cells.len());

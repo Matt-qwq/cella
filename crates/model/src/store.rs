@@ -2460,6 +2460,10 @@ pub struct Compacted {
     /// Whether the store differs from before: a cell, band or page was reclaimed, or a map merged
     /// or returned to the identity fast path.
     pub changed: bool,
+    /// Bytes the page file gave back when it was rewritten with only the pages still referenced
+    /// (`CellStore::rewrite_pages`). A rewrite is not part of `compact`; a caller that wants it
+    /// adds this.
+    pub page_bytes: u64,
 }
 
 /// What a [`CellStore::page_cache_stats`] report says about the decoded bands kept for a page file.
@@ -3338,6 +3342,64 @@ impl CellStore {
     /// a file a caller can open: a diagnostic for a memory or disk report, not an input to one.
     pub fn page_file_path(&self) -> Option<&std::path::Path> {
         self.page_file.as_deref().map(page::PageFile::path)
+    }
+    /// Bytes of the page file, live pages or not: what a rewrite could bring down. 0 when this
+    /// store does not page.
+    pub fn page_file_bytes(&self) -> u64 {
+        self.page_file.as_deref().map_or(0, page::PageFile::len)
+    }
+
+    /// Bytes the page file holds that no page of this store references: the copies a compaction
+    /// appended when it rewrote a page, and the pages it dropped. 0 when the store does not page.
+    pub fn page_waste(&self) -> u64 {
+        self.page_file_bytes().saturating_sub(self.live_page_bytes())
+    }
+
+    /// The bytes this store's pages occupy in the file, as their headers give them.
+    fn live_page_bytes(&self) -> u64 {
+        self.pages.values().map(|page| u64::try_from(page.page_len()).unwrap_or(0)).sum()
+    }
+
+    /// Rewrites the page file with only the pages this store still references, when the bytes no
+    /// page references are at least the live ones — the point where the file spends more disk on
+    /// history than on the document. Returns the bytes reclaimed (0 when it did nothing).
+    ///
+    /// A store with no page left drops the file instead: its last page went with a compaction that
+    /// emptied it. The old file is never truncated, because clones and undo snapshots hold their
+    /// own `Arc<Page>`s and the file those offsets point into: a rewrite writes a new file, so a
+    /// snapshot keeps reading what it recorded and the old file goes when its last reader drops.
+    /// Pages move still deflated, so no cell is decoded, re-encoded or changed.
+    pub fn rewrite_pages(&mut self) -> u64 {
+        let Some(file) = self.page_file.clone() else { return 0 };
+        let total = file.len();
+        if self.pages.is_empty() {
+            if total == 0 {
+                return 0;
+            }
+            self.page_file = None;
+            return total;
+        }
+        let live = self.live_page_bytes();
+        let dead = total.saturating_sub(live);
+        if live == 0 || dead < live {
+            return 0;
+        }
+        let Some(next) = file.successor() else { return 0 };
+        let mut moved: BTreeMap<u32, Arc<page::Page>> = BTreeMap::new();
+        for (key, page) in &self.pages {
+            let Some(packed) = file.read_packed(page.reference()) else { return 0 };
+            let at = match next.write_packed(&[packed.as_slice()]) {
+                Ok(mut at) => match at.pop() {
+                    Some(at) => at,
+                    None => return 0,
+                },
+                Err(_) => return 0,
+            };
+            moved.insert(*key, Arc::new(page::Page::new(at, page.bounds(), page.has_formulas(), page.has_owned())));
+        }
+        self.pages = moved;
+        self.page_file = Some(Arc::new(next));
+        dead
     }
 
     /// Turns paging on for this store: every completed band already in it is written to a fresh
@@ -6472,6 +6534,10 @@ mod page {
         pub(super) fn page_len(&self) -> usize {
             usize::try_from(self.at.len).unwrap_or(0)
         }
+        /// Where this page sits in its file: what a rewrite copies.
+        pub(super) fn reference(&self) -> PageRef {
+            self.at
+        }
 
         /// The current install's generation; the cache records it with the charge so an eviction
         /// can tell whether the band it is looking at is the one it charged for.
@@ -6565,6 +6631,12 @@ mod page {
     pub(super) struct PageFile {
         path: PathBuf,
         file: Mutex<Option<File>>,
+        /// How the file was made, so a rewrite can make the same file again: the directory the
+        /// document asked for (the temp fallback is still tried), the sanitized stem, and the
+        /// cache budget its pages are read through.
+        dir: Option<PathBuf>,
+        stem: String,
+        cache_bytes: usize,
         /// How many pages [`Page::decode`] has read through this file. Compaction of a store with
         /// nothing to reclaim must decode none, and a test can prove it because the count belongs
         /// to this file (not to the process, where parallel tests would see each other's reads).
@@ -6592,6 +6664,7 @@ mod page {
         /// candidates unusable, which the process-global environment cannot be asked to do without
         /// mutating it from a parallel test.
         pub(super) fn new_in(dir: Option<&Path>, hint: Option<&str>, cache_bytes: usize, fallback: &Path) -> Option<PageFile> {
+            let asked = dir.map(Path::to_path_buf);
             let candidates = spill_candidates(dir, fallback);
             if candidates.is_empty() {
                 return None;
@@ -6611,6 +6684,9 @@ mod page {
                         return Some(PageFile {
                             path,
                             file: Mutex::new(Some(file)),
+                            dir: asked.clone(),
+                            stem,
+                            cache_bytes,
                             decodes: AtomicU64::new(0),
                             spill_failed: AtomicBool::new(false),
                             cache: PageCache::new(cache_bytes),
@@ -6630,6 +6706,34 @@ mod page {
         /// when the last handle closes; see [`super::CellStore::page_file_path`].
         pub(super) fn path(&self) -> &Path {
             &self.path
+        }
+        /// The bytes written to this file so far — the live pages plus the copies a compaction
+        /// appends and the pages it dropped. A file whose handle is gone reads as empty.
+        pub(super) fn len(&self) -> u64 {
+            let Ok(mut guard) = self.file.lock() else { return 0 };
+            let Some(file) = guard.as_mut() else { return 0 };
+            file.seek(SeekFrom::End(0)).unwrap_or(0)
+        }
+
+        /// The bytes of a page as they sit in the file, still deflated: a rewrite moves pages to
+        /// a fresh file without decoding or re-encoding them, so no cell is touched.
+        pub(super) fn read_packed(&self, at: PageRef) -> Option<Vec<u8>> {
+            let len = usize::try_from(at.len).ok()?;
+            if len == 0 || len > MAX_PAGE {
+                return None;
+            }
+            let mut guard = self.file.lock().ok()?;
+            let file = guard.as_mut()?;
+            file.seek(SeekFrom::Start(at.offset)).ok()?;
+            let mut packed = vec![0u8; len];
+            file.read_exact(&mut packed).ok()?;
+            Some(packed)
+        }
+
+        /// A fresh file made the way this one was: the same directory choice, stem and cache
+        /// budget. `None` when no file can be created, in which case the caller keeps this one.
+        pub(super) fn successor(&self) -> Option<PageFile> {
+            PageFile::new(self.dir.as_deref(), Some(self.stem.as_str()), self.cache_bytes)
         }
 
         /// Heap bytes of the file: the handle, its name, and the decoded-band cache it owns.
@@ -9561,6 +9665,67 @@ mod tests {
         assert_eq!(visible.last().map(|(at, _)| *at), Some(c(198, 0)));
     }
 
+    /// A compaction appends the page it rewrote and leaves the old bytes in the file; once they are
+    /// at least the live ones, a rewrite moves the live pages into a fresh file and the old one goes
+    /// with the snapshot that still points into it.
+    #[test]
+    fn a_page_rewrite_reclaims_the_bytes_compaction_appended() {
+        let mut s = CellStore::new();
+        for row in 0..200u32 {
+            s.set(c(row, 0), Cell::value(Value::Number(f64::from(row))));
+        }
+        assert!(s.enable_paging());
+        assert_eq!(s.paged_band_count(), 4, "four bands, four pages");
+        let snapshot = s.clone();
+        // Delete logical rows 64..200: three pages held nothing else, one page is untouched.
+        s.shift_rows(200, -136);
+        assert_eq!(s.compact().pages, 3, "three pages lost every row");
+        let waste = s.page_waste();
+        let before = s.page_file_bytes();
+        assert!(waste >= s.paged_bytes() as u64, "the dropped pages are most of the file");
+        assert_eq!(s.rewrite_pages(), waste, "a rewrite gives back exactly the dead bytes");
+        assert_eq!(s.page_file_bytes(), before - waste, "the file holds the live pages only");
+        assert_eq!(s.page_waste(), 0);
+        assert_eq!(s.paged_band_count(), 1, "the surviving page moved, it was not dropped");
+        assert_eq!(s.get(c(0, 0)).map(|x| x.value), Some(Value::Number(0.0)), "the live store reads its moved page");
+        assert_eq!(s.get(c(63, 0)).map(|x| x.value), Some(Value::Number(63.0)));
+        assert_eq!(snapshot.iter().count(), 200, "the snapshot keeps reading the old file");
+        assert_eq!(snapshot.get(c(199, 0)).map(|x| x.value), Some(Value::Number(199.0)));
+    }
+
+    /// A file that holds only the pages the store references is left alone: a rewrite copies every
+    /// live page, so it is not worth a syscall when nothing is dead.
+    #[test]
+    fn a_page_rewrite_is_free_when_the_file_holds_only_live_pages() {
+        let mut s = CellStore::new();
+        for row in 0..64u32 {
+            s.set(c(row, 0), Cell::value(Value::Number(f64::from(row))));
+        }
+        assert!(s.enable_paging());
+        let before = s.page_file_bytes();
+        assert!(before > 0);
+        assert_eq!(s.page_waste(), 0);
+        assert_eq!(s.rewrite_pages(), 0);
+        assert_eq!(s.page_file_bytes(), before, "the file was not touched");
+    }
+
+    /// When compaction emptied the last page there is nothing to copy: the file goes.
+    #[test]
+    fn a_rewrite_drops_a_file_whose_last_page_went() {
+        let mut s = CellStore::new();
+        for row in 0..64u32 {
+            s.set(c(row, 0), Cell::value(Value::Number(f64::from(row))));
+        }
+        assert!(s.enable_paging());
+        let bytes = s.page_file_bytes();
+        s.shift_rows(64, -64);
+        assert_eq!(s.compact().pages, 1, "the page held only orphans and was dropped");
+        assert_eq!(s.paged_band_count(), 0);
+        assert_eq!(s.rewrite_pages(), bytes, "the file went with its last page");
+        assert_eq!(s.page_file_bytes(), 0);
+        assert!(s.page_file_path().is_none(), "a store with no page does not page");
+        assert_eq!(s.len(), 0);
+    }
     /// The rewrite installs a new `Arc<Page>`; the snapshot keeps the old one, its offsets and the
     /// cell compaction dropped.
     #[test]

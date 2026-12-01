@@ -645,8 +645,15 @@ Measured (`session_breakdown`, release, counting allocator):
 | `real_117m.xlsx` (31.7M cells) | **3.48 s** | **1,283.9 MiB** | 3.92 s / 1,655.8 MiB |
 | `hundred_m.xlsx` (100M cells) | **28.42 s** | **1,814.3 MiB** | 26.37 s / 6,049.8 MiB |
 
-**Scope (remaining).** A page-file rewrite (bytes appended by compaction) is deferred; streaming
-the archive (S4c) and a zip64 streaming writer are post-beta. Bands outside the working set do
+**Landed (12-01): the page file is rewritten when most of it is history.** A compaction appends the
+page it rewrote and drops the pages that emptied, so a sheet that lost most of its rows kept a file
+the size of the rows it used to have: a million-row sheet that lost 700,000 rows held **18.5 MiB,
+12.9 MiB of it dead, for 5.5 MiB of pages**. `CellStore::rewrite_pages` copies the live pages, still
+deflated, into a new file (**18.5 → 5.5 MiB in 26 ms**), and `document.compact`/the save hook calls
+it once the dead bytes are at least the live ones; the old file stays for the snapshots that still
+read it. `gaps` §2.
+
+**Scope (remaining).** Streaming the archive (S4c) and a zip64 streaming writer are post-beta. Bands outside the working set do
 leave memory, decompressed when the viewport, calculation or a command touches them, which is the
 phase's core. Bands outside the working set
 do leave memory, decompressed when the viewport, calculation or a command touches them, which is
