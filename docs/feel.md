@@ -187,6 +187,12 @@ of 8–20 pt below the face rows):
 | 14–20 pt | nearly identical | nearly identical |
 | 200 % display | nearly identical | nearly identical |
 
+**Heavier text** (`options.boldText`) is the second switch, and it composes with the first: the
+coverage curve takes an exponent of **0.82**, so every antialiased edge gains a fraction of a pixel
+and the stroke reads fatter without a synthetic bold face. It is for the 100 % case where even the
+sharp curve reads thin; the two settings give four modes — standard, smooth, heavy, smooth + heavy —
+and the contact sheet renders all four (`--soft`, `--bold`).
+
 That last row is the honest limit: at 2× the rasterizer has enough pixels for the difference to
 disappear. The switch is for 100 % displays, where it is the whole difference.
 ## What is already there (do not rebuild)

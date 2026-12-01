@@ -76,9 +76,13 @@ pub struct UiState {
     /// change. A preference like the rest of this struct — it stays on across restarts (#1901).
     pub autosave: bool,
     /// Draw text from its outlines without hinting, the way macOS and Linux do (File ▸ Options ▸
-    /// Graphics): rounder and softer at 100 %, where a hinted stem is one pixel wide. Off is
+    /// Editing): rounder and softer at 100 %, where a hinted stem is one pixel wide. Off is
     /// epaint's hinting — the crisper setting, and the default.
     pub soft_text: bool,
+    /// A heavier stroke (File ▸ Options ▸ Editing): the coverage curve lifts partial pixels, so
+    /// stems read a fraction of a pixel fatter — for people who find the default text thin on a
+    /// 100 % display. Off by default.
+    pub bold_text: bool,
     pub recent: Vec<String>,
     /// One-shot keytip request for a ribbon control: set when a keytip action resolves to
     /// [`keytips::Action::Control`], consumed (and cleared) by the control's render site.
@@ -145,6 +149,7 @@ impl Default for UiState {
             autocomplete: true,
             autosave: false,
             soft_text: false,
+            bold_text: false,
             recent: vec![],
             keytip_invoke: None,
             language: i18n::Language::En,
@@ -318,6 +323,7 @@ pub struct SheetApp {
     /// interface-scale change or the smooth-text switch re-applies them ([`theme::text_gamma`]).
     text_ppp: f32,
     text_soft: bool,
+    text_bold: bool,
     /// What the status bar says while a command that has taken over 100 ms runs, so a slow
     /// operation is not a frozen window with no explanation.
     pub busy: Option<String>,
@@ -435,6 +441,7 @@ impl SheetApp {
             busy: None,
             text_ppp: f32::NAN,
             text_soft: false,
+            text_bold: false,
             pending_slow: None,
             slow_commands: seeded_slow_commands(),
             services,
@@ -847,6 +854,11 @@ impl SheetApp {
             "options.softText" => {
                 self.ui.soft_text = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.soft_text);
                 Ok(json!({"on": self.ui.soft_text}))
+            }
+            // A heavier stroke: the same outlines, a coverage curve that fattens the edges.
+            "options.boldText" => {
+                self.ui.bold_text = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.bold_text);
+                Ok(json!({"on": self.ui.bold_text}))
             }
             "view.interfaceScale" => {
                 // `{"percent": 125}` or `{"percent": "auto"}`; out-of-range values are clamped.
@@ -1508,10 +1520,11 @@ impl SheetApp {
         // the coverage curve follows it; the smooth-text switch changes hinting and the curve
         // outright. Either re-applies the text options, and egui rebuilds its atlas for them.
         let ppp = ctx.pixels_per_point();
-        if (ppp - self.text_ppp).abs() > 0.01 || self.text_soft != self.ui.soft_text {
+        if (ppp - self.text_ppp).abs() > 0.01 || self.text_soft != self.ui.soft_text || self.text_bold != self.ui.bold_text {
             self.text_ppp = ppp;
             self.text_soft = self.ui.soft_text;
-            theme::apply_text_transfer(ctx, ppp, self.ui.soft_text);
+            self.text_bold = self.ui.bold_text;
+            theme::apply_text_transfer(ctx, ppp, self.ui.soft_text, self.ui.bold_text);
         }
         // The command the last frame put a busy indicator up for: run it now, before anything else
         // in this frame, and take the indicator down when it has.

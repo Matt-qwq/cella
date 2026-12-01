@@ -515,6 +515,10 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Draws text from its outlines, as macOS and Linux do: rounder at 100 %, softer at 200 %. Takes effect immediately." => {
             "按字形轮廓绘制（与 macOS、Linux 相同）：100% 下更圆润，200% 下更柔和。立即生效。"
         }
+        "Heavier text" => "更粗的文字",
+        "Thickens the strokes by a fraction of a pixel, for text that reads thin at 100 %. Takes effect immediately." => {
+            "把笔画加粗不到一个像素，适合在 100% 下觉得字太细的情况。立即生效。"
+        }
         "Save .xlsx workbooks automatically after every change" => "每次更改后自动保存 .xlsx 工作簿",
         "Workbook calculation" => "工作簿计算",
         "Enable iterative calculation" => "启用迭代计算",

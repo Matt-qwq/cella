@@ -1081,6 +1081,10 @@ pub const TEXT_GAMMA_1X: f32 = 1.0;
 /// between 1.0 and 1.4 is barely visible, at 1× it is the whole character of the text.
 pub const TEXT_GAMMA_2X: f32 = 1.2;
 
+/// The gamma of the heavier setting (File ▸ Options ▸ Editing): below one, so the antialiased
+/// edges of every glyph gain weight and the stroke reads fatter without a synthetic bold face.
+pub const TEXT_GAMMA_BOLD: f32 = 0.82;
+
 /// The coverage-to-alpha gamma for text rasterized at `pixels_per_point`: the 100 % curve up to
 /// 1.5, the denser one above (where a stem is at least two pixels wide).
 pub fn text_gamma(pixels_per_point: f32) -> f32 {
@@ -1094,8 +1098,11 @@ pub fn text_gamma(pixels_per_point: f32) -> f32 {
 /// for the raw coverage (no edge lightening). Off, epaint hints the glyphs to the pixel grid and the
 /// light curve follows the density ([`text_gamma`]). Epaint rebuilds its glyph atlas when either
 /// option changes, so the switch takes effect on the next pass.
-pub fn apply_text_transfer(ctx: &egui::Context, pixels_per_point: f32, soft: bool) {
+pub fn apply_text_transfer(ctx: &egui::Context, pixels_per_point: f32, soft: bool, bold: bool) {
     let gamma = if soft { 1.0 } else { text_gamma(pixels_per_point) };
+    // Heavier: an exponent below one lifts partial coverage, so an antialiased edge becomes more
+    // opaque and the stroke reads a fraction of a pixel wider without touching the outline.
+    let gamma = if bold { TEXT_GAMMA_BOLD } else { gamma };
     ctx.all_styles_mut(|st| {
         st.visuals.text_options.font_hinting = !soft;
         st.visuals.text_options.color_transfer_function = if st.visuals.dark_mode {
@@ -1132,7 +1139,7 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
     // Text: the coverage curve follows the rasterization density ([`text_gamma`]) — at one pixel
     // per point a lightened antialiased edge is what made cell text read as washed out next to a
     // native Windows application.
-    apply_text_transfer(ctx, ctx.pixels_per_point(), false);
+    apply_text_transfer(ctx, ctx.pixels_per_point(), false, false);
     ctx.options_mut(|o| o.fallback_theme = egui::Theme::Light);
     ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
     ctx.all_styles_mut(|s| {
@@ -1225,7 +1232,7 @@ mod tests {
         apply(&ctx, false);
         assert_eq!(ctx.style_of(egui::Theme::Light).visuals.text_options.color_transfer_function, F::Gamma(1.0));
         ctx.set_pixels_per_point(2.0);
-        apply_text_transfer(&ctx, 2.0, false);
+        apply_text_transfer(&ctx, 2.0, false, false);
         assert_eq!(ctx.style_of(egui::Theme::Light).visuals.text_options.color_transfer_function, F::Gamma(1.2));
         apply(&ctx, true);
         assert_eq!(ctx.style_of(egui::Theme::Dark).visuals.text_options.color_transfer_function, F::DARK_MODE_DEFAULT);

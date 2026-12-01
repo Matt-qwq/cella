@@ -41,6 +41,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut scale = 1.0f32;
     let mut soft = false;
+    let mut bold = false;
     let mut out = "font_sheet.png".to_string();
     let mut i = 0;
     while i < args.len() {
@@ -50,6 +51,7 @@ fn main() {
                 scale = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(1.0);
             }
             "--soft" => soft = true,
+            "--bold" => bold = true,
             a => out = a.to_string(),
         }
         i += 1;
@@ -106,9 +108,8 @@ fn main() {
     // The app applies the preference from `ui.soft_text` on its first logic pass; setting the flag
     // and the context option together keeps the very first frame consistent.
     harness.state_mut().ui.soft_text = soft;
-    if soft {
-        cella_ui_egui::theme::apply_text_transfer(&harness.ctx, scale, true);
-    }
+    harness.state_mut().ui.bold_text = bold;
+    cella_ui_egui::theme::apply_text_transfer(&harness.ctx, scale, soft, bold);
     harness.run_steps(12);
     let img = harness.render().expect("render");
     img.save(&out).expect("save png");

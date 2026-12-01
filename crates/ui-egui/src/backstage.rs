@@ -990,6 +990,13 @@ fn options(app: &mut SheetApp, ui: &mut Ui) {
         app.run_or_alert("options.softText", json!({"on": soft}));
     }
     dim(ui, lang.tr("Draws text from its outlines, as macOS and Linux do: rounder at 100 %, softer at 200 %. Takes effect immediately."));
+    ui.add_space(6.0);
+    // Heavier strokes: the same outlines with the coverage curve lifting every partial pixel.
+    let mut bold = app.ui.bold_text;
+    if ui.checkbox(&mut bold, lang.tr("Heavier text")).changed() {
+        app.run_or_alert("options.boldText", json!({"on": bold}));
+    }
+    dim(ui, lang.tr("Thickens the strokes by a fraction of a pixel, for text that reads thin at 100 %. Takes effect immediately."));
     ui.add_space(18.0);
     section(ui, lang, "Options|Save");
     let mut autosave = app.ui.autosave;

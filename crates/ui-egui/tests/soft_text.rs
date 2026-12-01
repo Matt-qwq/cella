@@ -24,6 +24,13 @@ fn hinting(h: &egui_kittest::Harness<'_, SheetApp>) -> bool {
     h.ctx.style_of(egui::Theme::Light).visuals.text_options.font_hinting
 }
 
+fn gamma(h: &egui_kittest::Harness<'_, SheetApp>) -> f32 {
+    match h.ctx.style_of(egui::Theme::Light).visuals.text_options.color_transfer_function {
+        egui::epaint::image::FontColorTransferFunction::Gamma(g) => g,
+        other => panic!("the light theme uses a gamma curve, not {other:?}"),
+    }
+}
+
 #[test]
 fn the_switch_turns_hinting_off_and_back_on() {
     let mut h = harness();
@@ -35,6 +42,32 @@ fn the_switch_turns_hinting_off_and_back_on() {
     assert_eq!(h.state_mut().run("options.softText", json!({"on": false})), Ok(json!({"on": false})));
     h.step();
     assert!(hinting(&h), "and back to hinted stems");
+}
+
+#[test]
+fn the_heavier_text_switch_changes_the_curve() {
+    let mut h = harness();
+    let crisp = gamma(&h);
+    assert_eq!(h.state_mut().run("options.boldText", json!({})), Ok(json!({"on": true})));
+    h.step();
+    let heavy = gamma(&h);
+    assert!(heavy < crisp, "a heavier setting is a smaller exponent: {crisp} then {heavy}");
+    assert!(h.state().ui.bold_text);
+    assert_eq!(h.state_mut().run("options.boldText", json!({"on": false})), Ok(json!({"on": false})));
+    h.step();
+    assert_eq!(gamma(&h), crisp);
+}
+
+/// The two switches compose: smooth text with heavier strokes is an exponent below one, not the
+/// sharp curve back again.
+#[test]
+fn the_two_switches_compose() {
+    let mut h = harness();
+    assert_eq!(h.state_mut().run("options.softText", json!({"on": true})), Ok(json!({"on": true})));
+    assert_eq!(h.state_mut().run("options.boldText", json!({"on": true})), Ok(json!({"on": true})));
+    h.step();
+    assert!(!hinting(&h), "smooth: outlines");
+    assert!(gamma(&h) < 1.0, "heavier on top of the outlines: {}", gamma(&h));
 }
 
 /// The preference is a preference: it survives the saved interface state, and a file written
