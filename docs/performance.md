@@ -10,6 +10,11 @@ first time on the same file**: 1.05 s against 0.064 s (16x), of which 0.71 s is 
 rebuild the command does and Excel does not — the evaluation proper is ~0.34 s (≈5x). Process memory
 re-read: WS 879 vs 580 MB, private 1,137 vs 530. Earlier: round 34 — **the formula text is printed, not stored**: `Formula` 48 → 32 bytes, live heap **884.7 → 776.6 MB (−108.1 MB, −12.2 %)**, reopened 614.4 MB, `formula text` 133.4 → 64.0 MB, `undo` 212.4 → 173.8 MB. The report generator also takes **best of three** now (round 33's page had `save.xlsx` at 1M at 3.39 s, 100 % of its budget, where the same commit measures **1.52 s**). Earlier: round 33, the fill — and the discovery that its metric was not the drag: `fill.values` was the gate's tightest budget (69 %) and attribution showed only ~45 % of it moves values (16 % is the harness's own JSON, 34 % a command's fixed cost paid a hundred times), while a real fill handle drags one value down 1M rows in **157 ms**. A one-way `wrote_formula` flag answers `has_formulas` in O(1) (scan 137 → 6 ms) and a bulk value write refits only rows whose height can change (autofit 243 → 1.2 ms): **1M 1,464 → 1,067 ms (−27.14 %, 8/8, p = 0.0039)**, 100k −19.84 %; the gate grew `fill.autofill` so the drag itself has a number, and stands at **29/29**. Earlier in the same day: the closure's seeds (541 → 213 ms), the formula-body sort (4.19 → 2.93 s), the sort's kernels (3.80 → 1.91 s values), a memory regression found by re-measuring and fixed (1.23 GB → 884.7 MB), three certified knives plus a 6M-cell paste halved, the evaluator refuted by measurement, and the budget lock. Earlier still: rounds 3–10.
 
+**The summary to quote is [performance-summary.md](performance-summary.md)** (Chinese:
+[performance-summary.zh-CN.md](performance-summary.zh-CN.md)): the headline numbers against Excel and
+WPS, the responsiveness numbers, and the one place we lose -- each with its date and the command
+behind it.
+
 **The one-page report is [performance-report.md](performance-report.md)** (and its Chinese
 companion [performance-report.zh-CN.md](performance-report.zh-CN.md)): `cargo xtask perf-report`
 regenerates both from the harnesses' own output. The external comparison against Excel 16, WPS 12.1

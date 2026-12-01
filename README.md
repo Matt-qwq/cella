@@ -40,10 +40,13 @@ and BSD, and in the browser via WebAssembly.</p>
 - **Interface** — en and zh-CN, key tips, keyboard context menus, an accessibility tree, and an
   offscreen snapshot for tests.
 
-Performance is a feature, not an afterthought: the 1,000,000-row × 6-column reference workbook holds
-**0.88 GB** of live heap, saves in ~2 s and opens in ~4 s on the development machine — against
-**7.9 s** for Excel 16 to open the same file and **0.31 s** for it to run the same recalculation. The
-numbers, the harness, the comparison and the gate are in [docs/performance.md](docs/performance.md).
+Performance is a feature, not an afterthought. Against Excel and WPS on the same 70 MB file
+(1,000,000 rows × 8 columns, 2,000,000 formulas): **2.46 s to open** where Excel takes 8.64 s and
+WPS 11.05 s, **1.06 s to paste 6,000,000 cells** where Excel takes 6.9 s, and **0.95 ms from a
+keystroke to a painted frame** at a million rows. A full recalculation is the one place we lose:
+0.307 s against Excel's 0.073 s. Every number, its date and the command behind it:
+[docs/performance-summary.md](docs/performance-summary.md); the harness and the gate:
+[docs/performance.md](docs/performance.md).
 
 ## Look around
 
@@ -73,6 +76,8 @@ cargo run -p cella-ui-egui --example snapshot -- --sample sales out.png   # offs
 
 - [`docs/roadmap.md`](docs/roadmap.md) — product position, milestones, what is next
 - [`ROADMAP.md`](ROADMAP.md) — the one-page summary and progress log
+- [`docs/performance-summary.md`](docs/performance-summary.md) — one page of numbers against Excel and
+  WPS, each with its date and its command
 - [`docs/performance.md`](docs/performance.md) — the reference workbook, the scenarios, the gate
 - [`docs/rendering.md`](docs/rendering.md) — the GPU backends, the numbers, how to change one, what a driver crash does
 - [`docs/architecture.md`](docs/architecture.md) — layers, crates, invariants
