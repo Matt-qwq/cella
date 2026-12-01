@@ -144,6 +144,24 @@ blocks.
 
 Tests: `crates/ui-egui/tests/busy_indicator.rs` — a command that ran long is named on screen and runs
 one frame later, a fast command runs immediately, and a command that became fast is not deferred.
+## The text weight, after the audit (12-01)
+
+**The report was right, and the cause was measurable.** Cell text is rasterized by egui, and the
+theme lightened the antialiased edges with a gamma of 1.4 (a deliberate earlier tuning: without it
+text read as a bolded Excel). At 100 % a stem is one pixel wide, so lightening the edges removes
+most of the stroke: measured over the same cell region, the 1.4 curve carries **10 % less ink** than
+the raw coverage (solid pixels −12 %, soft edge pixels the same), and a magnified crop reads pale
+next to a native Windows application. At 200 % the two are indistinguishable — the stems are two or
+three pixels wide, so only a thin edge is affected.
+
+The curve now follows the rasterization density (`theme::text_gamma`): **raw coverage at 1×**, 1.2
+at 2× and above, and the app re-applies it when the display or the interface scale changes
+(`logic` watches `pixels_per_point`; egui rebuilds the glyph atlas when the option changes).
+
+Two more knobs were measured and **left alone**: turning subpixel binning off changed nothing visible
+at 1× (the glyphs are already hinted), and turning hinting off added 3 % more ink but 12 % more soft
+edge pixels — softer, not crisper. If the 1× weight still reads wrong, hinting off is the next
+experiment; it is one line in the same function.
 ## What is already there (do not rebuild)
 
 A survey of the editing path, so this round spends its hours on what is missing:

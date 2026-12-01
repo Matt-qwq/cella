@@ -309,6 +309,9 @@ pub struct SheetApp {
     pub backstage: Option<backstage::Backstage>,
     pub message: Option<(String, String)>,
     pub toast: Option<(String, f64)>,
+    /// The density the text curves were last set for: a display change or an interface-scale
+    /// change re-applies them ([`theme::text_gamma`]).
+    text_ppp: f32,
     /// What the status bar says while a command that has taken over 100 ms runs, so a slow
     /// operation is not a frozen window with no explanation.
     pub busy: Option<String>,
@@ -424,6 +427,7 @@ impl SheetApp {
             toast: None,
             notice: None,
             busy: None,
+            text_ppp: f32::NAN,
             pending_slow: None,
             slow_commands: seeded_slow_commands(),
             services,
@@ -1488,6 +1492,13 @@ impl SheetApp {
 
     /// Per-frame logic (control channel, screenshots). Call before `ui`.
     pub fn logic(&mut self, ctx: &egui::Context) {
+        // A display or interface-scale change changes how dense the glyph rasterization is, and
+        // the coverage curve follows it (`theme::text_gamma`).
+        let ppp = ctx.pixels_per_point();
+        if (ppp - self.text_ppp).abs() > 0.01 {
+            self.text_ppp = ppp;
+            theme::apply_text_transfer(ctx, ppp);
+        }
         // The command the last frame put a busy indicator up for: run it now, before anything else
         // in this frame, and take the indicator down when it has.
         if let Some((id, params)) = self.pending_slow.take() {
