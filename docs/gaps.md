@@ -1,6 +1,8 @@
 # Gaps
 
-> **Last reviewed:** 2026-12-01 · **Last updated:** 2026-12-01 · **Change:** 12-01: **the ranked list is on hold in favour of the feel
+> **Last reviewed:** 2026-12-01 · **Last updated:** 2026-12-01 · **Change:** 12-01: **§1's pinned corpus landed** — eighteen real-world
+> workbooks pinned by commit and sha256, fetched and verified by `cargo xtask corpus --fetch`
+> ([corpus.md](corpus.md)); what is left is running it where a network exists. 12-01: **the ranked list is on hold in favour of the feel
 > round** — typing latency, IME composition, caret and selection semantics, font rendering and busy feedback
 > ([feel.md](feel.md)); a crash, a lost file or a wrong number still outranks it. 12-01: **§5 — a PDF text item gets one face per run** (an item that mixes
 > scripts is split by the face each run needs, and each run is shaped and drawn with its own face, so Han with
@@ -67,8 +69,19 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 
 
 ### 1. XLSX proven on a local real-world corpus; the pinned corpus remains (FF)
-- **Missing:** the pinned, sha256-verified corpus for CI (0–1 h once a URL or checkout exists). The
-  real-world proof itself landed on 11-03 (below).
+- **Landed (12-01): the pinned corpus.** A local folder of 3,199 workbooks proved the reader once
+  (11-03, below) but could not be shared or re-run; `corpus/pinned.txt` now pins **eighteen real-world
+  workbooks** from Apache POI's test data by **commit** (the bytes cannot move under a tag) and by
+  byte count and sha256 each — a file that does not match is refused rather than tested.
+  `cargo xtask corpus --fetch` downloads them (through the system proxy on Windows, where curl sees
+  none), verifies every hash and runs the normal corpus: **18 opened, 0 failed, 0 warnings, 18
+  save/reopen with zero mismatches**, one file per feature area (pivot, charts, chart sheet,
+  conditional formats, tables, validation, comments, dates, hyperlinks, 50,000 merges, shared
+  formulas, inline strings, styles, a text box, unicode sheet names, reordered sheets, matrix
+  formulas). Apache-2.0, fetched at run time and never committed. [`docs/corpus.md`](corpus.md); the
+  manifest has its own test (a path, a short hash, an http prefix or an empty corpus is refused).
+- **Still missing:** running it in CI. `cargo xtask ci` stays offline — the corpus run is its own
+  command in the release checklist, and the CI environment still has to be given a network for it.
 - **Landed 11-02 (Excel half):** the owner activated **Excel 16**, and [`cargo xtask oracle`](oracle.md)
   now opens every fixture in Excel as well as WPS: it refreshes every PivotTable, recalculates,
   saves a copy and reads it back, comparing every cell, format, merge, table, CF/DV/chart count

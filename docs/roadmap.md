@@ -55,8 +55,12 @@ has the measurements). Their three leftovers landed the same afternoon:
   duplicates, advanced filter, sheet move) say what they are doing the first time too; the first
   real measurement replaces the seed.
 
-**Next: the pinned corpus** (§1) — the only beta evidence still missing: 0–1 h of code plus a URL or
-checkout from the owner — and the release run behind it (the 9-step gate, the perf gate, 0.13.0).
+**The pinned corpus landed 12-01** ([corpus.md](corpus.md)): eighteen real-world workbooks from
+Apache POI's test data, pinned by commit and sha256, fetched and verified by `cargo xtask corpus
+--fetch` — 18 opened, 0 failed, 0 warnings, 18 save/reopen with zero mismatches. What is left of §1 is
+running it where a network exists (CI stays offline).
+
+**Next: the release run** — the 9-step gate, the perf gate, a corpus fetch, 0.13.0 and the artefacts.
 
 | # | Slice | Acceptance | Est |
 |---|---|---|---|

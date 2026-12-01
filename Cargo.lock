@@ -5691,6 +5691,7 @@ dependencies = [
  "cella-engine",
  "cella-functions",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

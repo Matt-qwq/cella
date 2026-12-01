@@ -24,6 +24,18 @@ const MAX_FILE_BYTES: u64 = 200 * 1024 * 1024;
 /// Deepest subdirectory `--recursive` descends.
 const MAX_DEPTH: usize = 8;
 
+/// Where `--fetch` puts the pinned corpus when no directory is named.
+const PINNED_DIR: &str = "target/pinned-corpus";
+/// The manifest of the pinned corpus, relative to the repository root (xtask runs there).
+const PINNED_MANIFEST: &str = "corpus/pinned.txt";
+
+/// One file of the pinned corpus, as the manifest pins it.
+struct PinnedFile {
+    name: String,
+    size: u64,
+    sha256: String,
+}
+
 #[derive(Default)]
 struct FileResult {
     name: String,
@@ -49,7 +61,138 @@ impl FileResult {
 }
 
 fn main_usage() -> &'static str {
-    "usage: cargo xtask corpus <dir> [--recursive] [--all] [--no-openpyxl] [--keep <dir>]"
+    "usage: cargo xtask corpus <dir> [--recursive] [--all] [--no-openpyxl] [--keep <dir>]\n       cargo xtask corpus --fetch [<dir>]   (the pinned corpus, corpus/pinned.txt)"
+}
+
+/// `corpus/pinned.txt`: the download prefix and every file. A malformed line, a name that is not a
+/// plain file name (a path would escape the corpus directory) or a short hash is an error — the
+/// manifest is committed data, so a broken one is a bug, never something to skip past.
+fn parse_manifest(text: &str) -> Result<(String, Vec<PinnedFile>), String> {
+    let mut prefix = String::new();
+    let mut files = Vec::new();
+    for (at, line) in text.lines().enumerate() {
+        let line = line.trim_end();
+        if line.is_empty() || line.starts_with('#') || line == "name\tsize\tsha256" {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("url ") {
+            prefix = rest.trim().to_string();
+            continue;
+        }
+        let mut parts = line.split('\t');
+        let (Some(name), Some(size), Some(sha), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+            return Err(format!("{PINNED_MANIFEST}:{}: expected `name<TAB>size<TAB>sha256`", at + 1));
+        };
+        if name.is_empty() || name.contains(['/', '\\']) || name.contains("..") {
+            return Err(format!("{PINNED_MANIFEST}:{}: {name:?} is not a plain file name", at + 1));
+        }
+        let size: u64 = size.parse().map_err(|_| format!("{PINNED_MANIFEST}:{}: {size:?} is not a byte count", at + 1))?;
+        if size == 0 {
+            return Err(format!("{PINNED_MANIFEST}:{}: {name} is pinned empty", at + 1));
+        }
+        if sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(format!("{PINNED_MANIFEST}:{}: {name} needs a 64-digit sha256", at + 1));
+        }
+        files.push(PinnedFile { name: name.to_string(), size, sha256: sha.to_ascii_lowercase() });
+    }
+    if prefix.is_empty() || files.is_empty() {
+        return Err(format!("{PINNED_MANIFEST}: needs a `url` line and at least one file"));
+    }
+    if !prefix.starts_with("https://") {
+        return Err(format!("{PINNED_MANIFEST}: the corpus is fetched over https only, not {prefix:?}"));
+    }
+    Ok((prefix, files))
+}
+
+/// Fetches what `corpus/pinned.txt` names into `dir`, keeping files that already match, and
+/// refuses the run when a download does not match its pin. The corpus is fetched, never committed.
+fn fetch_pinned(dir: &Path) -> Result<(), String> {
+    let text = std::fs::read_to_string(PINNED_MANIFEST).map_err(|e| format!("{PINNED_MANIFEST}: {e}"))?;
+    let (prefix, files) = parse_manifest(&text)?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let missing = files.iter().filter(|f| check_pinned(&dir.join(&f.name), f).is_err()).count();
+    println!("corpus: {} pinned file(s), {missing} to fetch from {prefix}", files.len());
+    for file in &files {
+        let path = dir.join(&file.name);
+        if check_pinned(&path, file).is_ok() {
+            continue;
+        }
+        download(&format!("{prefix}{}", file.name), &path)?;
+        check_pinned(&path, file).map_err(|e| format!("{e} — the download does not match its pin"))?;
+    }
+    Ok(())
+}
+
+/// Whether `path` is the file the manifest pins: same byte count and same sha256.
+fn check_pinned(path: &Path, file: &PinnedFile) -> Result<(), String> {
+    let meta = std::fs::metadata(path).map_err(|_| format!("{}: missing", file.name))?;
+    if !meta.is_file() {
+        return Err(format!("{}: not a file", file.name));
+    }
+    if meta.len() != file.size {
+        return Err(format!("{}: {} bytes, the manifest says {}", file.name, meta.len(), file.size));
+    }
+    let got = sha256(path)?;
+    if !got.eq_ignore_ascii_case(&file.sha256) {
+        return Err(format!("{}: sha256 {got}, the manifest says {}", file.name, file.sha256));
+    }
+    Ok(())
+}
+
+/// Downloads `url` to `dest` through the system `curl`, through a temporary name so a failed or
+/// partial download never looks like a corpus file.
+fn download(url: &str, dest: &Path) -> Result<(), String> {
+    let tmp = dest.with_extension("part");
+    let mut curl = Command::new("curl");
+    curl.args(["-fsSL", "--retry", "2", "-o"]).arg(&tmp).arg(url);
+    // curl reads proxies from the environment only, and a Windows machine's proxy lives in the
+    // registry (that is the one the browser and PowerShell use). Hand it the same one. macOS
+    // and Linux already set the environment variables their package managers use.
+    if let Some(proxy) = proxy_url() {
+        curl.env("http_proxy", &proxy).env("https_proxy", &proxy);
+    }
+    let status = curl.status().map_err(|e| format!("curl: {e} (fetching the pinned corpus needs curl on PATH)"))?;
+    if !status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("downloading {url} failed ({status})"));
+    }
+    std::fs::rename(&tmp, dest).map_err(|e| format!("{}: {e}", dest.display()))
+}
+
+/// The proxy the machine uses, in the form curl wants: the environment's first, then (on
+/// Windows) the system setting under `Internet Settings`.
+fn proxy_url() -> Option<String> {
+    for key in ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"] {
+        if let Some(value) = std::env::var_os(key).map(|v| v.to_string_lossy().into_owned()).filter(|v| !v.is_empty()) {
+            return Some(value);
+        }
+    }
+    #[cfg(windows)]
+    {
+        let out = Command::new("reg")
+            .args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings", "/v", "ProxyServer"])
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let server = text.split_whitespace().last()?.to_string();
+        if server.is_empty() || !server.contains(':') { None } else { Some(format!("http://{server}")) }
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+/// The file's sha256, lowercase hex.
+fn sha256(path: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    use std::fmt::Write as _;
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    let mut hex = String::with_capacity(64);
+    for byte in hasher.finalize() {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    Ok(hex)
 }
 
 pub fn run(args: &[&str]) -> Result<(), String> {
@@ -58,11 +201,13 @@ pub fn run(args: &[&str]) -> Result<(), String> {
     let mut all = false;
     let mut openpyxl = true;
     let mut keep: Option<PathBuf> = None;
+    let mut fetch = false;
     let mut i = 0;
     while i < args.len() {
         match args.get(i).copied().unwrap_or_default() {
             "--recursive" => recursive = true,
             "--all" => all = true,
+            "--fetch" => fetch = true,
             "--no-openpyxl" => openpyxl = false,
             "--keep" => {
                 i += 1;
@@ -93,7 +238,10 @@ pub fn run(args: &[&str]) -> Result<(), String> {
         }
         i += 1;
     }
-    let dir = dir.ok_or_else(|| format!("missing the corpus directory\n{}", main_usage()))?;
+    let dir = dir.unwrap_or(if fetch { PINNED_DIR } else { return Err(format!("missing the corpus directory\n{}", main_usage())) });
+    if fetch {
+        fetch_pinned(Path::new(dir))?;
+    }
     let path = Path::new(dir);
     if !path.is_dir() {
         return Err(format!("{dir} is not a directory"));
@@ -483,6 +631,53 @@ fn human(bytes: u64) -> String {
         format!("{:.1} kB", bytes as f64 / 1024.0)
     } else {
         format!("{bytes} B")
+    }
+}
+
+#[cfg(test)]
+mod manifest_tests {
+    use super::*;
+
+    /// The committed manifest itself: every entry names a plain file, a real size and a full
+    /// sha256, all fetched over https from one pin. Runs without the network.
+    #[test]
+    fn the_pinned_manifest_is_well_formed() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../corpus/pinned.txt");
+        let text = std::fs::read_to_string(&path).expect("corpus/pinned.txt");
+        let (prefix, files) = parse_manifest(&text).expect("a valid manifest");
+        assert!(prefix.starts_with("https://"));
+        assert!(prefix.contains("/test-data/spreadsheet/"), "{prefix}");
+        assert!(files.len() >= 10, "the corpus has {} files", files.len());
+        let names: std::collections::HashSet<&str> = files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names.len(), files.len(), "no file is pinned twice");
+        assert!(files.iter().any(|f| f.name.contains("ivot")), "a pivot table is in the corpus");
+        assert!(files.iter().any(|f| f.name.contains("chart") || f.name.contains("Chart")), "and a chart");
+        assert!(files.iter().any(|f| f.name.contains("omment")), "and comments");
+    }
+
+    #[test]
+    fn a_manifest_that_could_escape_the_corpus_directory_is_refused() {
+        let hostile = "url https://example.com/x/\n../evil.xlsx\t12\t".to_string() + &"a".repeat(64) + "\n";
+        assert!(parse_manifest(&hostile).is_err());
+        let short = "url https://example.com/x/\na.xlsx\t12\tabc\n";
+        assert!(parse_manifest(short).is_err(), "a short hash is not a pin");
+        let http = "url http://example.com/x/\na.xlsx\t12\t".to_string() + &"a".repeat(64) + "\n";
+        assert!(parse_manifest(&http).is_err(), "the corpus is fetched over https only");
+        assert!(parse_manifest("\n").is_err(), "an empty manifest pins nothing");
+    }
+
+    #[test]
+    fn a_file_that_does_not_match_its_pin_is_refused() {
+        let dir = std::env::temp_dir().join(format!("cella-pin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temp dir");
+        let path = dir.join("a.xlsx");
+        std::fs::write(&path, b"not the pinned bytes").expect("write");
+        let file = PinnedFile { name: "a.xlsx".into(), size: 20, sha256: "0".repeat(64) };
+        let err = check_pinned(&path, &file).expect_err("a wrong hash is refused");
+        assert!(err.contains("sha256"), "{err}");
+        let missing = PinnedFile { name: "b.xlsx".into(), size: 1, sha256: "0".repeat(64) };
+        assert!(check_pinned(&dir.join("b.xlsx"), &missing).is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 
