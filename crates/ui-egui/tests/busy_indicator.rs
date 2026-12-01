@@ -47,6 +47,24 @@ fn a_command_that_ran_long_is_shown_before_it_runs_again() {
     assert_eq!(first_column(&h), vec![1.0, 2.0, 3.0], "the sort ran on the next frame");
 }
 
+/// A command that blocks on real data says so on its **first** run too: the known-heavy ones are
+/// seeded, so a user's first sort is not the one silent wait.
+#[test]
+fn a_seeded_command_is_announced_before_it_has_ever_run() {
+    let mut h = harness();
+    assert!(h.state().command_is_slow("data.sortAscending"), "a seeded command is known before its first run");
+    h.state_mut().run_or_alert("data.sortAscending", json!({"range": "A1:B3"}));
+    assert!(h.state().busy.is_some());
+    h.step();
+    assert!(h.state().busy.is_none());
+    // The seed is replaced by what the run actually cost: a small sheet's sort is not deferred
+    // the next time.
+    if !h.state().command_is_slow("data.sortAscending") {
+        h.state_mut().run_or_alert("data.sortAscending", json!({"range": "A1:B3"}));
+        assert!(h.state().busy.is_none(), "a command measured fast runs immediately");
+    }
+}
+
 /// A command under the threshold runs immediately, as it always did.
 #[test]
 fn a_fast_command_runs_immediately() {

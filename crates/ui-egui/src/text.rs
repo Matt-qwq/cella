@@ -569,7 +569,12 @@ impl GridText {
             return None;
         }
         let chain = self.chain(ctx, font)?;
-        let pick = pick_face(&chain, text)?;
+        let Some(pick) = pick_face(&chain, text) else {
+            // No single chain face covers the whole string: a cell mixing scripts (Han with
+            // Arabic, say) would fall back to the unshaped galley and lose the Arabic's joining.
+            // Shape each stretch the chain covers with the face that covers it instead.
+            return self.shape_segments(&chain, font, text, direction);
+        };
         let mut inner = self.lock();
         let face = inner.register(font, &chain[..], pick)?;
         let size = FontSize::em(font.size.max(0.0));
@@ -580,6 +585,38 @@ impl GridText {
                 None
             }
         }
+    }
+
+    /// Shape `text` in stretches, each with the chain face that covers it, and join them in the
+    /// paragraph's visual order. One face for a whole cell is the common case and never comes
+    /// here; a cell that mixes scripts used to be drawn unshaped once no face covered all of it,
+    /// which lost Arabic joining and Indic reordering in the parts that had them.
+    fn shape_segments(&self, chain: &[ChainFace], font: &FontId, text: &str, direction: Direction) -> Option<std::sync::Arc<ShapedText>> {
+        let segments = face_segments(chain, text);
+        if segments.len() < 2 {
+            return None;
+        }
+        let base = base_direction(text, direction == Direction::Rtl);
+        let size = FontSize::em(font.size.max(0.0));
+        let mut inner = self.lock();
+        let mut runs: Vec<cella_engine::core::text::GlyphRun> = Vec::new();
+        let mut width = 0.0f32;
+        let (mut ascent, mut descent) = (0.0f32, 0.0f32);
+        let order: Vec<&(usize, usize, usize)> = if base == Direction::Rtl { segments.iter().rev().collect() } else { segments.iter().collect() };
+        for (start, end, pick) in order {
+            let face = inner.register(font, chain, *pick)?;
+            let part = inner.engine.shape(&text[*start..*end], Direction::Auto, face, size).ok()?;
+            for run in &part.runs {
+                let mut run = run.clone();
+                let at = *start as u32;
+                run.range = run.range.start.saturating_add(at)..run.range.end.saturating_add(at);
+                runs.push(run);
+            }
+            width += part.width;
+            ascent = ascent.max(part.ascent);
+            descent = descent.min(part.descent);
+        }
+        Some(std::sync::Arc::new(ShapedText { runs, base_direction: base, width, ascent, descent }))
     }
 
     /// The font faces of `font`'s role family, read from egui's live font definitions.
@@ -756,6 +793,34 @@ fn pick_face(chain: &[ChainFace], text: &str) -> Option<usize> {
         }
     }
     None
+}
+
+/// The text split into stretches by the chain face that covers each character: the earliest face
+/// with a glyph, with spaces and punctuation staying in the stretch they follow. Empty when a
+/// character has no face at all (the line keeps the unshaped galley, as before).
+fn face_segments(chain: &[ChainFace], text: &str) -> Vec<(usize, usize, usize)> {
+    use skrifa::MetadataProvider as _;
+    let maps: Vec<Option<skrifa::charmap::Charmap<'_>>> =
+        chain.iter().map(|face| skrifa::FontRef::from_index(&face.bytes, face.index).ok().map(|font| font.charmap())).collect();
+    let mut segments: Vec<(usize, usize, usize)> = Vec::new();
+    let mut start = 0usize;
+    let mut current: Option<usize> = None;
+    for (i, c) in text.char_indices() {
+        let Some(k) = maps.iter().position(|m| m.as_ref().is_some_and(|cm| cm.map(c).is_some())) else { return Vec::new() };
+        match current {
+            None => current = Some(k),
+            Some(prev) if prev != k => {
+                segments.push((start, i, prev));
+                start = i;
+                current = Some(k);
+            }
+            Some(_) => {}
+        }
+    }
+    if let Some(k) = current {
+        segments.push((start, text.len(), k));
+    }
+    segments
 }
 
 /// How many of `probe` the face maps to a real glyph. A file that does not parse covers nothing.

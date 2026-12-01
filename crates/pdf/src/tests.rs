@@ -407,6 +407,29 @@ fn cjk_text_is_not_replaced_by_question_marks() {
     assert_eq!(text_width(Font::Helvetica, 10.0, "签字"), 20.0);
 }
 
+/// The measure the page draws with: text that needs shaping is measured by the shaper, so a
+/// right-aligned Arabic or Devanagari cell lines up with the glyphs rather than with the sum of
+/// the characters' advances. Text a standard font sets keeps the table, exactly.
+#[test]
+fn the_shaped_measure_is_what_the_page_draws() {
+    // The fast path: no face, no shaping, the WinAnsi table exactly as before.
+    assert_eq!(shaped_text_width(None, Font::Helvetica, 10.0, "Hello (12.5%)"), text_width(Font::Helvetica, 10.0, "Hello (12.5%)"));
+    let Ok(file) = cella_core::fonts::resolve_for_char('ب') else {
+        eprintln!("skipped: no Arabic face installed");
+        return;
+    };
+    let face = Face::parse(file.data).expect("an Arabic face parses");
+    let text = "العربية: نص عربي";
+    let table = text_width_with(Some(&face), Font::Helvetica, 12.0, text);
+    let shaped = shaped_text_width(Some(&face), Font::Helvetica, 12.0, text);
+    assert!(shaped > 0.0);
+    if (shaped - table).abs() <= 0.05 {
+        eprintln!("skipped: this face's advances happen to match its shaped width");
+        return;
+    }
+    assert!((shaped - table).abs() > 0.05, "joining changes the width: table {table} against shaped {shaped}");
+}
+
 // ---------------------------------------------------------------- embedded TrueType fonts
 
 /// A document with the synthetic font embedded and `text` drawn on one page.

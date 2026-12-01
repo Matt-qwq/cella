@@ -100,6 +100,13 @@ Two findings, both fixed:
 
 `tests/font_rendering.rs` pins the audit: each of the seven scripts paints glyph geometry in the
 grid at 1.0, 1.25 and 1.5 pixels per point, so text cannot silently vanish or stop scaling.
+
+**The grid splits a mixed cell into runs (12-01, the leftover).** A cell whose scripts no single face
+covers used to fall back to the unshaped galley — right glyphs, no joining. `text.rs` now splits the
+line where the covering face changes (`face_segments`), shapes each stretch with its own face and joins
+them in the paragraph's visual order (`shape_segments`), so Han with Arabic keeps the Arabic's joining;
+the per-run width check still falls back to the unshaped galley if epaint would draw a run differently.
+`a_mixed_line_splits_where_the_covering_face_changes` pins the split.
 ## F4, the audit (12-01)
 
 `crates/ui-egui/tests/caret_and_selection.rs` drives the gestures a user has in their fingers and
@@ -130,7 +137,9 @@ blocks.
 
 - A command under the threshold runs immediately, as before, and one that has become fast is forgotten
   again — the one-frame delay is only ever paid by commands that actually block.
-- The **first** slow run of a command has no indicator (nothing knows yet); from the second on it does.
+- The known-heavy ones — calculate, sort, subtotal, remove duplicates, advanced filter, sheet move —
+  are **seeded**, so even their first run is announced; the first real measurement replaces the seed.
+  Any other command's very first slow run is silent until it has been measured once.
 - `record_command_time` is public: the perf rulers and tests can teach it a command's cost directly.
 
 Tests: `crates/ui-egui/tests/busy_indicator.rs` — a command that ran long is named on screen and runs

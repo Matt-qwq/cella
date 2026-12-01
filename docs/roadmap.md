@@ -38,25 +38,25 @@ Chinese, deliberately.
   analyst has to produce, a print that comes out wrong. [gaps.md](gaps.md) stays the ranked list;
   nothing enters it to match a feature count.
 
-## Current focus (2026-12-01): the feel round landed; what is left of it, and what follows
+## Current focus (2026-12-01): the feel round, closed
 
 **The plan changed on 12-01: the next work is what a user feels, not what Excel still has that we
 do not.** Every beta gate is met or out of scope and the throughput line is closed. The five slices
 landed the same day — typing latency (one frame in flight), IME composition, the font audit, the two
 dead click gestures, and busy feedback — and turned up four defects along the way ([feel.md](feel.md)
-has the measurements). What is left of the round, in order:
+has the measurements). Their three leftovers landed the same afternoon:
 
-1. **A face per run in the grid** (4–6 h). The PDF splits a text item by the face each script needs
-   and draws each run with its own face (12-01); a cell that mixes Han with Arabic still draws with
-   one face, so the other script falls back to the family chain. The grid's shaped line is where the
-   same split belongs.
-2. **A shaped `text_width` in the PDF** (1–2 h). A centred or right-aligned cell whose text shapes
-   differently from its stored form is measured as if unshaped (§5's last line).
-3. **A first-run busy seed** (1 h). A command's *first* slow run has no indicator because nothing
-   knows it yet; the known-heavy ones (sort, recalculate, paste, subtotal, filter) can start
-   pre-seeded and learn their real cost as they go.
-4. Then the **pinned corpus** (§1) — the only beta evidence still missing: 0–1 h of code plus a URL
-   or checkout from the owner — and the release run behind it.
+- **A face per run in the grid**: a cell that mixes scripts is shaped in stretches, each with the
+  chain face that covers it, so Han with Arabic keeps the Arabic's joining (the PDF's split, now in
+  `text.rs`; the width check still guards it run by run).
+- **A shaped `text_width` in the PDF**: centring, right alignment and wrapping measure what the page
+  draws (`cella_pdf::shaped_text_width`), so an Arabic or Devanagari cell lines up.
+- **A first-run busy seed**: the known-heavy commands (sort, calculate, paste, subtotal, remove
+  duplicates, advanced filter, sheet move) say what they are doing the first time too; the first
+  real measurement replaces the seed.
+
+**Next: the pinned corpus** (§1) — the only beta evidence still missing: 0–1 h of code plus a URL or
+checkout from the owner — and the release run behind it (the 9-step gate, the perf gate, 0.13.0).
 
 | # | Slice | Acceptance | Est |
 |---|---|---|---|

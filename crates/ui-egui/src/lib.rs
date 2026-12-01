@@ -99,6 +99,23 @@ pub const INTERFACE_SCALE_MAX: u16 = 200;
 /// A command that takes longer than this is shown as busy the next time it is asked for: the
 /// page paints the indicator first and runs the command on the frame after (`docs/feel.md`, F5).
 pub const SLOW_COMMAND_MS: f64 = 100.0;
+/// Commands that block on real data, seeded so their **first** run also says what it is doing
+/// (nothing has measured a command the first time it runs). The first real measurement replaces
+/// the seed: a sort on a small sheet runs immediately from then on.
+fn seeded_slow_commands() -> std::collections::HashMap<String, f64> {
+    [
+        "formulas.calculateNow",
+        "data.sortAscending",
+        "data.sortDescending",
+        "data.subtotal",
+        "data.removeDuplicates",
+        "data.advancedFilter",
+        "sheet.move",
+    ]
+    .into_iter()
+    .map(|id| (id.to_string(), SLOW_COMMAND_MS))
+    .collect()
+}
 
 /// A requested interface size, rounded and clamped to the supported range; `None` when it isn't
 /// a finite number.
@@ -408,7 +425,7 @@ impl SheetApp {
             notice: None,
             busy: None,
             pending_slow: None,
-            slow_commands: Default::default(),
+            slow_commands: seeded_slow_commands(),
             services,
             printing: Default::default(),
             print_feedback_seen: None,

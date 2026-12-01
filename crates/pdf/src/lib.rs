@@ -257,6 +257,39 @@ pub fn text_width_with(face: Option<&Face>, font: Font, size: f32, text: &str) -
     units as f32 * size / 1000.0
 }
 
+/// Width of `text` in points **as the page draws it**, for text that needs shaping: the embedded
+/// face's shaped advance (Arabic joining, Indic reordering, marks) instead of the sum of its
+/// characters' `hmtx` advances. Text the face does not cover, or text a standard font sets, keeps
+/// [`text_width_with`]'s table — that is exact for it, and a fast path.
+///
+/// One shaper per thread, with the core engine's own cache behind it: wrapping measures the same
+/// word over and over, and reshaping it each time would cost more than the table lookup did.
+pub fn shaped_text_width(face: Option<&Face>, font: Font, size: f32, text: &str) -> f32 {
+    let Some(face) = face else { return text_width_with(None, font, size, text) };
+    let unset: Vec<char> = text.chars().filter(|c| needs_cid(*c)).collect();
+    if unset.is_empty() || unset.iter().any(|c| !face.covers(*c)) {
+        return text_width_with(Some(face), font, size, text);
+    }
+    use std::cell::RefCell;
+    thread_local! {
+        static MEASURE: RefCell<Option<(cella_core::text::TextEngine, usize, cella_core::text::FaceId)>> = const { RefCell::new(None) };
+    }
+    MEASURE
+        .with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let key = face.bytes().as_ptr() as usize;
+            if slot.as_ref().is_none_or(|(_, at, _)| *at != key) {
+                let mut engine = cella_core::text::TextEngine::new();
+                let Ok(id) = engine.add_face(face.bytes()) else { return None };
+                *slot = Some((engine, key, id));
+            }
+            let (engine, _, id) = slot.as_mut()?;
+            let shaped = engine.shape(text, cella_core::text::Direction::Auto, *id, cella_core::text::FontSize::em(size)).ok()?;
+            Some(shaped.width)
+        })
+        .unwrap_or_else(|| text_width_with(Some(face), font, size, text))
+}
+
 /// Unicode → WinAnsiEncoding (CP1252) byte; unmappable characters become `?`.
 pub fn win_ansi(c: char) -> u8 {
     let u = c as u32;

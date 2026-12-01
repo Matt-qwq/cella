@@ -719,7 +719,9 @@ struct Metrics<'a> {
 
 impl Metrics<'_> {
     fn w(&self, font: Font, size: f32, text: &str) -> f32 {
-        cella_pdf::text_width_with(self.face, font, size, text)
+        // Shaped: a right-aligned or centred Arabic or Devanagari cell must line up with the
+        // glyphs the page draws, not with the sum of its characters' advances.
+        cella_pdf::shaped_text_width(self.face, font, size, text)
     }
 
     /// What the PDF writer has to fake for a cell in this style.

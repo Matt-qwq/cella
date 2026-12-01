@@ -58,6 +58,36 @@ fn face_has(bytes: &[u8], index: u32, c: char) -> bool {
     skrifa::FontRef::from_index(bytes, index).is_ok_and(|f| f.charmap().map(c).is_some())
 }
 
+/// A chain entry for a catalogued face, with the file's bytes read from disk.
+fn chain_face(face: &crate::fonts::Face) -> Option<ChainFace> {
+    let bytes: std::sync::Arc<[u8]> = std::fs::read(&face.path).ok()?.into();
+    Some(ChainFace { key: face.family.clone(), source: 0, bytes, index: face.index })
+}
+
+/// A line that mixes scripts is split where the covering face changes, so each stretch is shaped
+/// with a face that has its glyphs: a cell of Han and Arabic used to fall back to the unshaped
+/// galley as soon as no single face covered both, losing the Arabic's joining.
+#[test]
+fn a_mixed_line_splits_where_the_covering_face_changes() {
+    let Some(han) = crate::fonts::faces_of("Microsoft YaHei").into_iter().next().as_ref().and_then(chain_face) else {
+        eprintln!("skipped: no Han face installed");
+        return;
+    };
+    let Some(arabic) = crate::fonts::faces_of("Segoe UI").into_iter().next().as_ref().and_then(chain_face) else {
+        eprintln!("skipped: no Arabic face installed");
+        return;
+    };
+    let chain = vec![han, arabic];
+    let text = "中文 عربي";
+    let segments = face_segments(&chain, text);
+    let slices: Vec<&str> = segments.iter().map(|(a, b, _)| &text[*a..*b]).collect();
+    assert_eq!(slices, vec!["中文 ", "عربي"], "the split follows the face, {segments:?}");
+    // One script alone is one segment: the ordinary single-face path, untouched.
+    assert_eq!(face_segments(&chain, "中文").len(), 1);
+    // A character no face has keeps the unshaped fallback rather than a guessed split.
+    assert!(face_segments(&chain, "中文 \u{10FFFF}").is_empty());
+}
+
 /// The visual order of the source text's runs: what the line reads like when the runs are read
 /// left to right (the runs' own edge blanks are trimmed away).
 fn visual_slices(text: &str, shaped: &ShapedText) -> Vec<String> {

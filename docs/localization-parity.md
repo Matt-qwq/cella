@@ -205,8 +205,8 @@ Decisions and limits, also stated in the code:
   fall back instead of failing. The parser is fuzzed by the truncation tests.
 - **wasm** has no filesystem: font discovery returns an error, no face is embedded, and the
   document keeps the standard fonts and the CID fallback.
-- Remaining: fonts shipped per platform, a shaped PDF `text_width`, and a face per run in the grid's
-  own drawing (the export splits runs; the grid still draws a cell with one shaped face). **Needs a human:** native-speaker review of every language (none so far) and of
+- Remaining: fonts shipped per platform (the shaped PDF `text_width` and the grid's face-per-run split
+  landed 12-01). **Needs a human:** native-speaker review of every language (none so far) and of
   localized function names.
 
 ## Infrastructure (do first)
@@ -219,8 +219,8 @@ Decisions and limits, also stated in the code:
    separators in CSV.
 3. Text shaping and fallback: the shared `cella_core::text` engine shapes cell text on the grid,
    in the in-cell editor and in PDF export (Arabic, Devanagari, Thai, bidi, cluster-exact extraction).
-   Remaining: fonts shipped per platform, a shaped PDF `text_width`, and a face per run in the
-   grid's own drawing (PDF export splits its runs since 12-01).
+   Remaining: fonts shipped per platform; PDF export and the grid both shape a mixed text item in
+   per-run faces since 12-01.
 
 ## Revision history
 

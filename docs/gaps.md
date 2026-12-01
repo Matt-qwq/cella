@@ -976,8 +976,7 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   fills, data bars, conditional formats, floating objects and charts follow it without a second code
   path. `a_right_to_left_sheet_prints_mirrored` pins it: two cells swap sides between `rightToLeft`
   off and on (it fails without the transform, measured).
-- **Still missing:** fonts shipped per platform and shaped *measurement* in the PDF's `text_width`;
-  the grid's own drawing still picks one shaped face a cell (the export splits runs since 12-01); CFF/OTF
+- **Still missing:** fonts shipped per platform; CFF/OTF
   (`CIDFontType0`) and TTC faces past index 0 are not embedded; a mixed-direction line cannot extract back
   to source order through an extractor that re-applies the UBA (documented, not fixable in the file for
   Xpdf 4.00). Mirrored printing and the mirrored tab bar landed 11-30.
