@@ -110,8 +110,23 @@ new revision over a selection of 1,048,576 cells (a whole-column selection costs
 own, and the next frame 0.81 ms). So the cost was already there for any whole-column selection;
 the undo just puts the user in front of it more often.
 
-That is the next thing to fix (a worker thread over the sheet's `Arc`, with the status bar showing
-the previous numbers until the new ones arrive), and it is a general win, not a motion one.
+**Fixed the same day.** The statistics for a big selection are now measured on a worker thread over
+the sheet's `Arc` (which is already an `Arc<Sheet>`, so the clone is free), with the status bar
+showing nothing until the answer arrives — a stale Sum is a wrong answer — and a 16 ms repaint
+request while the job runs. Selections over empty rows stay on the frame: the threshold counts
+*stored* cells inside the selection, so a whole-column selection over a small sheet is still
+instant. Measured again at a million rows:
+
+| | before | after |
+| --- | --- | --- |
+| a whole-column selection, first frame | 57.08 ms | **1.10 ms** |
+| undo of a whole-column edit, its frame | 56.10 ms | **1.18 ms** |
+| undo of an edit 1,000,000 rows down | 1.46 ms | 1.50 ms |
+| the frame after it (marker on) | 1.47 ms | 1.33 ms |
+| marker frames, p50 | 0.72 ms | 0.57 ms |
+
+Test: `a_big_selection_is_measured_off_the_frame` (the first call returns nothing, the job is
+running, the answer arrives and is cached).
 ## What was cut, and why (12-01)
 
 **The chart/table insert settle.** It failed the round's first rule: the object appearing is already

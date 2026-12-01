@@ -249,9 +249,25 @@ pub struct GridState {
     /// (`formulas.calculateNow`, F9) replaces the sheet's cells without bumping the revision, the
     /// same guard `paper_view::cache_key` makes for its page grid.
     pub stats: Option<((u64, u64, usize, usize), cella_engine::Selection, cella_engine::display::Stats)>,
+    /// A selection too big to measure in a frame, being measured on a worker thread (see
+    /// [`PendingStats`] and `tabs::selection_stats`).
+    pub pending_stats: Option<PendingStats>,
     /// Conditional-format statistics and the laid-out charts and sparklines of the sheet being
     /// painted, kept across frames (see [`PaintCache`]).
     pub paint: Option<PaintCache>,
+}
+
+/// Selections over this many stored cells are measured off the UI thread: a whole column is a walk
+/// over a million cells (57 ms of the first frame), which is felt as a dropped frame.
+pub const STATS_SYNC_CELLS: u64 = 50_000;
+
+/// The statistics job for a big selection: which answer it is computing, and the channel it will
+/// arrive on. The key carries the document, revision, sheet and selection, so a result that is no
+/// longer wanted is simply dropped.
+pub struct PendingStats {
+    pub key: (u64, u64, usize, usize),
+    pub selection: cella_engine::Selection,
+    pub rx: std::sync::mpsc::Receiver<cella_engine::display::Stats>,
 }
 
 /// The grid's line geometry: prefix sums over custom row heights and column widths, and the
