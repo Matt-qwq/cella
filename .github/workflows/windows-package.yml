@@ -1,0 +1,104 @@
+# The Windows artifacts: the portable zip always, the MSI when asked. Run by hand, or from a `v*`
+# tag. Signing is the distributor's to supply: WINDOWS_CERTIFICATE (+ password) or the AZURE_*
+# Trusted Signing variables as repository secrets, and `packaging/windows/sign.ps1` signs what it
+# finds -- without them the artifacts are unsigned and the log says so.
+name: Windows package
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: Target architecture
+        type: choice
+        options: [x64, x86, arm64]
+        default: x64
+      msi:
+        description: Build the MSI as well as the portable zip
+        type: boolean
+        default: true
+      tag:
+        description: 'Attach the artifacts to this release tag (empty: upload them as a workflow artifact)'
+        type: string
+        required: false
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-package-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: package (${{ inputs.arch || 'x64' }})
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      # A release build must carry the icon and the version block (see build.rs).
+      CELLA_REQUIRE_WINRES: '1'
+      WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+      WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+      AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+      AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+      AZURE_CERT_PROFILE: ${{ secrets.AZURE_CERT_PROFILE }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+
+      - name: Install WiX v5
+        if: ${{ inputs.msi != false }}
+        run: dotnet tool install --global wix --version 5.0.2
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          $packageArgs = @('-Arch', '${{ inputs.arch || 'x64' }}')
+          if ('${{ inputs.msi }}' -eq 'false') { $packageArgs += '-NoMsi' }
+          & packaging/windows/package.ps1 @packageArgs
+
+      - name: Verify the exe carries its resources
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem 'target/windows-package/*/cella.exe' | Select-Object -First 1
+          if (-not $exe) { throw 'no cella.exe was packaged' }
+          $info = $exe.VersionInfo
+          Write-Output "$($exe.FullName): $($info.ProductName) $($info.FileVersion) / $($info.CompanyName)"
+          if ($info.FileVersion -notmatch '^\d+\.\d+\.\d+') { throw 'cella.exe has no FileVersion' }
+          if ($info.CompanyName -ne 'Matt-qwq') { throw "cella.exe has CompanyName '$($info.CompanyName)'" }
+
+      - name: Upload the artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ inputs.arch || 'x64' }}
+          path: dist/release/*
+          if-no-files-found: error
+
+      - name: Attach to the release
+        if: ${{ inputs.tag != '' || startsWith(github.ref, 'refs/tags/') }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = '${{ inputs.tag }}'
+          if (-not $tag) { $tag = '${{ github.ref_name }}' }
+          $repo = '${{ github.repository }}'
+          gh release view $tag --repo $repo *> $null
+          if ($LASTEXITCODE -ne 0) {
+            Write-Output "no release for $tag yet: creating a draft with the artifacts"
+            gh release create $tag (Get-ChildItem dist/release/*) --repo $repo --draft --title "Cella $tag" --notes "Windows artifacts for $tag; fill in the notes before publishing."
+          } else {
+            gh release upload $tag (Get-ChildItem dist/release/*) --repo $repo --clobber
+          }

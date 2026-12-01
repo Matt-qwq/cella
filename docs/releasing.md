@@ -1,9 +1,11 @@
 # Releasing Cella
 
-A release is a **manual, local run**. The repository publishes nothing by itself: the upstream
-workflow (`storytold/craft-common-actions` plus the ArtCraft signing secrets) was removed when this
-tree stopped being a fork kept to propose changes upstream. `.github/workflows/` still holds the
-packaging *checks* and the FreeBSD VM job; none of them build or upload a release.
+A release is a **manual run**. The upstream workflow (`storytold/craft-common-actions` plus the
+ArtCraft signing secrets) was removed when this tree stopped being a fork kept to propose changes
+upstream. What is left is `.github/workflows/windows-package.yml` (the Windows artifacts, by hand
+or from a `v*` tag) and the quality gate; macOS, Linux and FreeBSD are packaged locally. **The
+portable zip is the primary Windows download** -- it runs where it is unzipped -- and the MSI is an
+optional extra for people who want an uninstall entry, in-place upgrades or an enterprise push.
 
 Everything below is Cella's own identity. Change these values together if the product moves again.
 
@@ -88,7 +90,7 @@ none of them "just this once".
 | Platform | Artifacts | Built on |
 |---|---|---|
 | macOS 11+ (universal: Apple silicon + Intel) | `cella-<v>-macos-universal.dmg`, `cella-cli-<v>-macos-universal.zip` | `macos-15` |
-| Windows 10+ x64 | `cella-<v>-windows-x64.msi`, `cella-<v>-windows-x64-portable.zip` | `windows-latest` |
+| Windows 10+ x64 | **`cella-<v>-windows-x64-portable.zip`** (primary: unzip and run), `cella-<v>-windows-x64.msi` (optional: uninstall entry, in-place upgrade, enterprise push) | `windows-latest` |
 | Windows 10+ x86 (32-bit) | `cella-<v>-windows-x86.msi`, `cella-<v>-windows-x86-portable.zip` | `windows-latest` |
 | Windows 11 ARM64 | `cella-<v>-windows-arm64.msi`, `…-portable.zip` (cross-compiled, signed like x64) | `windows-latest`; installed and run on `windows-11-arm` by `windows-arm64.yml` |
 | Linux x86_64 | `cella-<v>-linux-x86_64.{AppImage,AppImage.zsync,deb,rpm,tar.gz}` | `ubuntu-22.04` |
@@ -163,10 +165,23 @@ the MSI, and zips a portable build.
   still needs a Windows desktop check; previews alone do not establish that behavior.
 - **Signing:** `packaging/windows/sign.ps1` uses `signtool` with SHA-256 and an RFC 3161
   timestamp, from a `.pfx` (`WINDOWS_CERTIFICATE*`) if present, otherwise **Azure Trusted
-  Signing** (`AZURE_*`, if the distributor has such a subscription). With neither it warns and leaves files unsigned.
+  Signing** (`AZURE_*`, if the distributor has such a subscription). With neither it warns and
+  leaves the files unsigned.
+- **What needs signing:** the `.exe` is what SmartScreen judges; the MSI's signature only makes
+  the installer itself look signed. A signed zip with an unsigned MSI is a reasonable release;
+  an unsigned exe in a signed MSI is not.
+- **Getting a certificate without buying one:** [SignPath Foundation](https://signpath.org/) signs
+  open-source projects for free (the certificate is theirs, the key lives in their HSM, and the
+  signing happens in their pipeline, so the build has to run in CI --
+  `.github/workflows/windows-package.yml` is that build). Certum's open-source certificate is the
+  free alternative that puts the maintainer's own name on the signature. A paid OV certificate is
+  the only route that shows a company name, and it needs a registered company.
 
 Locally on Windows: `dotnet tool install -g wix --version 5.0.2`, then
-`pwsh packaging/windows/package.ps1 -Arch x64`.
+`pwsh packaging/windows/package.ps1 -Arch x64` (add `-NoMsi` to build only the portable zip;
+`-SkipBuild` reuses the binaries already in `target/<triple>/release`). In CI,
+`.github/workflows/windows-package.yml` runs the same script by hand or from a `v*` tag, uploads
+the artifacts and attaches them to the release (a draft when the release does not exist yet).
 
 ### Linux
 
@@ -225,18 +240,22 @@ PNG, the `.icns` (iconutil), the `.ico` (`cargo xtask ico`) and the hicolor PNGs
 needs `resvg`. The outputs are committed, so packaging never needs those tools. Every file has a
 row in `ATTRIBUTION.md` (`cargo xtask assets`).
 
-## Checks
+## Checks and workflows
 
-- `.github/workflows/packaging-lint.yml` (seconds, on changes to `packaging/`, the workflows or
-  the icons): actionlint, shellcheck, a PowerShell parse, xmllint, a WiX icon-id check,
-  `desktop-file-validate`, `appstreamcli validate`, and a Flatpak manifest check.
-- `.github/workflows/windows-arm64.yml` (on `release` pushes): packages ARM64 on x64, then
-  installs, runs and uninstalls the MSI on a Windows 11 ARM64 runner.
-- `.github/workflows/freebsd.yml`: FreeBSD build + tests (manual run from `release`).
+This tree has three workflows, and no release pipeline beyond them:
 
-**Only the `release` branch builds.** No build workflow runs on `main` or pull requests; every
-build job checks `github.ref == 'refs/heads/release'`, so a manual run from another branch is
-skipped. Only `packaging-lint.yml` (no build, no secrets) runs on `main` and PRs.
+- `.github/workflows/ci.yml` — `cargo xtask ci` on every push to `main` and every pull request
+  (fmt, clippy, tests, assets, layers, wasm, parity, keytips, i18n, docs, both bench ledgers).
+- `.github/workflows/windows-package.yml` — the Windows artifacts, run by hand
+  (`workflow_dispatch`, with `arch`, `msi` and `tag` inputs) or from a `v*` tag push. It builds
+  with `packaging/windows/package.ps1`, verifies that `cella.exe` carries its `FileVersion` and
+  `CompanyName`, uploads the artifacts and attaches them to the release (creating a draft when
+  the release does not exist yet). It carries no secrets of its own: the signing variables come
+  from repository secrets when the distributor has them.
+- `.github/workflows/pages.yml` — the web build.
+
+Everything else is local: macOS, Linux, Flatpak and FreeBSD packaging are the scripts under
+`packaging/`, run by the distributor.
 - Locally: `cargo xtask ci` (fmt, clippy, tests, assets, layers, wasm, parity check).
 - Before tagging: `cargo xtask perf` — the performance gate against `xtask/perf-budgets.txt`
   (release build at 100k and 1M rows; it is not part of `ci`; see [performance.md](performance.md)).

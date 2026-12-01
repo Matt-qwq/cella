@@ -21,7 +21,10 @@
 #>
 param(
   [ValidateSet('x64', 'x86', 'arm64')] [string] $Arch = 'x64',
-  [switch] $SkipBuild
+  [switch] $SkipBuild,
+  # The portable zip is the primary Windows download; the MSI is optional (it needs WiX and
+  # the extra minutes an installer build costs).
+  [switch] $NoMsi
 )
 $ErrorActionPreference = 'Stop'
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -90,16 +93,21 @@ Copy-Item (Join-Path $Bin 'cella.exe'), (Join-Path $Bin 'cella-cli.exe') $Stage
 
 & (Join-Path $PSScriptRoot 'sign.ps1') (Join-Path $Stage 'cella.exe') (Join-Path $Stage 'cella-cli.exe')
 
-# ---- MSI ---------------------------------------------------------------------------------------
-$Msi = Join-Path $Dist "cella-$Version-windows-$Arch.msi"
-Invoke-Native 'wix build' {
-  wix build (Join-Path $PSScriptRoot 'cella.wxs') -arch $Arch `
-    -d "Version=$MsiVersion" -d "BinDir=$Stage" -d "IconPath=$(Join-Path $Root 'assets\app-icon\cella.ico')" `
-    -o $Msi
+# ---- MSI (optional: the portable zip is the primary download) -------------------------------------
+$Msi = $null
+if ($NoMsi) {
+  Write-Output 'skipping the MSI (-NoMsi)'
+} else {
+  $Msi = Join-Path $Dist "cella-$Version-windows-$Arch.msi"
+  Invoke-Native 'wix build' {
+    wix build (Join-Path $PSScriptRoot 'cella.wxs') -arch $Arch `
+      -d "Version=$MsiVersion" -d "BinDir=$Stage" -d "IconPath=$(Join-Path $Root 'assets\app-icon\cella.ico')" `
+      -o $Msi
+  }
+  # wix writes its debug symbols (.wixpdb) next to the MSI; keep them out of the release assets.
+  Remove-Item -Force -ErrorAction SilentlyContinue ([IO.Path]::ChangeExtension($Msi, '.wixpdb'))
+  & (Join-Path $PSScriptRoot 'sign.ps1') $Msi
 }
-# wix writes its debug symbols (.wixpdb) next to the MSI; keep them out of the release assets.
-Remove-Item -Force -ErrorAction SilentlyContinue ([IO.Path]::ChangeExtension($Msi, '.wixpdb'))
-& (Join-Path $PSScriptRoot 'sign.ps1') $Msi
 
 # ---- portable zip ------------------------------------------------------------------------------
 $Portable = Join-Path $TargetDir "windows-package\cella-$Version-windows-$Arch-portable"
@@ -128,4 +136,4 @@ if ($Arch -ne 'arm64' -or $HostArch -eq 'arm64') {
 } else {
   Write-Output "skipping cella-cli --version: an $Arch build doesn't run on this $HostArch machine"
 }
-Get-Item $Msi, $Zip | Format-Table Name, Length
+Get-Item ($(if ($Msi) { @($Msi, $Zip) } else { @($Zip) })) | Format-Table Name, Length

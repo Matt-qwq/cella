@@ -15,5 +15,8 @@ What remains here:
 
 The identity decisions are made (product `Cella`, publisher `Matt-qwq`, reverse-DNS
 `io.github.matt-qwq`, UpgradeCode Cella's own since 2026-11-18); signing material belongs to the
-distributor. The step-by-step checklist — version, gates, performance report, packaging,
-resource verification, checksums, tag and `gh release` — is [releasing.md](releasing.md).
+distributor (SignPath Foundation signs open-source projects for free — see
+[releasing.md](releasing.md)). The step-by-step checklist — version, gates, performance report,
+packaging, resource verification, checksums, tag and `gh release` — is [releasing.md](releasing.md).
+Windows artifacts can also come from `.github/workflows/windows-package.yml`, which builds them on
+a `v*` tag and attaches them to the release.
