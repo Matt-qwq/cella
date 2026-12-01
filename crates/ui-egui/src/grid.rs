@@ -2116,6 +2116,12 @@ pub(crate) fn paint_selection(
     let active = active_rect(geo, sh, sel);
     let active_here = range_in_pane(active_range, rows, cols);
     let cur_here = range_in_pane(sel.current(), rows, cols);
+    // The copied range's border is the marching dashes painted at the end of this function; a solid
+    // outline under the same colour would hide them (and Excel drops the fill handle while ants are
+    // on the copied range, because a drag from there means something else).
+    let copied_here = app.session.active().is_some_and(|d| {
+        app.session.clipboard.as_ref().is_some_and(|c| c.doc_uid == d.uid && c.sheet == d.wb.active_sheet && c.range == sel.current())
+    });
     // Editing a formula: outline its references instead of the selection.
     if let Some(ed) = &app.editor
         && ed.is_formula()
@@ -2137,7 +2143,7 @@ pub(crate) fn paint_selection(
             }
         }
     }
-    if cur_here {
+    if cur_here && !copied_here {
         for side in outline_bands(outline.expand(0.5), 2.0, p.clip_rect()) {
             p.rect_filled(side, 0.0, t.sel_border);
         }
@@ -2146,7 +2152,7 @@ pub(crate) fn paint_selection(
         p.rect_stroke(active, 0.0, Stroke::new(1.0, t.sel_border), StrokeKind::Inside);
     }
     // Fill handle (bottom-right of the current area).
-    if app.editor.is_none() && range_in_pane(RangeRef::cell(sel.current().end), rows, cols) {
+    if app.editor.is_none() && !copied_here && range_in_pane(RangeRef::cell(sel.current().end), rows, cols) {
         let h = Rect::from_center_size(outline.right_bottom(), vec2(6.0, 6.0));
         p.rect_filled(h.expand(1.0), 0.0, Color32::WHITE);
         p.rect_filled(h, 0.0, t.sel_border);

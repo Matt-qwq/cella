@@ -376,7 +376,7 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                     // A track either fills (work that knows its stages) or carries a block along it
                     // (work with no length yet). Both are one rect, so the animation is a few
                     // filled quads and never a layout pass.
-                    let (track, _) = ui.allocate_exact_size(egui::vec2(84.0, 4.0), egui::Sense::hover());
+                    let (track, _) = ui.allocate_exact_size(egui::vec2(120.0, 6.0), egui::Sense::hover());
                     ui.painter().rect_filled(track, 2.0, t.hover);
                     let fill = match busy.fraction {
                         Some(f) => egui::Rect::from_min_size(track.min, egui::vec2(track.width() * f.clamp(0.0, 1.0), track.height())),
