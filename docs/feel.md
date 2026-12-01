@@ -158,6 +158,12 @@ The curve now follows the rasterization density (`theme::text_gamma`): **raw cov
 at 2× and above, and the app re-applies it when the display or the interface scale changes
 (`logic` watches `pixels_per_point`; egui rebuilds the glyph atlas when the option changes).
 
+The fallback faces — CJK, Hangul, Thai, Hebrew, Arabic, Devanagari, symbols — are now **rasterized
+without hinting** at every density. A hinted CJK stroke at 12 pt is a one-pixel line with its curves
+snapped square, which reads spiky next to macOS and Linux, both of which leave those scripts
+unhinted; measured on the same cells, the unhinted characters carry fuller, rounder strokes. Latin
+keeps its hinting: unhinted Latin at 1× is softer, not crisper (`+3 % ink, +12 % soft edge pixels`).
+
 Two more knobs were measured and **left alone**: turning subpixel binning off changed nothing visible
 at 1× (the glyphs are already hinted), and turning hinting off added 3 % more ink but 12 % more soft
 edge pixels — softer, not crisper. If the 1× weight still reads wrong, hinting off is the next

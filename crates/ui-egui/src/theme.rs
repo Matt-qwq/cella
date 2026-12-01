@@ -736,7 +736,10 @@ fn load_fallback(fonts: &mut FontDefinitions, han: HanOrder) -> Vec<String> {
             if loaded.contains(path) {
                 break; // a face loaded for an earlier script already covers this one
             }
-            if let Some(fd) = try_load(&[(path.as_str(), *index)]) {
+            if let Some(mut fd) = try_load(&[(path.as_str(), *index)]) {
+                // Complex scripts benefit from the unhinted outlines: a hinted CJK stroke at 12 pt
+                // is a one-pixel line with the curves snapped square.
+                fd.tweak.hinting = Some(false);
                 fonts.font_data.insert(key.to_string(), Arc::new(fd));
                 keys.push(key.to_string());
                 loaded.push(path.clone());
