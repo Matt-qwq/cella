@@ -361,6 +361,9 @@ pub struct PointLabelData {
     /// Whether this label's own box is rounded (`roundRect`).
     #[serde(default)]
     pub round: bool,
+    /// This label's own number format, overriding the series' or the chart's.
+    #[serde(default)]
+    pub number_format: Option<String>,
 }
 
 impl PointLabelData {

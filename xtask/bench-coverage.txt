@@ -42,6 +42,7 @@ chart.applyTemplate                          excuse: reads a chart template (a .
 chart.changeColors                           bench
 chart.changeType                             bench
 chart.delete                                 bench
+chart.formatGridlines                        excuse: sets a gridline set's line; a model edit whose cost is the chart part's, priced by chart.setAxis
 chart.formatPoint                            bench
 chart.formatSelection                        bench
 chart.move                                   bench

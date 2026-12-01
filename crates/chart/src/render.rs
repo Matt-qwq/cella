@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use std::f32::consts::{PI, TAU};
 
 use cella_model::{
-    AxisCrossing, AxisOptions, AxisTimeUnit, Chart, ChartKind, DisplayUnits, ErrorBarDirection, ErrorBarKind, Gridlines, LabelOptions, LabelPosition,
-    LegendPos, LineDash, QuartileMethod, Theme, TrendlineKind,
+    AxisCrossing, AxisOptions, AxisTimeUnit, Chart, ChartKind, Color, DisplayUnits, ErrorBarDirection, ErrorBarKind, Gridlines, LabelOptions,
+    LabelPosition, LegendPos, LineDash, LineStyle, QuartileMethod, Theme, TrendlineKind,
 };
 
 use crate::axis::{DateAxis, Fmt, Scale, axis_scale, clean, fixed_scale, format_number, format_serial};
@@ -179,11 +179,46 @@ impl Ctx<'_> {
 struct GridSpans {
     x: Gridlines,
     y: Gridlines,
+    /// Each set's own line (`c:spPr`), when the model carries one.
+    x_major: Option<LineStyle>,
+    x_minor: Option<LineStyle>,
+    y_major: Option<LineStyle>,
+    y_minor: Option<LineStyle>,
 }
 
 impl GridSpans {
     fn of(chart: &Chart) -> Self {
-        Self { x: chart.x_gridlines, y: chart.y_gridlines() }
+        Self {
+            x: chart.x_gridlines,
+            y: chart.y_gridlines(),
+            x_major: chart.x_major_line,
+            x_minor: chart.x_minor_line,
+            y_major: chart.y_major_line,
+            y_minor: chart.y_minor_line,
+        }
+    }
+}
+
+/// The stroke a gridline set draws with: its own colour, width and dash when the model sets them,
+/// else the defaults. A theme-slot colour has no theme here and keeps the default.
+fn gridline_stroke(style: Option<LineStyle>, color: Rgba, width: f32, dash: bool) -> (Rgba, f32, bool) {
+    let Some(s) = style.filter(|s| s.is_set()) else { return (color, width, dash) };
+    let color = match s.color {
+        Some(Color::Rgb(v)) => [(v >> 16) as u8, (v >> 8) as u8, v as u8, 0xFF],
+        _ => color,
+    };
+    let width = s.width.filter(|w| w.is_finite() && *w > 0.0).map(|w| w.clamp(0.25, 12.0)).unwrap_or(width);
+    let dash = s.dash.map(|d| d != LineDash::Solid).unwrap_or(dash);
+    (color, width, dash)
+}
+
+/// One gridline segment, dashed when the set is.
+fn grid_line(ctx: &mut Ctx, from: [f32; 2], to: [f32; 2], stroke: (Rgba, f32, bool)) {
+    let (color, width, dash) = stroke;
+    if dash {
+        ctx.dashed(from, to, color, width);
+    } else {
+        ctx.line(vec![from, to], color, width);
     }
 }
 
@@ -332,7 +367,8 @@ fn label_text(chart: &Chart, data: &ChartData, s: &SeriesData, j: usize, total: 
     let show_category = show(|l| l.show_category, o.show_category);
     let show_percentage = show(|l| l.show_percentage, o.show_percentage);
     let sep = o.separator.as_deref().filter(|s| !s.is_empty()).unwrap_or(", ");
-    let fmt = o.number_format.as_deref().unwrap_or(&s.number_format);
+    // A point's own number format wins over the series'/chart's label options, then the data's.
+    let fmt = own.and_then(|l| l.number_format.as_deref()).or(o.number_format.as_deref()).unwrap_or(&s.number_format);
     let v = s.values.get(j).copied().flatten();
     let mut parts: Vec<String> = Vec::new();
     // A point's own text ("Value From Cells" or typed text) leads the label.
@@ -1108,14 +1144,14 @@ fn frame(
         for (v, t) in &ylabels {
             let yy = plot.bottom() - y.scale.frac(*v) * plot.h;
             if grid.y.major {
-                ctx.hline(plot.x, plot.right(), yy, GRID, 0.75);
+                grid_line(ctx, [plot.x, yy], [plot.right(), yy], gridline_stroke(grid.y_major, GRID, 0.75, false));
             }
             axis_text(ctx, plot.x - 4.0, yy, t, sy, y.font, HAlign::Right, VAlign::Middle);
         }
         if grid.y.minor {
             for v in minor_ticks(&y.scale, y.minor) {
                 let yy = plot.bottom() - y.scale.frac(v) * plot.h;
-                ctx.dashed([plot.x, yy], [plot.right(), yy], GRID_MINOR, 0.75);
+                grid_line(ctx, [plot.x, yy], [plot.right(), yy], gridline_stroke(grid.y_minor, GRID_MINOR, 0.75, true));
             }
         }
         if let (Some(a), Some(l)) = (y2, &y2labels) {
@@ -1145,7 +1181,7 @@ fn frame(
                 for (f, t) in ticks {
                     let xx = plot.x + f * plot.w;
                     if grid.x.major {
-                        ctx.vline(xx, plot.y, plot.bottom(), GRID, 0.75);
+                        grid_line(ctx, [xx, plot.y], [xx, plot.bottom()], gridline_stroke(grid.x_major, GRID, 0.75, false));
                     }
                     if xx - last >= maxw + 6.0 {
                         let t = ctx.fit(t.as_str(), ls, plot.w * 0.6);
@@ -1199,13 +1235,11 @@ fn frame(
                     if !c {
                         continue;
                     }
+                    let stroke =
+                        if dashed { gridline_stroke(grid.x_minor, GRID_MINOR, 0.75, true) } else { gridline_stroke(grid.x_major, GRID, 0.75, false) };
                     for v in if dashed { minor_ticks(&s, None) } else { ticks.clone() } {
                         let xx = plot.x + s.frac(v) * plot.w;
-                        if dashed {
-                            ctx.dashed([xx, plot.y], [xx, plot.bottom()], GRID_MINOR, 0.75);
-                        } else {
-                            ctx.vline(xx, plot.y, plot.bottom(), GRID, 0.75);
-                        }
+                        grid_line(ctx, [xx, plot.y], [xx, plot.bottom()], stroke);
                     }
                 }
                 let divisor = units.map(DisplayUnits::factor).unwrap_or(1.0);
@@ -1249,7 +1283,7 @@ fn frame(
             for (f, t) in ticks {
                 let yy = plot.bottom() - f * plot.h;
                 if grid.x.major {
-                    ctx.hline(plot.x, plot.right(), yy, GRID, 0.75);
+                    grid_line(ctx, [plot.x, yy], [plot.right(), yy], gridline_stroke(grid.x_major, GRID, 0.75, false));
                 }
                 if last - yy >= lh {
                     let t = ctx.fit(t, ls, lw - 6.0);
@@ -1324,7 +1358,7 @@ fn frame(
         for (i, (v, t)) in ylabels.iter().enumerate() {
             let xx = plot.x + y.scale.frac(*v) * plot.w;
             if grid.y.major {
-                ctx.vline(xx, plot.y, plot.bottom(), GRID, 0.75);
+                grid_line(ctx, [xx, plot.y], [xx, plot.bottom()], gridline_stroke(grid.y_major, GRID, 0.75, false));
             }
             if i % k == 0 {
                 axis_text(ctx, xx, plot.bottom() + 3.0, t, sy, y.font, HAlign::Center, VAlign::Top);
@@ -1333,7 +1367,7 @@ fn frame(
         if grid.y.minor {
             for v in minor_ticks(&y.scale, y.minor) {
                 let xx = plot.x + y.scale.frac(v) * plot.w;
-                ctx.dashed([xx, plot.y], [xx, plot.bottom()], GRID_MINOR, 0.75);
+                grid_line(ctx, [xx, plot.y], [xx, plot.bottom()], gridline_stroke(grid.y_minor, GRID_MINOR, 0.75, true));
             }
         }
         let x0 = plot.x + y.scale.frac(y.crossing()) * plot.w;
@@ -1352,13 +1386,13 @@ fn frame(
         if grid.x.major {
             for j in (0..=n).step_by(gstep) {
                 let yy = plot.bottom() - j as f32 * ch;
-                ctx.hline(plot.x, plot.right(), yy, GRID, 0.75);
+                grid_line(ctx, [plot.x, yy], [plot.right(), yy], gridline_stroke(grid.x_major, GRID, 0.75, false));
             }
         }
         if grid.x.minor {
             for j in (0..n).step_by(gstep) {
                 let yy = plot.bottom() - (j as f32 + 0.5) * ch;
-                ctx.dashed([plot.x, yy], [plot.right(), yy], GRID_MINOR, 0.75);
+                grid_line(ctx, [plot.x, yy], [plot.right(), yy], gridline_stroke(grid.x_minor, GRID_MINOR, 0.75, true));
             }
         }
         for (j, t) in labels.iter().enumerate().step_by(k) {
@@ -1401,13 +1435,13 @@ fn draw_cat_grid(ctx: &mut Ctx, plot: Bx, n: usize, grid: GridSpans) {
     if grid.x.major {
         for j in (0..=n).step_by(step) {
             let xx = plot.x + j as f32 * cw;
-            ctx.vline(xx, plot.y, plot.bottom(), GRID, 0.75);
+            grid_line(ctx, [xx, plot.y], [xx, plot.bottom()], gridline_stroke(grid.x_major, GRID, 0.75, false));
         }
     }
     if grid.x.minor {
         for j in (0..n).step_by(step) {
             let xx = plot.x + (j as f32 + 0.5) * cw;
-            ctx.dashed([xx, plot.y], [xx, plot.bottom()], GRID_MINOR, 0.75);
+            grid_line(ctx, [xx, plot.y], [xx, plot.bottom()], gridline_stroke(grid.x_minor, GRID_MINOR, 0.75, true));
         }
     }
 }
@@ -1782,7 +1816,16 @@ fn table_reserve(ctx: &mut Ctx, chart: &Chart, data: &ChartData, mut area: Bx, c
 /// category names, then the source values row by row (a blank cell stays blank, not a zero), with
 /// the borders and the legend keys the chart's settings ask for.
 #[allow(clippy::too_many_arguments)]
-fn table_draw(ctx: &mut Ctx, chart: &Chart, data: &ChartData, plot: Bx, labels: &[String], outer: &[Vec<String>], layout: Option<&TableLayout>) {
+fn table_draw(
+    ctx: &mut Ctx,
+    chart: &Chart,
+    data: &ChartData,
+    plot: Bx,
+    labels: &[String],
+    outer: &[Vec<String>],
+    layout: Option<&TableLayout>,
+    cols: Option<&[(f32, f32)]>,
+) {
     let Some(layout) = layout else { return };
     let Some(settings) = chart.data_table.as_ref() else { return };
     let x0 = plot.x - layout.stub;
@@ -1798,20 +1841,30 @@ fn table_draw(ctx: &mut Ctx, chart: &Chart, data: &ChartData, plot: Bx, labels: 
     if !(cw.is_finite() && cw > 0.0) {
         return;
     }
+    // A date axis places its columns at their dates, as the plot does; a slot axis divides evenly.
+    let cell = |j: usize| -> (f32, f32) {
+        match cols {
+            Some(c) => c.get(j).filter(|(f, w)| f.is_finite() && w.is_finite() && *w > 0.0).copied().unwrap_or((0.5, 0.0)),
+            None => ((j as f32 + 0.5) / columns as f32, 1.0 / columns as f32),
+        }
+    };
+    let centre = |j: usize| plot.x + cell(j).0 * plot.w;
+    let width = |j: usize| (cell(j).1 * plot.w - 4.0).max(1.0);
     // Outermost category level first, then the individual categories.
     for (i, level) in outer.iter().take(layout.headers.saturating_sub(1)).rev().enumerate() {
         for (first, end) in level_groups(level, columns) {
             let text = level.get(first).map(String::as_str).unwrap_or("");
-            let text = ctx.fit(text, LABEL_SIZE, end.saturating_sub(first) as f32 * cw - 4.0);
-            let x = plot.x + first.saturating_add(end) as f32 * cw / 2.0;
-            ctx.text(x, top + (i as f32 + 0.5) * layout.row_height, &text, LABEL_SIZE, TEXT, HAlign::Center, VAlign::Middle);
+            let last = end.saturating_sub(1);
+            let (x0, x1) = (centre(first) - cell(first).1 * plot.w / 2.0, centre(last) + cell(last).1 * plot.w / 2.0);
+            let text = ctx.fit(text, LABEL_SIZE, (x1 - x0 - 4.0).max(1.0));
+            ctx.text((x0 + x1) / 2.0, top + (i as f32 + 0.5) * layout.row_height, &text, LABEL_SIZE, TEXT, HAlign::Center, VAlign::Middle);
         }
     }
     let header_y = top + (layout.headers as f32 - 0.5) * layout.row_height;
     for j in 0..columns {
         let text = labels.get(j).cloned().unwrap_or_default();
-        let text = ctx.fit(&text, LABEL_SIZE, cw - 4.0);
-        ctx.text(plot.x + (j as f32 + 0.5) * cw, header_y, &text, LABEL_SIZE, TEXT, HAlign::Center, VAlign::Middle);
+        let text = ctx.fit(&text, LABEL_SIZE, width(j));
+        ctx.text(centre(j), header_y, &text, LABEL_SIZE, TEXT, HAlign::Center, VAlign::Middle);
     }
     for (i, s) in data.series.iter().take(series).enumerate() {
         let y = top + (layout.headers as f32 + i as f32 + 0.5) * layout.row_height;
@@ -1829,8 +1882,8 @@ fn table_draw(ctx: &mut Ctx, chart: &Chart, data: &ChartData, plot: Bx, labels: 
         let fmt = Fmt::new(&s.number_format);
         for j in 0..columns {
             let value = s.values.get(j).copied().flatten().map(|v| fmt.format(v, None)).unwrap_or_default();
-            let text = ctx.fit(&value, LABEL_SIZE, cw - 4.0);
-            ctx.text(plot.x + (j as f32 + 0.5) * cw, y, &text, LABEL_SIZE, TEXT, HAlign::Center, VAlign::Middle);
+            let text = ctx.fit(&value, LABEL_SIZE, width(j));
+            ctx.text(centre(j), y, &text, LABEL_SIZE, TEXT, HAlign::Center, VAlign::Middle);
         }
     }
     // The table's own lines, each set independent of the others.
@@ -1841,9 +1894,11 @@ fn table_draw(ctx: &mut Ctx, chart: &Chart, data: &ChartData, plot: Bx, labels: 
     }
     if settings.vertical_border {
         ctx.vline(plot.x, top, bottom, AXIS, 0.75);
-        // The outer headers span groups; the category dividers begin at the innermost header row.
+        // The outer headers span groups; the category dividers begin at the innermost header row,
+        // at each column's own left edge (a date axis' columns are not evenly divided).
         for j in 1..columns {
-            ctx.vline(plot.x + j as f32 * cw, top + layout.headers.saturating_sub(1) as f32 * layout.row_height, bottom, AXIS, 0.75);
+            let left = centre(j) - cell(j).1 * plot.w / 2.0;
+            ctx.vline(left, top + layout.headers.saturating_sub(1) as f32 * layout.row_height, bottom, AXIS, 0.75);
         }
     }
     if settings.outline {
@@ -2361,7 +2416,19 @@ fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, horizonta
         draw_trendlines(ctx, s, &pts, frac.as_ref(), &px, &mut trend_labels, window);
     }
     draw_trend_labels(ctx, plot, &trend_labels);
-    table_draw(ctx, chart, data, plot, &labels, &outer, table.as_ref());
+    // A date axis' data table puts each column under its date, like the plot.
+    let table_cols: Option<Vec<(f32, f32)>> = dates.map(|a| {
+        (0..ncat_slots)
+            .map(|p| match cat_at(p) {
+                Some(j) => {
+                    let f = data.category_dates.get(j).copied().flatten().filter(|v| a.holds(*v)).map(|v| a.frac(v)).unwrap_or(0.5);
+                    (f, (cw / cat_len).max(0.0))
+                }
+                None => (0.5, 0.0),
+            })
+            .collect()
+    });
+    table_draw(ctx, chart, data, plot, &labels, &outer, table.as_ref(), table_cols.as_deref());
 }
 
 // ---------------------------------------------------------------- scatter & bubble

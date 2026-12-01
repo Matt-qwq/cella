@@ -816,12 +816,31 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   `labelFont*` keys (the same helper the titles use), drawn in every tick-label primitive on both
   orientations with the axis's own size in the layout, and offered by the pane's Axis Options rows.
   Tests: `axis_tick_labels_draw_in_their_own_font` and `axis_tick_labels_carry_their_own_font`.
-- **Missing:** an element-level pane for the rest of the **chart** elements (all three titles' fonts,
-  both fills and the tick labels' font are in; **gridline formatting** is not — a shape's and a
-  picture's own pane landed 11-14, `5fef0b6`); a ribbon button and file dialog for the two template
-  commands (they are
-  reachable through the control channel, CLI and MCP today); a data table under a date axis prints
-  its own category row, so its labels stay per slot rather than per tick.
+- **Landed 12-01 (gridline formatting):** `Chart.x_major_line`/`x_minor_line`/`y_major_line`/
+  `y_minor_line` (a `LineStyle`: colour, width in points, dash) model each set's `c:spPr` — read from the
+  axis element, written inside `c:majorGridlines`/`c:minorGridlines`, patched when either the set's
+  switch or its line changes, set from `chart.formatGridlines {axis, minor, color, width, dash}` (a
+  present-and-null key clears a field; the set keeps its line while switched off) and from the pane's
+  Set/colour/width/dash rows; the renderer draws every gridline — both axes, both sets, the date and
+  numeric arms, the bar chart's mirrored arms and the data table's own — with the set's stroke (a
+  theme-slot colour falls back to the default, the renderer having no theme).
+- **Landed 12-01 (per-point label number format):** `PointLabel.number_format` models
+  `c:dLbl/c:numFmt` — read, written in CT_DLbl order, patched (the point's `numFmt` is the model's now),
+  set from `chart.setDataLabels {point, numberFormat}` and the Data Point pane's Number format row, and
+  used by the label's value before the series' and the chart's options.
+- **Landed 12-01 (templates from the ribbon):** `chart.saveTemplate` and `chart.applyTemplate` open the
+  file dialog when a menu invokes them without a path (the engine pushes `saveChartTemplate`/
+  `openChartTemplate`, the app runs the picker and passes the path back), and the Chart Design tab has
+  **Save as Template** and **Apply Template** buttons. A programmatic call still requires a path or
+  base64.
+- **Landed 12-01 (a date axis' data table):** the table's columns sit at the dates, like the plot: each
+  column's centre and width come from the date fraction and the same slot width the bars use, so a
+  March–May gap is as wide in the table as in the chart.
+- **Missing:** nothing left in this entry. The chart element pane now covers the chart and plot area
+  fills, all three titles' and the tick labels' fonts, both gridline sets' lines and the per-point label
+  number format; the two template commands are on the ribbon; a data table follows a date axis. Stated
+  limits, not open items: gradient and picture fills, borders, and a chartex part's gridline formatting
+  are kept in the file and not modelled.
 - **Evidence:** `Chart` (`crates/model/src/features.rs`) holds the option families above;
   `chart_options_roundtrip` and `chart_unmodelled_kinds` pin build → save → reopen → second save
   byte equality; the patch path is pinned per chart kind; `ui-egui` `chart_format_pane` and

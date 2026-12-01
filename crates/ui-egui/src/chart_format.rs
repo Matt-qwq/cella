@@ -20,7 +20,7 @@ use std::ops::RangeInclusive;
 use cella_chart::ChartKind;
 use cella_engine::model::{
     Anchor, AnchorMode, AxisCrossing, AxisOptions, AxisTimeUnit, Chart, Color, DisplayUnits, ErrorBarDirection, ErrorBarKind, Image, LabelFont,
-    LabelOptions, LabelPosition, Shape, ShapeTextAlign, ShapeTextAnchor,
+    LabelOptions, LabelPosition, LineDash, Shape, ShapeTextAlign, ShapeTextAnchor,
 };
 use egui::{RichText, Ui, vec2};
 use serde_json::{Map, Value as Json, json};
@@ -788,6 +788,7 @@ fn gridlines(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32) {
         if ui.checkbox(&mut major, tr(ui, "Major gridlines")).changed() {
             run_gridlines(app, id, x_axis, json!({"major": major}));
         }
+        let minor_ok = gridline_minor_reason(chart).is_none();
         match gridline_minor_reason(chart) {
             // A chartex part has no minor set: the words say so instead of a control that could not
             // be stored.
@@ -800,6 +801,75 @@ fn gridlines(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32) {
                     run_gridlines(app, id, x_axis, json!({"minor": minor}));
                 }
             }
+        }
+        if minor_ok {
+            // The set's own line (Excel's Format Major/Minor Gridlines): a colour, a width and a dash.
+            let set_key = egui::Id::new(("cella.gridline_minor_set", id));
+            let mut minor_set = ui.data(|d| d.get_temp::<bool>(set_key)).unwrap_or(false);
+            ui.horizontal(|ui| {
+                ui.label(tr(ui, "Set"));
+                if ui.selectable_label(!minor_set, tr(ui, "Major")).clicked() {
+                    minor_set = false;
+                    ui.data_mut(|d| d.insert_temp(set_key, false));
+                }
+                if ui.selectable_label(minor_set, tr(ui, "Minor")).clicked() {
+                    minor_set = true;
+                    ui.data_mut(|d| d.insert_temp(set_key, true));
+                }
+            });
+            let style = if x_axis {
+                if minor_set { chart.x_minor_line } else { chart.x_major_line }
+            } else if minor_set {
+                chart.y_minor_line
+            } else {
+                chart.y_major_line
+            };
+            let theme = app.session.active().map(|d| d.wb.theme.clone()).unwrap_or_default();
+            ui.horizontal(|ui| {
+                ui.label(tr(ui, "Line colour"));
+                if let Some(c) = colour_choice(ui, &theme, style.and_then(|s| s.color), tr(ui, "Automatic")) {
+                    run_gridlines(app, id, x_axis, json!({"minor": minor_set, "color": c}));
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(tr(ui, "Width"));
+                let field = egui::Id::new(("cella.gridline_width", id, x_axis, minor_set));
+                if let Some(w) = number(ui, field, f64::from(style.and_then(|s| s.width).unwrap_or(0.75)), 0.25..=12.0, "pt") {
+                    run_gridlines(app, id, x_axis, json!({"minor": minor_set, "width": w}));
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(tr(ui, "Dash"));
+                let current = match style.and_then(|s| s.dash) {
+                    None => "Automatic",
+                    Some(LineDash::Solid) => "Solid",
+                    Some(LineDash::Dot) => "Dot",
+                    Some(LineDash::Dash) => "Dash",
+                    Some(LineDash::LgDash) => "Long dash",
+                    Some(LineDash::DashDot) => "Dash-dot",
+                    Some(LineDash::LgDashDot) => "Long dash-dot",
+                    Some(LineDash::LgDashDotDot) => "Long dash-dot-dot",
+                    Some(LineDash::SysDash) => "System dash",
+                    Some(LineDash::SysDot) => "System dot",
+                    Some(LineDash::SysDashDot) => "System dash-dot",
+                    Some(LineDash::SysDashDotDot) => "System dash-dot-dot",
+                };
+                egui::ComboBox::from_id_salt(("cella.gridline_dash", id, x_axis, minor_set)).selected_text(tr(ui, current)).show_ui(ui, |ui| {
+                    for (label, value) in [
+                        ("Automatic", Json::Null),
+                        ("Solid", json!("solid")),
+                        ("Dash", json!("dash")),
+                        ("Dot", json!("dot")),
+                        ("Long dash", json!("lgDash")),
+                        ("Dash-dot", json!("dashDot")),
+                        ("System dash", json!("sysDash")),
+                    ] {
+                        if ui.selectable_label(current == label, tr(ui, label)).clicked() {
+                            run_gridlines(app, id, x_axis, json!({"minor": minor_set, "dash": value}));
+                        }
+                    }
+                });
+            });
         }
     });
 }
@@ -1505,6 +1575,20 @@ fn data_point(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32, series: O
                 m.insert("series".into(), json!(scope));
                 m.insert("point".into(), json!(index));
                 m.insert("text".into(), json!(v.trim()));
+                app.run_or_alert("chart.setDataLabels", Json::Object(m));
+            }
+        });
+        // The point label's own number format (c:dLbl/c:numFmt).
+        ui.horizontal(|ui| {
+            ui.label(tr(ui, "Number format"));
+            let current = s.point_label(index).and_then(|l| l.number_format.clone()).unwrap_or_default();
+            let field = egui::Id::new(("cella.chart_label_numfmt", id, scope, index));
+            if let Some(v) = crate::widgets::committed_text(ui, field, current.as_str(), Some(120.0)) {
+                let mut m = Map::new();
+                m.insert("chart".into(), json!(id));
+                m.insert("series".into(), json!(scope));
+                m.insert("point".into(), json!(index));
+                m.insert("numberFormat".into(), json!(v.trim()));
                 app.run_or_alert("chart.setDataLabels", Json::Object(m));
             }
         });

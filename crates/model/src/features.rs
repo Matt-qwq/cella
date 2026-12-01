@@ -859,6 +859,9 @@ pub struct PointLabel {
     pub fill: Option<Color>,
     /// This label's own box shape (`c:dLbl/c:spPr/a:prstGeom`), overriding the levels above it.
     pub callout: Option<CalloutShape>,
+    /// This label's own number format (`c:dLbl/c:numFmt`), overriding the series' or the chart's.
+    #[serde(default)]
+    pub number_format: Option<String>,
 }
 
 impl PointLabel {
@@ -882,7 +885,7 @@ impl PointLabel {
 
     /// Nothing but its index: the record carries no label and is dropped.
     pub fn is_empty(&self) -> bool {
-        !self.shows_anything() && !self.has_flags()
+        !self.shows_anything() && !self.has_flags() && self.number_format.is_none()
     }
 }
 
@@ -1071,6 +1074,23 @@ pub enum LineDash {
     SysDashDotDot,
 }
 
+/// A line's own formatting (a gridline set's `c:spPr`): a colour, a width in points and a dash.
+/// A field that is `None` keeps the drawn default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LineStyle {
+    pub color: Option<Color>,
+    pub width: Option<f32>,
+    pub dash: Option<LineDash>,
+}
+
+impl LineStyle {
+    /// Whether the style sets anything (an empty style is no style).
+    pub fn is_set(&self) -> bool {
+        self.color.is_some() || self.width.is_some() || self.dash.is_some()
+    }
+}
+
 /// A chart trendline (Add Chart Element ▸ Trendline, Format Trendline pane).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Trendline {
@@ -1166,6 +1186,18 @@ pub struct Chart {
     /// The category axis's gridlines (`c:catAx/c:majorGridlines` and `c:minorGridlines`).
     #[serde(default)]
     pub x_gridlines: Gridlines,
+    /// The category axis' major gridline set's own line (`c:majorGridlines/c:spPr`).
+    #[serde(default)]
+    pub x_major_line: Option<LineStyle>,
+    /// The category axis' minor gridline set's own line.
+    #[serde(default)]
+    pub x_minor_line: Option<LineStyle>,
+    /// The value axis' major gridline set's own line.
+    #[serde(default)]
+    pub y_major_line: Option<LineStyle>,
+    /// The value axis' minor gridline set's own line.
+    #[serde(default)]
+    pub y_minor_line: Option<LineStyle>,
     /// Draw the legend over the plot area rather than in a band of its own (`c:legend/c:overlay`).
     #[serde(default)]
     pub legend_overlay: bool,

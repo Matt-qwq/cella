@@ -7,8 +7,8 @@ use cella_core::{RangeRef, Value, category_levels};
 use cella_formula::{Expr, SheetSel};
 use cella_model::{
     AxisCrossing, AxisOptions, AxisTimeUnit, CalloutShape, Chart, ChartDataTable, ChartKind, Color, DefinedName, DisplayUnits, ErrorBarDirection,
-    ErrorBarKind, ErrorBars, Gridlines, LabelFont, LabelOptions, LabelPosition, LegendPos, LineDash, PointFormat, PointLabel, Series, Trendline,
-    TrendlineKind, Workbook,
+    ErrorBarKind, ErrorBars, Gridlines, LabelFont, LabelOptions, LabelPosition, LegendPos, LineDash, LineStyle, PointFormat, PointLabel, Series,
+    Trendline, TrendlineKind, Workbook,
 };
 
 use crate::drawing::{dml_color, srgb};
@@ -237,6 +237,12 @@ fn read_dlbl(dl: &El, index: u32) -> PointLabel {
         font: read_label_font(dl),
         fill: dl.path(&["spPr", "solidFill"]).and_then(dml_color),
         callout: dl.path(&["spPr", "prstGeom"]).and_then(|g| g.attr("prst")).and_then(CalloutShape::from_prst),
+        number_format: dl
+            .child("numFmt")
+            .filter(|n| !n.flag("sourceLinked", false))
+            .and_then(|n| n.attr("formatCode"))
+            .map(str::to_string)
+            .filter(|c| !c.is_empty()),
     }
 }
 
@@ -501,6 +507,18 @@ fn read_axis(a: &El) -> AxisOptions {
     }
 }
 
+/// A gridline set's own line (`c:majorGridlines/c:spPr`): colour, width and dash; `None` when it
+/// carries nothing but the element.
+fn read_gridline_style(g: &El) -> Option<LineStyle> {
+    let ln = g.path(&["spPr", "ln"]);
+    let style = LineStyle {
+        color: ln.and_then(|l| l.child("solidFill")).and_then(dml_color),
+        width: ln.and_then(|l| l.attr_f64("w")).map(|w| (w / EMU_PER_PT) as f32).filter(|w| w.is_finite() && *w > 0.0),
+        dash: ln.and_then(|l| l.child("prstDash")).and_then(|d| d.attr("val")).and_then(|v| DASHES.iter().find(|(_, n)| *n == v).map(|(d, _)| *d)),
+    };
+    style.is_set().then_some(style)
+}
+
 /// Whether every chart group in a classic part is a kind Cella models. A part with any other
 /// group (3-D bars, lines, areas or pies, a surface, a pie of pie or bar of pie) is kept as it was
 /// instead of being read into the 2-D model and written back as something else.
@@ -641,6 +659,10 @@ pub fn read_chart(root: &El) -> Option<Chart> {
         gridlines: y_gridlines.major,
         gridlines_minor: y_gridlines.minor,
         x_gridlines,
+        x_major_line: x_ax.and_then(|a| a.child("majorGridlines")).and_then(read_gridline_style),
+        x_minor_line: x_ax.and_then(|a| a.child("minorGridlines")).and_then(read_gridline_style),
+        y_major_line: y_ax.and_then(|a| a.child("majorGridlines")).and_then(read_gridline_style),
+        y_minor_line: y_ax.and_then(|a| a.child("minorGridlines")).and_then(read_gridline_style),
         legend_overlay,
         style: root.child_val("style").and_then(|v| v.parse().ok()).unwrap_or(2),
         x_title: x_ax.and_then(|a| a.child("title")).and_then(rich_title),
@@ -1112,6 +1134,9 @@ pub(crate) fn dlbl_xml(index: u32, no_label: bool, label: Option<&PointLabel>, w
             x.push_str(&label_tx_xml(t, wb, si));
         }
         // CT_DLbl order: tx, numFmt, spPr, txPr.
+        if let Some(code) = l.number_format.as_deref().filter(|c| !c.is_empty()) {
+            let _ = write!(x, "<c:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(code));
+        }
         if let Some(b) = label_box_xml(l.fill.as_ref().and_then(|c| srgb(c, &wb.theme)), l.callout.as_ref()) {
             x.push_str(&b);
         }
@@ -1270,6 +1295,26 @@ fn group_xml(g: G, series: &[(usize, &Series)], ch: &Chart, axes: (u32, u32), wb
     }
 }
 
+/// A gridline set element (`c:majorGridlines`/`c:minorGridlines`) with the set's own line: width in
+/// EMU, colour and dash, in CT_ShapeProperties' order. A set with no formatting is the bare element.
+pub(crate) fn gridlines_xml(tag: &str, style: Option<&LineStyle>, wb: &Workbook) -> String {
+    let Some(st) = style.filter(|s| s.is_set()) else { return format!("<c:{tag}/>") };
+    let mut x = format!("<c:{tag}><c:spPr><a:ln");
+    if let Some(w) = st.width.filter(|w| w.is_finite() && *w > 0.0) {
+        let _ = write!(x, " w=\"{}\"", (f64::from(w) * EMU_PER_PT).round().clamp(1.0, 20_116_800.0) as i64);
+    }
+    x.push('>');
+    if let Some(c) = st.color.as_ref().and_then(|c| srgb(c, &wb.theme)) {
+        let _ = write!(x, "<a:solidFill>{c}</a:solidFill>");
+    }
+    if let Some(d) = st.dash.and_then(|d| DASHES.iter().find(|(k, _)| *k == d)) {
+        let _ = write!(x, "<a:prstDash val=\"{}\"/>", d.1);
+    }
+    x.push_str("</a:ln></c:spPr>");
+    let _ = write!(x, "</c:{tag}>");
+    x
+}
+
 /// A title (`c:title`) with its own font in the paragraph's `a:defRPr`, where Excel keeps a title's
 /// formatting. The chart and the axis titles pass their font and the workbook (a colour may be a
 /// theme slot); a caller with no font passes `None`.
@@ -1316,6 +1361,9 @@ struct Ax<'a> {
     title: Option<&'a str>,
     /// The axis title's own font, when the model carries one.
     title_font: Option<&'a LabelFont>,
+    /// The major and minor gridline sets' own lines.
+    major_line: Option<&'a LineStyle>,
+    minor_line: Option<&'a LineStyle>,
     /// For the title font's colour, which may be a theme slot.
     wb: &'a Workbook,
     options: &'a AxisOptions,
@@ -1422,12 +1470,12 @@ fn axis_xml(a: &Ax<'_>) -> String {
         "valAx"
     };
     let mut s = format!("<c:{tag}><c:axId val=\"{}\"/>{}<c:delete val=\"{}\"/><c:axPos val=\"{}\"/>", a.id, scaling_xml(o), a.delete as u8, a.pos);
-    // CT_*Ax order: majorGridlines, then minorGridlines.
+    // CT_*Ax order: majorGridlines, then minorGridlines, each with its own line.
     if a.grid.major {
-        s.push_str("<c:majorGridlines/>");
+        s.push_str(&gridlines_xml("majorGridlines", a.major_line, a.wb));
     }
     if a.grid.minor {
-        s.push_str("<c:minorGridlines/>");
+        s.push_str(&gridlines_xml("minorGridlines", a.minor_line, a.wb));
     }
     if let Some(t) = a.title {
         s.push_str(&title_xml_font(t, a.title_font, Some(a.wb)));
@@ -1624,6 +1672,8 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Cha
                 pos: "b",
                 delete: false,
                 grid: ch.x_gridlines,
+                major_line: ch.x_major_line.as_ref(),
+                minor_line: ch.x_minor_line.as_ref(),
                 title: ch.x_title.as_deref(),
                 title_font: ch.x_title_font.as_ref(),
                 wb,
@@ -1637,6 +1687,8 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Cha
                 pos: "l",
                 delete: false,
                 grid: y_grid,
+                major_line: ch.y_major_line.as_ref(),
+                minor_line: ch.y_minor_line.as_ref(),
                 title: ch.y_title.as_deref(),
                 title_font: ch.y_title_font.as_ref(),
                 wb,
@@ -1652,6 +1704,8 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Cha
                 pos: "l",
                 delete: false,
                 grid: ch.x_gridlines,
+                major_line: ch.x_major_line.as_ref(),
+                minor_line: ch.x_minor_line.as_ref(),
                 title: ch.x_title.as_deref(),
                 title_font: ch.x_title_font.as_ref(),
                 wb,
@@ -1665,6 +1719,8 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Cha
                 pos: "b",
                 delete: false,
                 grid: y_grid,
+                major_line: ch.y_major_line.as_ref(),
+                minor_line: ch.y_minor_line.as_ref(),
                 title: ch.y_title.as_deref(),
                 title_font: ch.y_title_font.as_ref(),
                 wb,
@@ -1680,6 +1736,8 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Cha
                 pos: "b",
                 delete: false,
                 grid: ch.x_gridlines,
+                major_line: ch.x_major_line.as_ref(),
+                minor_line: ch.x_minor_line.as_ref(),
                 title: ch.x_title.as_deref(),
                 title_font: ch.x_title_font.as_ref(),
                 wb,
@@ -1693,6 +1751,8 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Cha
                 pos: "l",
                 delete: false,
                 grid: y_grid,
+                major_line: ch.y_major_line.as_ref(),
+                minor_line: ch.y_minor_line.as_ref(),
                 title: ch.y_title.as_deref(),
                 title_font: ch.y_title_font.as_ref(),
                 wb,
@@ -1716,6 +1776,8 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Cha
             pos: cat_pos,
             delete: true,
             grid: no_grid,
+            major_line: None,
+            minor_line: None,
             title: None,
             title_font: None,
             wb,
@@ -1729,6 +1791,8 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Cha
             pos: val_pos,
             delete: false,
             grid: no_grid,
+            major_line: None,
+            minor_line: None,
             title: None,
             title_font: None,
             wb,

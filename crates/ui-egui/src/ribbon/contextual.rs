@@ -173,6 +173,14 @@ pub(super) fn chart_design(app: &mut SheetApp, ui: &mut Ui) {
             }
         }
     });
+    let st = big_button(ui, Icon::Save, "Save as\nTemplate", "Save as Template", false);
+    if st.clicked() {
+        act(app, "chart.saveTemplate", json!({"chart": id}));
+    }
+    let at = big_button(ui, Icon::Format, "Apply\nTemplate", "Apply Chart Template", false);
+    if at.clicked() {
+        act(app, "chart.applyTemplate", json!({"chart": id}));
+    }
     let fp = big_button(ui, Icon::Settings, "Format\nPane", "Format Chart pane", false);
     control_keytip(app, ui, &fp, "chartFormatPane");
     if fp.clicked() || invoke(app, "chartFormatPane") {

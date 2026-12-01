@@ -13,7 +13,9 @@
 
 use std::collections::BTreeMap;
 
-use cella_model::{AxisCrossing, AxisOptions, Chart, DisplayUnits, Gridlines, LabelFont, LabelOptions, PointFormat, PointLabel, Series, Workbook};
+use cella_model::{
+    AxisCrossing, AxisOptions, Chart, DisplayUnits, Gridlines, LabelFont, LabelOptions, LineStyle, PointFormat, PointLabel, Series, Workbook,
+};
 
 use crate::chart::{
     MAX_POINTS, cat_data, dlbls_xml, err_bars_children, label_children, label_tx_pr_xml, num_data, point_xml, scaling_xml, series_sp_pr,
@@ -744,20 +746,29 @@ fn display_unit_name(u: DisplayUnits) -> &'static str {
 /// Patches one axis's gridlines: an absent element is off, as the schema spells it, and a new one
 /// is inserted at its schema position. Line formatting Cella does not model is written by the
 /// writer as a plain element, so switching a set off and on again drops the file's own styling.
-fn patch_gridlines(plan: &mut Plan, a: Option<&Node>, then: Gridlines, now: Gridlines) {
+fn patch_gridlines(
+    plan: &mut Plan,
+    a: Option<&Node>,
+    then: Gridlines,
+    now: Gridlines,
+    then_major: Option<&LineStyle>,
+    now_major: Option<&LineStyle>,
+    then_minor: Option<&LineStyle>,
+    now_minor: Option<&LineStyle>,
+    wb: &Workbook,
+) {
     let Some(a) = a else { return };
-    if then == now {
-        return;
-    }
     let order = match a.name.as_str() {
         "catAx" | "dateAx" => CATAX_ORDER,
         _ => VALAX_ORDER,
     };
-    if then.major != now.major {
-        plan.set(a, order, "majorGridlines", now.major.then(|| "<c:majorGridlines/>".to_string()));
+    if then.major != now.major || then_major != now_major {
+        let text = now.major.then(|| crate::chart::gridlines_xml("majorGridlines", now_major, wb));
+        plan.set(a, order, "majorGridlines", text);
     }
-    if then.minor != now.minor {
-        plan.set(a, order, "minorGridlines", now.minor.then(|| "<c:minorGridlines/>".to_string()));
+    if then.minor != now.minor || then_minor != now_minor {
+        let text = now.minor.then(|| crate::chart::gridlines_xml("minorGridlines", now_minor, wb));
+        plan.set(a, order, "minorGridlines", text);
     }
 }
 
@@ -912,7 +923,7 @@ fn label_option_tags() -> [&'static str; 10] {
 /// The `dLbl` children the model owns: the point's index, its deletion and its label. Anything else
 /// in the element (layout, text formatting, a callout's leader lines) is somebody else's and stays.
 fn is_own_label_child(name: &str) -> bool {
-    matches!(name, "idx" | "delete" | "tx" | "spPr" | "txPr" | "dLblPos" | "showVal" | "showCatName" | "showSerName" | "showPercent")
+    matches!(name, "idx" | "delete" | "tx" | "numFmt" | "spPr" | "txPr" | "dLblPos" | "showVal" | "showCatName" | "showSerName" | "showPercent")
 }
 
 /// [`is_own_label_child`] for a whole element: nothing in it would be lost by rebuilding it.
@@ -1549,10 +1560,30 @@ pub fn patch_chart(xml: &str, then: &Chart, now: &Chart, wb: &Workbook, si: usiz
         patch_axis(&mut plan, a, &then.y2_axis, &now.y2_axis, VALAX_ORDER, false, None, None, None, None, wb);
     }
     if then.y_gridlines() != now.y_gridlines() {
-        patch_gridlines(&mut plan, y_ax, then.y_gridlines(), now.y_gridlines());
+        patch_gridlines(
+            &mut plan,
+            y_ax,
+            then.y_gridlines(),
+            now.y_gridlines(),
+            then.y_major_line.as_ref(),
+            now.y_major_line.as_ref(),
+            then.y_minor_line.as_ref(),
+            now.y_minor_line.as_ref(),
+            wb,
+        );
     }
     if then.x_gridlines != now.x_gridlines {
-        patch_gridlines(&mut plan, x_ax, then.x_gridlines, now.x_gridlines);
+        patch_gridlines(
+            &mut plan,
+            x_ax,
+            then.x_gridlines,
+            now.x_gridlines,
+            then.x_major_line.as_ref(),
+            now.x_major_line.as_ref(),
+            then.x_minor_line.as_ref(),
+            now.x_minor_line.as_ref(),
+            wb,
+        );
     }
     // The data table is part of the plot area: replaced in place (its own formatting, if a file
     // gave it any, goes with the four flags the model owns), added before the plot area's shape, or

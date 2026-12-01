@@ -6912,6 +6912,73 @@ fn a_chart_area_fill_is_set_cleared_and_saved() {
 }
 
 #[test]
+fn the_template_commands_ask_for_a_file_when_given_none() {
+    let mut s = s();
+    chart_data(&mut s);
+    s.execute("insert.chart", json!({"type": "column", "range": "A1:E7"})).unwrap();
+    s.ui_requests.clear();
+    s.execute("chart.saveTemplate", json!({})).unwrap();
+    assert!(
+        s.ui_requests.iter().any(|r| matches!(r, crate::UiRequest::Dialog(n, _) if n == "saveChartTemplate")),
+        "a menu click asks for where to put the template"
+    );
+    s.ui_requests.clear();
+    s.execute("chart.applyTemplate", json!({})).unwrap();
+    assert!(s.ui_requests.iter().any(|r| matches!(r, crate::UiRequest::Dialog(n, _) if n == "openChartTemplate")), "and for which template to apply");
+}
+
+#[test]
+fn a_point_label_carries_its_own_number_format() {
+    let mut s = s();
+    chart_data(&mut s);
+    s.execute("insert.chart", json!({"type": "column", "range": "A1:E7"})).unwrap();
+    let chart = |s: &Session| s.doc().unwrap().wb.active().unwrap().charts[0].clone();
+    s.execute("chart.setDataLabels", json!({"on": true, "value": true})).unwrap();
+    s.execute("chart.setDataLabels", json!({"series": 0, "point": 1, "numberFormat": "0.0%"})).unwrap();
+    let label = chart(&s).series[0].point_label(1).cloned().expect("the point's label");
+    assert_eq!(label.number_format.as_deref(), Some("0.0%"));
+    // It survives a save and reopen, and the series' options are untouched.
+    let r = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let b64 = r["base64"].as_str().unwrap().to_string();
+    s.execute("file.open", json!({"name": "plabel.xlsx", "base64": b64})).unwrap();
+    let c = chart(&s);
+    assert_eq!(c.series[0].point_label(1).and_then(|l| l.number_format.clone()).as_deref(), Some("0.0%"));
+    assert_eq!(c.series[0].labels.as_ref().and_then(|l| l.number_format.clone()), None);
+}
+
+#[test]
+fn gridlines_carry_their_own_line() {
+    use cella_model::{Color, LineDash};
+    let mut s = s();
+    chart_data(&mut s);
+    s.execute("insert.chart", json!({"type": "column", "range": "A1:E7"})).unwrap();
+    let chart = |s: &Session| s.doc().unwrap().wb.active().unwrap().charts[0].clone();
+    s.execute("chart.formatGridlines", json!({"axis": "y", "color": "#FF0000", "width": 2, "dash": "dash"})).unwrap();
+    let line = chart(&s).y_major_line.expect("the major set's line");
+    assert_eq!(line.color, Some(Color::from_hex("#FF0000").unwrap_or_default()));
+    assert_eq!(line.width, Some(2.0));
+    assert_eq!(line.dash, Some(LineDash::Dash));
+    assert!(chart(&s).y_minor_line.is_none(), "the minor set is untouched");
+    // The minor set, and a clear that leaves the rest of the set alone.
+    s.execute("chart.formatGridlines", json!({"axis": "y", "minor": true, "color": "#00FF00"})).unwrap();
+    assert_eq!(chart(&s).y_minor_line.and_then(|l| l.color), Some(Color::from_hex("#00FF00").unwrap_or_default()));
+    // It survives a save and reopen.
+    let r = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let b64 = r["base64"].as_str().unwrap().to_string();
+    s.execute("file.open", json!({"name": "grid.xlsx", "base64": b64})).unwrap();
+    let line = chart(&s).y_major_line.expect("still there");
+    assert_eq!((line.width, line.dash), (Some(2.0), Some(LineDash::Dash)));
+    // A present-and-null key clears that field; clearing them all drops the style.
+    s.execute("chart.formatGridlines", json!({"axis": "y", "color": null})).unwrap();
+    let line = chart(&s).y_major_line.expect("the width and dash stay");
+    assert_eq!(line.color, None);
+    s.execute("chart.formatGridlines", json!({"axis": "y", "width": null, "dash": null})).unwrap();
+    assert!(chart(&s).y_major_line.is_none());
+    assert!(s.execute("chart.formatGridlines", json!({"axis": "y"})).is_err(), "something to change");
+    assert!(s.execute("chart.formatGridlines", json!({"axis": "y2", "color": "#000000"})).is_err());
+}
+
+#[test]
 fn a_minor_unit_is_set_on_a_value_axis_and_on_a_date_axis() {
     let mut s = s();
     chart_data(&mut s);
@@ -7063,8 +7130,13 @@ fn a_chart_template_applies_its_type_and_formatting_not_its_data() {
     let xlsx = dst.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
     let bytes = xlsx["base64"].as_str().unwrap_or_default().to_string();
     assert!(dst.execute("chart.applyTemplate", json!({"base64": bytes})).is_err(), "an xlsx is not a chart template");
-    assert!(dst.execute("chart.applyTemplate", json!({})).is_err(), "path or base64 is required");
-    assert!(dst.execute("chart.saveTemplate", json!({})).is_err(), "a path or base64 is required to save one");
+    // A menu call with no file asks for one rather than failing.
+    dst.ui_requests.clear();
+    dst.execute("chart.applyTemplate", json!({})).unwrap();
+    assert!(dst.ui_requests.iter().any(|r| matches!(r, crate::UiRequest::Dialog(n, _) if n == "openChartTemplate")));
+    dst.ui_requests.clear();
+    dst.execute("chart.saveTemplate", json!({})).unwrap();
+    assert!(dst.ui_requests.iter().any(|r| matches!(r, crate::UiRequest::Dialog(n, _) if n == "saveChartTemplate")));
 }
 
 #[test]
@@ -7243,11 +7315,16 @@ fn a_point_label_is_set_for_exactly_one_point() {
     let c = s.doc().unwrap().wb.active().unwrap().charts[0].clone();
     let l = c.series[1].point_labels[0].clone();
     assert_eq!((l.index, l.text.as_deref(), l.position), (2, Some("Data!$C$3"), LabelPosition::Top));
-    // A point needs a series, and a point label has no legend key, separator or number format.
+    // A point needs a series, and a point label has no legend key or separator — but it has a
+    // number format of its own.
     assert!(s.execute("chart.setDataLabels", json!({"point": 0, "text": "x"})).is_err());
     assert!(s.execute("chart.setDataLabels", json!({"series": 0, "point": 0, "legendKey": true})).is_err());
     assert!(s.execute("chart.setDataLabels", json!({"series": 0, "point": 0, "separator": " / "})).is_err());
-    assert!(s.execute("chart.setDataLabels", json!({"series": 0, "point": 0, "numberFormat": "0.0"})).is_err());
+    s.execute("chart.setDataLabels", json!({"series": 0, "point": 0, "numberFormat": "0.0"})).unwrap();
+    assert_eq!(
+        s.doc().unwrap().wb.active().unwrap().charts[0].series[0].point_label(0).and_then(|l| l.number_format.clone()).as_deref(),
+        Some("0.0")
+    );
     assert!(s.execute("chart.setDataLabels", json!({"text": "x"})).is_err(), "`text` needs `point`");
     // `on: false` on a point hides just that label.
     s.execute("chart.setDataLabels", json!({"series": 1, "point": 1, "on": false})).unwrap();

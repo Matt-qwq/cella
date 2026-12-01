@@ -3199,6 +3199,23 @@ fn a_chart_area_fill_paints_the_background() {
 }
 
 #[test]
+fn gridlines_draw_in_their_own_line() {
+    let m = ApproxMeasure;
+    let mut c = chart(ChartKind::ColumnClustered);
+    let red: Rgba = [200, 0, 0, 255];
+    c.y_major_line =
+        Some(cella_model::LineStyle { color: Some(cella_model::Color::rgb(200, 0, 0)), width: Some(2.0), dash: Some(cella_model::LineDash::Dash) });
+    let prims = render(&c, &sample(ChartKind::ColumnClustered), 640.0, 400.0, &m);
+    let line = prims.iter().find_map(|p| match p {
+        Prim::Line { pts, color, width, dash } if *color == red && pts.len() == 2 && (pts[0][1] - pts[1][1]).abs() < 0.01 => Some((*width, *dash)),
+        _ => None,
+    });
+    let (width, dash) = line.expect("the value axis' major gridline is drawn in the set's own line");
+    assert!((width - 2.0).abs() < 0.01, "its width: {width}");
+    assert!(dash, "and its dash: {dash}");
+}
+
+#[test]
 fn a_minor_unit_spaces_the_minor_gridlines() {
     let m = ApproxMeasure;
     let mut c = chart(ChartKind::ColumnClustered);
@@ -3324,4 +3341,30 @@ fn a_chart_title_draws_in_its_own_font() {
     assert!(bold && italic);
     assert_eq!(family.as_deref(), Some("Georgia"));
     assert_eq!(color, col);
+}
+
+#[test]
+fn a_date_axis_data_table_puts_each_column_at_its_date() {
+    let m = ApproxMeasure;
+    let col: Rgba = [9, 9, 9, 255];
+    let mut c = date_chart();
+    c.kind = ChartKind::Line;
+    c.data_table = Some(cella_model::ChartDataTable::default());
+    let mut d = date_data();
+    d.series = vec![series("S", &[1.0, 2.0, 3.0], col, ChartKind::Line)];
+    let (a, b, e) = date_serials();
+    let prims = render(&c, &d, 640.0, 400.0, &m);
+    let xs: Vec<f32> = ["Jan 1", "Jan 15", "Jun 1"]
+        .iter()
+        .filter_map(|want| {
+            prims.iter().find_map(|p| match p {
+                Prim::Text { text, x, .. } if text == want => Some(*x),
+                _ => None,
+            })
+        })
+        .collect();
+    assert_eq!(xs.len(), 3, "the table prints its category row: {xs:?}");
+    let (g1, g2) = (f64::from(xs[1] - xs[0]), f64::from(xs[2] - xs[1]));
+    let want = (e - b) / (b - a);
+    assert!((g2 / g1 / want - 1.0).abs() < 0.05, "the columns follow the dates: {xs:?}");
 }

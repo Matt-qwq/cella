@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use cella_model::{
     Anchor, AnchorMode, AxisCrossing, AxisOptions, AxisTimeUnit, CalloutShape, Chart, ChartKind, Color, DisplayUnits, ErrorBarDirection,
-    ErrorBarKind, ErrorBars, Gridlines, LabelFont, LabelOptions, LabelPosition, LegendPos, PointFormat, PointLabel, Series, Sheet,
+    ErrorBarKind, ErrorBars, Gridlines, LabelFont, LabelOptions, LabelPosition, LegendPos, LineDash, PointFormat, PointLabel, Series, Sheet,
 };
 use serde_json::{Value as Json, json};
 
@@ -41,6 +41,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{chart?, path?: \".crtx\" path, base64?: the package's bytes (exactly one)} → {chart, kind, series}: applies the template's chart type, axis, label, legend, gridline, table and series formatting to this chart; its data, series names, categories and titles stay",
             has_doc,
             apply_template
+        ),
+        cmd!(
+            "chart.formatGridlines",
+            "Format Gridlines",
+            ["Format", "Current Selection"],
+            None,
+            "{chart?, axis?: x|y (default y), minor?: bool (the minor set; default the major one), color?: hex|none|null, width?: 0.25..12|null, dash?: solid|dot|dash|lgDash|dashDot|lgDashDot|lgDashDotDot|sysDash|sysDot|sysDashDot|sysDashDotDot|none|null} (the set's own line, c:majorGridlines/c:spPr; a present-and-null key clears that field)",
+            has_doc,
+            format_gridlines
         ),
         cmd!(
             "chart.setDataLabels",
@@ -711,7 +720,9 @@ fn save_template(s: &mut Session, p: &Json) -> Result<Json> {
     let as_base64 = bool_param(p, "base64").unwrap_or(false);
     let path = str_param(p, "path").map(str::to_string);
     if !as_base64 && path.is_none() {
-        return Err(bad(C, "give a path for the .crtx, or base64 true to return the package"));
+        // Menu invocation asks for a file; a programmatic caller must pass a path or base64.
+        s.ui_requests.push(crate::UiRequest::Dialog("saveChartTemplate".into(), json!({})));
+        return ok();
     }
     let (si, ci) = find_chart(s, p)?;
     let d = s.doc()?;
@@ -735,7 +746,11 @@ fn apply_template(s: &mut Session, p: &Json) -> Result<Json> {
         (Some(path), None) => crate::io::read_file(path)?,
         (None, Some(b64)) => crate::io::base64_decode(b64).ok_or_else(|| bad(C, "base64 is not valid"))?,
         (Some(_), Some(_)) => return Err(bad(C, "give path or base64, not both")),
-        (None, None) => return Err(bad(C, "give path or base64 (a .crtx chart template)")),
+        (None, None) => {
+            // Menu invocation asks for the file to apply; a programmatic caller passes one.
+            s.ui_requests.push(crate::UiRequest::Dialog("openChartTemplate".into(), json!({})));
+            return ok();
+        }
     };
     let template = cella_xlsx::read_chart_template(&bytes).ok_or_else(|| {
         bad(C, "this file is not a chart template Cella can read (its main part is missing or its chart type is one Cella does not model)")
@@ -747,6 +762,74 @@ fn apply_template(s: &mut Session, p: &Json) -> Result<Json> {
         let c = cx.sheet_mut(si)?.charts.get_mut(ci).ok_or_else(|| bad(C, "no such chart"))?;
         c.apply_template(&template);
         Ok(json!({"chart": c.id, "kind": kind, "series": series}))
+    })
+}
+
+/// The dash a `chart.formatGridlines` name means (`None` clears the field).
+fn dash_param(v: &Json, cmd: &str) -> Result<Option<LineDash>> {
+    match v.as_str() {
+        Some("solid") => Ok(Some(LineDash::Solid)),
+        Some("dot") => Ok(Some(LineDash::Dot)),
+        Some("dash") => Ok(Some(LineDash::Dash)),
+        Some("lgDash") => Ok(Some(LineDash::LgDash)),
+        Some("dashDot") => Ok(Some(LineDash::DashDot)),
+        Some("lgDashDot") => Ok(Some(LineDash::LgDashDot)),
+        Some("lgDashDotDot") => Ok(Some(LineDash::LgDashDotDot)),
+        Some("sysDash") => Ok(Some(LineDash::SysDash)),
+        Some("sysDot") => Ok(Some(LineDash::SysDot)),
+        Some("sysDashDot") => Ok(Some(LineDash::SysDashDot)),
+        Some("sysDashDotDot") => Ok(Some(LineDash::SysDashDotDot)),
+        Some("none") | Some("") | None => Ok(None),
+        Some(other) => Err(bad(cmd, format!("unknown dash `{other}`"))),
+    }
+}
+
+/// Excel's Format Major/Minor Gridlines: a gridline set's own colour, width and dash
+/// (`c:majorGridlines/c:spPr`). A set that is off keeps its line, so switching it back on restores it.
+fn format_gridlines(s: &mut Session, p: &Json) -> Result<Json> {
+    const CMD: &str = "chart.formatGridlines";
+    let axis = axis_param(p, CMD)?;
+    if axis == AxisSel::Y2 {
+        return Err(bad(CMD, "the secondary axis' gridlines are not modelled: format the category or value axis"));
+    }
+    let minor = bool_param(p, "minor").unwrap_or(false);
+    if !["color", "width", "dash"].iter().any(|k| p.get(*k).is_some()) {
+        return Err(bad(CMD, "give color, width or dash"));
+    }
+    let width = match p.get("width") {
+        None => None,
+        // A present-and-null width clears the field.
+        Some(Json::Null) => Some(None),
+        Some(v) => {
+            let w = v.as_f64().map(|w| w as f32).filter(|w| w.is_finite()).ok_or_else(|| bad(CMD, "width must be a number of points"))?;
+            if !(0.25..=12.0).contains(&w) {
+                return Err(bad(CMD, "width must be between 0.25 and 12 points"));
+            }
+            Some(Some(w))
+        }
+    };
+    with_chart(s, p, |c| {
+        if c.kind.is_chartex() {
+            return Err(bad(CMD, "a chartex part keeps its gridlines' own formatting: it has no spPr Cella models"));
+        }
+        let slot = match (axis, minor) {
+            (AxisSel::X, false) => &mut c.x_major_line,
+            (AxisSel::X, true) => &mut c.x_minor_line,
+            (_, false) => &mut c.y_major_line,
+            (_, true) => &mut c.y_minor_line,
+        };
+        let mut style = slot.take().unwrap_or_default();
+        if let Some(v) = p.get("color") {
+            style.color = color_param_for(CMD, v, "color")?;
+        }
+        if let Some(w) = width {
+            style.width = w;
+        }
+        if let Some(v) = p.get("dash") {
+            style.dash = dash_param(v, CMD)?;
+        }
+        *slot = style.is_set().then_some(style);
+        Ok(())
     })
 }
 
@@ -897,9 +980,6 @@ fn set_data_labels(s: &mut Session, p: &Json) -> Result<Json> {
         if separator.is_some() {
             return Err(bad(cmd, "a point's label has no separator of its own in Cella's model"));
         }
-        if number_format.is_some() {
-            return Err(bad(cmd, "a point's label has no number format of its own in Cella's model"));
-        }
     } else if text.is_some() {
         return Err(bad(cmd, "`text` needs `point`: it sets one point's label"));
     }
@@ -918,7 +998,7 @@ fn set_data_labels(s: &mut Session, p: &Json) -> Result<Json> {
             return set_chartex_labels(c, cmd, on, series, point, &flags, position, separator.clone(), number_format.clone(), font, delete, show);
         }
         if let (Some(i), Some(pi)) = (series, point) {
-            set_one_point_label(c, i, pi, on, text, position, &flags, any_flag, font, label_fill, label_callout);
+            set_one_point_label(c, i, pi, on, text, position, &flags, any_flag, font, label_fill, label_callout, number_format);
             return Ok(());
         }
         // A series can hide its labels while the chart keeps them: `on: false` with a series.
@@ -1021,6 +1101,7 @@ fn set_one_point_label(
     font: Option<LabelFont>,
     fill: Option<Option<Color>>,
     callout: Option<Option<CalloutShape>>,
+    number_format: Option<String>,
 ) {
     let Some(se) = c.series.get_mut(series) else { return };
     if !on {
@@ -1048,6 +1129,9 @@ fn set_one_point_label(
     if let Some(shape) = callout {
         label.callout = shape;
     }
+    if let Some(code) = number_format {
+        label.number_format = Some(code).filter(|c| !c.is_empty());
+    }
     for (key, value) in flags {
         let Some(v) = value else { continue };
         match *key {
@@ -1063,7 +1147,8 @@ fn set_one_point_label(
         || label.position != LabelPosition::Auto
         || label.font.is_some()
         || label.fill.is_some()
-        || label.callout.is_some();
+        || label.callout.is_some()
+        || label.number_format.is_some();
     if !given {
         // Nothing asked for: the point's label shows again (the way `showPoint` does).
         if let Some(pt) = se.point(pi as usize).copied()

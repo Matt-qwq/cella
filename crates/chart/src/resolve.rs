@@ -183,6 +183,7 @@ fn point_labels(wb: &Workbook, sheet: usize, labels: &[PointLabel], theme: &Them
                 font: label_font(l.font.as_ref(), theme),
                 fill: rgba(&l.fill, theme),
                 round: matches!(l.callout, Some(cella_model::CalloutShape::RoundRect)),
+                number_format: l.number_format.clone(),
             })
         })
         .collect();

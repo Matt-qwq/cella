@@ -949,6 +949,23 @@ impl SheetApp {
                     dl(&name, &b);
                 }
             }
+            // The chart template commands ask for a file; the system picker supplies it.
+            "saveChartTemplate" => {
+                let suggested = "Chart Template".to_string();
+                if let Some(pick) = &self.services.pick_save
+                    && let Some(path) = pick(&suggested)
+                {
+                    let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.crtx") } else { path };
+                    self.run_or_alert("chart.saveTemplate", json!({"path": path}));
+                }
+            }
+            "openChartTemplate" => {
+                if let Some(pick) = &self.services.pick_open
+                    && let Some(path) = pick()
+                {
+                    self.run_or_alert("chart.applyTemplate", json!({"path": path}));
+                }
+            }
             // File › Options (`file.options`) and the File tab itself open the Backstage view.
             "options" => self.open_backstage(backstage::Page::Options),
             "backstage" => {
