@@ -28,6 +28,10 @@ const SAMPLES: &[&str] = &[
     "العربية: نص عربي طويل",
     "हिन्दी: देवनागरी पाठ",
     "ไทย: ข้อความภาษาไทย",
+    // A cell that mixes scripts no single face covers: shaped per run since 12-01, and drawn
+    // unshaped (right glyphs, no joining) before that.
+    "中文 العربية English 123",
+    "مرحبا 中文 123",
 ];
 
 fn main() {
@@ -66,11 +70,11 @@ fn main() {
         )
         .expect("format");
     }
-    s.execute("home.columnWidth", json!({"cols": "A:K", "width": 190.0})).ok();
+    s.execute("home.columnWidth", json!({"cols": "A:M", "width": 150.0})).ok();
     s.execute("home.rowHeight", json!({"rows": format!("1:{last}"), "height": 34.0})).ok();
     cella_ui_egui::fonts::catalog();
     let mut harness =
-        egui_kittest::Harness::builder().with_size(egui::vec2(1720.0, 640.0)).with_pixels_per_point(scale).with_max_steps(12).wgpu().build_ui_state(
+        egui_kittest::Harness::builder().with_size(egui::vec2(1760.0, 640.0)).with_pixels_per_point(scale).with_max_steps(12).wgpu().build_ui_state(
             move |ui, app: &mut SheetApp| {
                 let ctx = ui.ctx().clone();
                 app.logic(&ctx);
