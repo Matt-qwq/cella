@@ -428,21 +428,67 @@ impl Sheet {
         }
     }
     pub fn style_id(&self, c: CellRef) -> StyleId {
-        if let Some(style) = self.cells.style(c) {
-            return style;
-        }
-        if let Some(style) = self.band_style(c) {
-            return style;
-        }
-        if let Some(s) = self.rows.get(&c.row).and_then(|r| r.style) {
-            return s;
-        }
-        self.cols.get(&c.col).and_then(|r| r.style).unwrap_or_default()
+        self.cells.style(c).unwrap_or_else(|| self.blank_style(c))
+    }
+    /// The style a blank at `c` answers with: the newest [`StyleBand`](StyleBand) over it, then
+    /// its row's, then its column's. [`style_id`](`Self::style_id`) is this behind the cell's own.
+    pub fn blank_style(&self, c: CellRef) -> StyleId {
+        self.band_style(c)
+            .or_else(|| self.rows.get(&c.row).and_then(|r| r.style))
+            .or_else(|| self.cols.get(&c.col).and_then(|r| r.style))
+            .unwrap_or_default()
     }
     /// The style the newest [`StyleBand`](StyleBand) covering `c` carries: the answer for a blank
     /// cell, which [`style_id`](Self::style_id) reads after the cell's own style.
     pub fn band_style(&self, c: CellRef) -> Option<StyleId> {
         self.style_bands.iter().rev().find(|b| b.range.contains(c)).map(|b| b.style)
+    }
+    /// Clear Contents over every stored cell of this sheet: each value and formula goes, and a
+    /// cell stays only where its own style says more than the sheet already answers for a blank
+    /// there (a [`StyleBand`], a row style or a column style is what the blank answers with, so the
+    /// cell under it has nothing left to add). Returns how many styled blanks stayed.
+    ///
+    /// It builds the survivor store in one uncached scan rather than collecting the cells it is
+    /// about to rewrite and writing each back. That collection is a `Cell` clone a cell (its formula
+    /// text included) and the write shifts a band's stripes per cell: a thousand-column sheet of
+    /// eight million cells paid 5.4 s and a several-hundred-megabyte spike for a clear whose
+    /// answer is that no cell is left. A sheet whose formats live in bands or lines keeps none.
+    pub fn clear_contents_keeping_formats(&mut self) -> usize {
+        // Where neither a band nor a line formats anything and no stored cell carries a style of
+        // its own, every cell is a plain value or formula and nothing of it survives: the store
+        // goes without being walked, which is the whole-sheet Delete of an ordinary sheet.
+        let banded = !self.style_bands.is_empty();
+        let lined = self.rows.iter().any(|(_, l)| l.style.is_some()) || self.cols.iter().any(|(_, l)| l.style.is_some());
+        if !banded && !lined && self.cells.all_styles_default() {
+            self.cells = CellStore::default();
+            self.cell_pictures.clear();
+            self.spill_values.clear();
+            self.spill_ranges.clear();
+            return 0;
+        }
+        let all = RangeRef::new(CellRef::new(0, 0), CellRef::new(u32::MAX, u32::MAX));
+        let mut fresh = CellStore::default();
+        let mut stayed = 0usize;
+        for (at, cell) in self.cells.iter_scan(all) {
+            // A band or a line style already answers for the blank, so a cell that repeats one
+            // is not stored; the lookups are skipped when the sheet has neither, which keeps a
+            // tall sheet's walk down to a style compare a cell.
+            let mut blank = if banded { self.band_style(at) } else { None };
+            if blank.is_none() && lined {
+                blank = self.rows.get(&at.row).and_then(|r| r.style).or_else(|| self.cols.get(&at.col).and_then(|r| r.style));
+            }
+            if cell.style != blank.unwrap_or_default() {
+                fresh.set(at, Cell { value: Value::Empty, formula: None, style: cell.style });
+                stayed = stayed.saturating_add(1);
+            }
+        }
+        self.cells = fresh;
+        // A picture in a cell is content, so it goes with the value it replaced (a per-cell
+        // `set_cell` removes it the same way); a floating object is not a cell and stays.
+        self.cell_pictures.clear();
+        self.spill_values.clear();
+        self.spill_ranges.clear();
+        stayed
     }
     /// Expands the style bands into stored cells: an unstored cell takes the newest band covering
     /// it, and a stored cell keeps its own style (that is what [`style_id`](Self::style_id) already
@@ -909,6 +955,42 @@ mod tests {
         );
     }
 
+    /// Clear Contents keeps a format that no cell holds and drops the cell that only repeated
+    /// one: a plain sheet keeps no cell at all, which is what makes a whole-sheet Delete cheap
+    /// (`Sheet::clear_contents_keeping_formats`).
+    #[test]
+    fn a_clear_keeps_only_the_styles_a_blank_does_not_already_answer() {
+        let mut sh = Sheet::new("S");
+        sh.set_value(CellRef::parse("A1").unwrap(), Value::Number(1.0));
+        let bold = StyleId(7);
+        sh.cells.set(CellRef::parse("B1").unwrap(), Cell { value: Value::Text("x".into()), style: bold, ..Cell::default() });
+        assert_eq!(sh.clear_contents_keeping_formats(), 1, "only the styled cell stays");
+        assert!(sh.cells.get(CellRef::parse("A1").unwrap()).is_none(), "a plain cell is not kept");
+        let kept = sh.cells.get(CellRef::parse("B1").unwrap()).expect("the styled cell stays as a blank");
+        assert!(kept.value.is_empty() && kept.formula.is_none());
+        assert_eq!(kept.style, bold);
+        assert_eq!(sh.style_id(CellRef::parse("B1").unwrap()), bold);
+    }
+
+    /// Every cell of a banded block that holds only a value is dropped, because the band still
+    /// answers for the blank left behind; a cell that opts out of its row style is kept.
+    #[test]
+    fn a_clear_leaves_a_band_formatted_blank_unstored() {
+        let band = StyleId(3);
+        let mut sh = Sheet::new("S");
+        sh.style_bands.push(StyleBand { range: RangeRef::parse("B2:D9").unwrap(), style: band });
+        for row in 1..4 {
+            for col in 1..4 {
+                sh.set_value(CellRef::new(row, col), Value::Number(f64::from(row * 10 + col)));
+            }
+        }
+        sh.rows.entry(20).or_default().style = Some(StyleId(9));
+        sh.set_value(CellRef::new(20, 0), Value::Number(5.0));
+        assert_eq!(sh.clear_contents_keeping_formats(), 0, "the band and the row style cover every cell");
+        assert!(sh.cells.is_empty());
+        assert_eq!(sh.style_id(CellRef::new(1, 1)), band, "the band still formats the blank");
+        assert_eq!(sh.style_id(CellRef::new(20, 0)), StyleId(9), "and so does the row style");
+    }
     #[test]
     fn chart_sheets_hold_one_chart_and_no_cells() {
         let chart = Chart { id: 7, kind: crate::features::ChartKind::ColumnClustered, title: Some("Sales".into()), ..Chart::default() };

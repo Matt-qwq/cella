@@ -773,6 +773,30 @@ fn clearing_formats_collapses_runs_and_leaves_the_rows_below() {
 
 /// A workbook that holds a formula keeps the cell-by-cell clear, because `CELL("format")` reads a
 /// style: the two paths must clear the same thing.
+/// Clear Contents of a whole sheet keeps the formats a blank still answers with and drops every
+/// cell that only repeated one, so a plain sheet is left holding no cell at all — the shape that
+/// makes the clear a scan instead of a rewrite a cell (5.4 s and a second copy of the cells on a
+/// thousand-column sheet), and the one the store can be checked for.
+#[test]
+fn clearing_a_whole_sheet_keeps_only_formatted_blanks() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1:C3", "values": [[1, 2, 3], [4, 5, 6], [7, 8, 9]]})).unwrap();
+    s.execute("home.bold", json!({"range": "B1:C1", "on": true})).unwrap();
+    s.execute("edit.clearContents", json!({"range": "A1:C3"})).unwrap();
+    for a in ["A1", "B1", "C2", "C3"] {
+        assert_eq!(v(&s, a), Value::Empty, "{a} lost its value");
+    }
+    let sh = s.doc().unwrap().wb.sheets.first().cloned().unwrap();
+    for (c, cell) in sh.cells.iter() {
+        assert!(cell.value.is_empty() && cell.formula.is_none(), "{} kept its content", c.a1());
+        assert_eq!(sh.style_id(c), cell.style, "{} is a formatted blank", c.a1());
+    }
+    assert!(sh.cells.len() <= 2, "only the bold row can need a cell, {} stayed", sh.cells.len());
+    assert_ne!(sh.style_id(CellRef::parse("B1").unwrap()), cella_model::StyleId::DEFAULT, "the bold survived its content");
+    assert_eq!(sh.style_id(CellRef::parse("A1").unwrap()), cella_model::StyleId::DEFAULT, "and the plain cells are plain");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::from(1.0), "undo brings the block back");
+}
 #[test]
 fn clearing_formats_takes_the_same_cells_when_a_formula_is_around() {
     let mut s = s();

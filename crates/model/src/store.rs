@@ -3150,6 +3150,12 @@ impl CellStore {
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
+    /// Whether every stored cell carries the default style of its own, so a clear could drop the
+    /// store without walking it. A paged band says no: answering for it would decode the page,
+    /// and the caller's walk decodes it anyway.
+    pub fn all_styles_default(&self) -> bool {
+        self.pages.is_empty() && self.bands.values().all(|b| b.style_ids.iter().all(|id| *id == StyleId::DEFAULT))
+    }
 
     /// The live band, or the decoded copy of its page. The `Arc` is returned so a caller can keep
     /// it alive while it walks the band after the store borrow ends.

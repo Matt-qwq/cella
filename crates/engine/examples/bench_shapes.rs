@@ -68,6 +68,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("edit.clearFormats", "walks every cell's style"),
     ("home.formatCells", "writes a style per cell"),
     ("edit.clearAll", "clears the used area"),
+    ("edit.clearContents", "empties every value, keeping the formats"),
     ("data.sortAscending", "sorts the body by one column"),
     ("range.move", "moves a block"),
     ("home.autofitColumnWidth", "measures every column"),

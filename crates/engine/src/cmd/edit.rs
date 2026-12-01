@@ -2056,8 +2056,11 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let ranges = target_ranges(s, p)?;
     // Delete on checkboxes works in two passes (as in Excel): checked boxes are unchecked first,
-    // and only when every box in the selection is unchecked are the boxes removed.
-    let uncheck_only = what == "contents" && {
+    // and only when every box in the selection is unchecked are the boxes removed. A workbook
+    // with no checkbox style anywhere has no box to find, and this scan is every stored cell of
+    // every target range, so it is only worth running when the format exists at all.
+    let has_checkboxes = s.doc().is_ok_and(|d| d.wb.styles.iter().any(|(_, st)| st.num_fmt.as_str() == "checkbox"));
+    let uncheck_only = what == "contents" && has_checkboxes && {
         let d = s.doc()?;
         d.wb.sheet(sheet).is_some_and(|sh| {
             ranges.iter().any(|r| {
@@ -2102,6 +2105,23 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
                 sh.cell_pictures.retain(|c, _| !r.contains(*c));
                 sh.cells = cella_model::CellStore::default();
                 cx.structural = true;
+            } else if what == "contents"
+                && r == used
+                && !has_checkboxes
+                // A picture is content and goes with the clear, so the whole-sheet path only
+                // takes a range that already covers every one of them (a picture at a cell
+                // with no value is not part of the used range).
+                && cx.wb.sheet(sheet).is_none_or(|sh| sh.cell_pictures.keys().all(|c| r.contains(*c)))
+            {
+                // Nothing survives but what a blank already answers with (a style band, a row or
+                // a column style), so the store is rebuilt from the surviving styled cells
+                // instead of rewritten a cell at a time: a Delete over a whole sheet used to
+                // collect 8M cells and write them back (5.4 s on a thousand-column sheet), and
+                // the collectors are also why it held a second copy of the sheet's cells.
+                let sh = cx.sheet_mut(sheet)?;
+                sh.clear_contents_keeping_formats();
+                cx.structural = true;
+                continue;
             } else if what == "formats" && spans_columns && !formula_readers {
                 // A row's styles are run-length encoded, so one row's runs collapse to a single
                 // default run in one splice — where a cell-by-cell clear writes a thousand cells
