@@ -552,7 +552,7 @@ pub fn toast(app: &mut SheetApp, ctx: &egui::Context) {
         },
     );
     // Animate while entering or leaving; otherwise the toast only needs to be checked for expiry.
-    let animating = age < TOAST_IN_MS || age > TOAST_MS - TOAST_OUT_MS;
+    let animating = !(TOAST_IN_MS..=TOAST_MS - TOAST_OUT_MS).contains(&age);
     ctx.request_repaint_after(std::time::Duration::from_millis(if animating { 16 } else { 200 }));
 }
 
