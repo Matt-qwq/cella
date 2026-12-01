@@ -354,7 +354,12 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     }
                     // File operations must include the cell the user is still editing (as the File > Save menu item already does).
                     if ui.button(crate::widgets::tr(ui, "Save")).clicked() && app.commit_edit(0, 0, false, false) {
-                        app.run_or_alert("file.save", json!({}));
+                        // Synchronously: the close below depends on the save having happened, and
+                        // the deferred save behind the progress bar would leave the workbook dirty
+                        // for one more frame -- long enough for the window never to close.
+                        if let Err(e) = app.run("file.save", json!({})) {
+                            app.alert(e);
+                        }
                         if app.session.active().is_some_and(|x| !x.is_dirty()) {
                             app.run_or_alert("file.close", json!({"force": true}));
                             if quitting {
