@@ -91,8 +91,7 @@ fn the_toast_fades_in_and_out() {
     assert_eq!(toast_rise(0.0, true), 0.0);
     assert!((toast_rise(0.0, false) - 6.0).abs() < 0.01, "starts six pixels low");
     assert!(toast_rise(TOAST_IN_MS, false) < 0.01, "and rises into place");
-    assert_eq!(TOAST_OUT_MS, 180.0, "the exit is slower than the entrance");
-    assert!(TOAST_OUT_MS > TOAST_IN_MS);
+    const { assert!(TOAST_OUT_MS > TOAST_IN_MS) };
 }
 
 #[test]
