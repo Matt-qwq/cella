@@ -469,12 +469,65 @@ fn mixed_text_keeps_winansi_runs_in_the_standard_font() {
 }
 #[test]
 fn a_character_the_font_lacks_keeps_the_cid_fallback() {
-    // The synthetic font maps Ж but not अ: one item gets the face covering most of it (Ж), and the
-    // character that face cannot set keeps the predefined CID font.
+    // The synthetic font maps Ж but not अ: one item is two runs, so each script gets the face that
+    // covers it — the synthetic one for Ж, an installed Devanagari face for अ. With no such face
+    // installed, अ keeps the predefined CID font.
     let pdf = embedded_pdf("Жअ");
     assert!(find(&pdf, b"<0001> Tj").is_some());
-    assert!(find(&pdf, b"<0905> Tj").is_some(), "uncovered text keeps the UTF-16 CID font");
-    assert!(find(&pdf, b"/Encoding /UniGB-UTF16-H").is_some());
+    if cella_core::fonts::resolve_for_char('अ').is_ok() {
+        assert_eq!(count(&pdf, b"/FontFile2"), 2, "one subset per script in the item");
+        assert!(find(&pdf, b"<0905>").is_some(), "अ maps back through the second face's CMap");
+    } else {
+        assert!(find(&pdf, b"<0905> Tj").is_some(), "uncovered text keeps the UTF-16 CID font");
+        assert!(find(&pdf, b"/Encoding /UniGB-UTF16-H").is_some());
+    }
+}
+
+/// A run no face covers inside a mixed item keeps the predefined CID font, next to the run that
+/// has one: the split does not make the whole item fall back.
+#[test]
+fn a_run_no_face_covers_keeps_the_cid_font_inside_the_item() {
+    let pdf = embedded_pdf("Ж\u{ffff}");
+    assert!(find(&pdf, b"<0001> Tj").is_some(), "Ж is still an embedded glyph");
+    assert!(find(&pdf, b"<FFFF>").is_some(), "the run no face sets keeps the UTF-16 CID font");
+}
+/// A right-to-left item draws its runs in visual order: the leftmost run comes first in the
+/// content stream, whichever face it needs.
+#[test]
+fn a_right_to_left_item_draws_its_runs_in_visual_order() {
+    if cella_core::fonts::resolve_for_char('अ').is_err() {
+        eprintln!("skipped: no Devanagari face installed");
+        return;
+    }
+    let face = Face::parse(crate::testfont::basic().build()).expect("the synthetic font parses");
+    let mut doc = PdfDoc::new();
+    doc.set_font(face);
+    let p = doc.add_page(300.0, 200.0);
+    // The paragraph is right to left, so the synthetic face's run (Ж) is drawn after अ's: the
+    // stream's first `Tf` is the face of the run on the left.
+    p.text_dir(10.0, 20.0, 12.0, Font::Helvetica, [0, 0, 0], "Ж अ", Direction::Rtl);
+    let pdf = doc.finish();
+    check_xref(&pdf);
+    let devanagari = find(&pdf, b"/F15 12 Tf").expect("the Devanagari face is used");
+    let synthetic = find(&pdf, b"/F14 12 Tf").expect("the synthetic face is used");
+    assert!(devanagari < synthetic, "the run on the left is drawn first in a right-to-left item");
+}
+/// One text item whose scripts need two faces is drawn as two runs: each is shaped with the face
+/// that covers it, and the ASCII around them stays in the standard font.
+#[test]
+fn a_run_inside_one_item_gets_its_own_face() {
+    if cella_core::fonts::resolve_for_char('अ').is_err() {
+        eprintln!("skipped: no Devanagari face installed");
+        return;
+    }
+    let pdf = embedded_pdf("Ж अ back");
+    assert_eq!(count(&pdf, b"/FontFile2"), 2, "two scripts in one item, two embedded faces");
+    assert_eq!(count(&pdf, b"/ToUnicode"), 2, "each face maps its glyphs back");
+    assert!(find(&pdf, b"<0001> Tj").is_some(), "Ж is a glyph of the synthetic face");
+    assert!(find(&pdf, b"<0905>").is_some(), "and अ one of the Devanagari face");
+    // The ASCII around the two scripts is still Helvetica: the document keeps `/F1` for it.
+    assert!(find(&pdf, b"( b)").is_some(), "the ASCII run keeps the standard font");
+    assert!(find(&pdf, b"ack)").is_some());
 }
 
 /// A second script gets an embedded face of its own: the document carries one subset per script,

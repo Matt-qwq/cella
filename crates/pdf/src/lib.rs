@@ -1039,7 +1039,6 @@ impl Page {
         // The face this item needs: the one covering its script, resolved on demand (a document with
         // Chinese and Arabic carries two).
         let face = self.face_for(text);
-        self.note_uncovered(text, face);
         // Plain WinAnsi text is written in stored order (byte for byte as it always was): a
         // standard font has no layout features, so shaping it could not change a glyph.
         let shaped = if plain_ltr(text, direction) {
@@ -1055,12 +1054,24 @@ impl Page {
                 let mut used = [false; FONT_SLOTS];
                 let mut faces = [false; MAX_FACES];
                 let mut drew = false;
-                if let Ok(mut bank) = shared.try_borrow_mut()
+                // A face may not set every script in the item (Chinese with an Arabic word): the
+                // item is drawn as runs, each shaped with the face covering its script, in the
+                // paragraph's visual order. One run — the ordinary item — takes the path below.
+                let mut runs = self.face_runs(text);
+                if runs.len() > 1 {
+                    if shaped.base_direction.is_rtl() {
+                        runs.reverse();
+                    }
+                    drew = self.emit_runs(&mut s, text, &runs, size_pt, font, &shared, &mut used, &mut faces, synthesis.bold);
+                } else if let Ok(mut bank) = shared.try_borrow_mut()
                     && let Some(k) = face
                     && let Some(font_use) = bank.get_mut(k)
                 {
+                    // One face for the whole item: a character it lacks is what the run path
+                    // would have given another face, and what a reader is warned about.
+                    self.note_uncovered(text, face);
                     let mut enc = Encoder::new(size_pt);
-                    emit_shaped(&mut enc, &shaped, text, size_pt, font, font_use, &mut used, k, &mut faces, synthesis.bold);
+                    emit_shaped(&mut enc, &shaped, text, size_pt, font, font_use, &mut used, k, &mut faces, synthesis.bold, 0.0);
                     s.push_str(&enc.finish());
                     drew = true;
                 }
@@ -1076,7 +1087,10 @@ impl Page {
                     *u |= f;
                 }
             }
-            None => self.emit_unshaped(&mut s, text, size_pt, font, synthesis.bold, face),
+            None => {
+                self.note_uncovered(text, face);
+                self.emit_unshaped(&mut s, text, size_pt, font, synthesis.bold, face);
+            }
         }
         s.push_str("ET");
         self.op(&s);
@@ -1180,6 +1194,102 @@ impl Page {
         }
         None
     }
+    /// The text split into runs by the face each one needs: a run's face is the banked face that
+    /// covers the first character a standard font cannot set, and characters a standard font *can*
+    /// set stay with the run they follow. A script no banked face covers gets one resolved for it
+    /// (a run whose face is `None` is drawn with the predefined CID font). Empty when the item has
+    /// no such character at all, and one run when a single face covers it — the ordinary item.
+    fn face_runs(&self, text: &str) -> Vec<(usize, usize, Option<usize>)> {
+        let Ok(mut bank) = self.faces.try_borrow_mut() else { return Vec::new() };
+        let mut runs: Vec<(usize, usize, Option<usize>)> = Vec::new();
+        let mut start = 0usize;
+        let mut current: Option<Option<usize>> = None;
+        for (i, c) in text.char_indices() {
+            if !needs_cid(c) {
+                continue;
+            }
+            let covered = bank.iter().position(|f| cella_core::fonts::covers(f.face.bytes().as_ref(), c));
+            let k = covered.or_else(|| {
+                let Ok(file) = cella_core::fonts::resolve_for_char(c) else { return None };
+                let Ok(face) = Face::parse(file.data) else { return None };
+                if bank.len() >= MAX_FACES {
+                    return None;
+                }
+                bank.push(FontUse::new(face));
+                Some(bank.len() - 1)
+            });
+            match current {
+                None => current = Some(k),
+                Some(prev) if prev != k => {
+                    runs.push((start, i, prev));
+                    start = i;
+                    current = Some(k);
+                }
+                Some(_) => {}
+            }
+        }
+        if let Some(k) = current {
+            runs.push((start, text.len(), k));
+        }
+        runs
+    }
+
+    /// Draws the runs [`face_runs`](Self::face_runs) split, each shaped with its own face and
+    /// starting where the previous one ended. Returns whether anything was drawn: `false` leaves
+    /// the caller its stored-order fallback.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_runs(
+        &mut self,
+        s: &mut String,
+        text: &str,
+        runs: &[(usize, usize, Option<usize>)],
+        size: f32,
+        font: Font,
+        shared: &Rc<RefCell<Vec<FontUse>>>,
+        used: &mut [bool; FONT_SLOTS],
+        faces: &mut [bool; MAX_FACES],
+        bold: bool,
+    ) -> bool {
+        let mut pen = 0.0f32;
+        let mut drew = false;
+        for (start, end, face) in runs {
+            let run = &text[*start..*end];
+            if run.is_empty() {
+                continue;
+            }
+            // Recorded before the bank is borrowed (the fallback below reports what it leaves).
+            self.note_uncovered(run, *face);
+            let mut shaped_done = false;
+            if let Some(k) = *face
+                && let Ok(mut bank) = shared.try_borrow_mut()
+                && let Some(font_use) = bank.get_mut(k)
+                && let Some(shaped) = font_use.shape(run, Direction::Auto, size)
+            {
+                let mut enc = Encoder::new(size);
+                pen = emit_shaped(&mut enc, &shaped, run, size, font, font_use, used, k, faces, bold, pen);
+                s.push_str(&enc.finish());
+                shaped_done = true;
+                drew = true;
+            }
+            if shaped_done {
+                continue;
+            }
+            // A run no face can set keeps the predefined CID font: its logical text, where the
+            // line reaches it. The pen moves by that font's own width, so the line still follows.
+            let mut enc = Encoder::new(size);
+            enc.font(CID_FONT);
+            enc.synthetic_bold(bold);
+            if pen != 0.0 {
+                let _ = enc.gap(pen);
+            }
+            enc.utf16(run);
+            used[CID_FONT] = true;
+            pen += cid_width(run, size);
+            s.push_str(&enc.finish());
+            drew = true;
+        }
+        drew
+    }
 
     /// Splits the next text run off `rest`: `(class, byte length, glyph ids)` where class 0 is a
     /// standard-font run, 1 an embedded-font run (with one glyph id per character) and 2 a run for
@@ -1262,9 +1372,12 @@ fn emit_shaped(
     face_index: usize,
     faces: &mut [bool; MAX_FACES],
     bold: bool,
-) {
-    let mut pen = 0.0f32; // the shaper's pen, in points from the text origin
-    let mut pdf_pen = 0.0f32; // where the content stream's pen actually is
+    // Where this run starts, in points from the item's origin: a run after another one continues
+    // from the pen it ended on, and the value returned is where this one ends.
+    start: f32,
+) -> f32 {
+    let mut pen = start; // the shaper's pen, in points from the text origin
+    let mut pdf_pen = start; // where the content stream's pen actually is
     for run in &shaped.runs {
         let mut i = 0;
         while i < run.glyphs.len() {
@@ -1331,6 +1444,7 @@ fn emit_shaped(
             i = j;
         }
     }
+    pen
 }
 
 /// The CIDs and `/W` widths for a cluster's glyphs, in visual order. The first (leftmost) glyph

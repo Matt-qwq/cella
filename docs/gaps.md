@@ -1,6 +1,9 @@
 # Gaps
 
-> **Last reviewed:** 2026-12-01 · **Last updated:** 2026-12-01 · **Change:** 12-01: **§2 — the page file is folded back to its live pages**
+> **Last reviewed:** 2026-12-01 · **Last updated:** 2026-12-01 · **Change:** 12-01: **§5 — a PDF text item gets one face per run** (an item that mixes
+> scripts is split by the face each run needs, and each run is shaped and drawn with its own face, so Han with
+> Arabic, Cyrillic or Devanagari in one cell embeds and draws both; a document keeps up to four faces).
+> 12-01: **§2 — the page file is folded back to its live pages**
 > (a compaction appends the page it rewrote and keeps the old bytes, so a file that has lost most of its
 > rows spends more disk on history than on the document; `document.compact` and the save hook now rewrite it
 > when the dead bytes are at least the live ones — a million-row sheet that lost 700,000 rows went
@@ -935,6 +938,20 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   `uncovered: ["Arabic"]` (script names) when a character went to the predefined CID font, so a reader
   knows that script depends on their own fonts instead of discovering it on paper
   (`uncovered_characters_are_reported`).
+- **Landed 12-01 (a face per run):** one text item was still drawn with a single face, so a cell mixing
+  Han with Arabic (or Cyrillic, or Devanagari) embedded one face and let the other script fall to the
+  predefined CID font. The PDF writer now splits an item into **runs by the face each script needs**
+  (`Page::face_runs` — characters a standard font can set stay with the run they follow, and a script
+  no banked face covers gets one resolved for it), shapes each run with its own face and draws them
+  in the paragraph's visual order, each starting where the previous ended (`emit_shaped` takes a
+  start pen; `Page::emit_runs` chains them, and a right-to-left base reverses the run order). The
+  writer already carried up to four faces and a resource/slot for each from 11-30, so the change is
+  the split and the pen, not new font machinery. A single-script item is one run and takes the old
+  path, **byte for byte** (the WinAnsi-identical tests still hold); a run no installed face covers
+  still keeps the CID fallback and is reported through `uncovered`. Tests:
+  `a_run_inside_one_item_gets_its_own_face` (two subsets for one item, ASCII still Helvetica),
+  `a_right_to_left_item_draws_its_runs_in_visual_order`, and
+  `a_character_the_font_lacks_keeps_the_cid_fallback` now accepts a resolved Devanagari face.
 - **Landed 11-30 (the mirrored tab bar):** a sheet with `right_to_left` set mirrors its **tab bar** —
   navigation buttons at the right end, tabs running right to left, the new-sheet button at the left end,
   the horizontal scrollbar's track ending where the grid does on the other side, and a drag counted
@@ -947,8 +964,8 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   fills, data bars, conditional formats, floating objects and charts follow it without a second code
   path. `a_right_to_left_sheet_prints_mirrored` pins it: two cells swap sides between `rightToLeft`
   off and on (it fails without the transform, measured).
-- **Still missing:** fonts shipped per platform, per-run fallback inside one text item, and shaped
-  *measurement* in the PDF's `text_width`; CFF/OTF
+- **Still missing:** fonts shipped per platform and shaped *measurement* in the PDF's `text_width`;
+  the grid's own drawing still picks one shaped face a cell (the export splits runs since 12-01); CFF/OTF
   (`CIDFontType0`) and TTC faces past index 0 are not embedded; a mixed-direction line cannot extract back
   to source order through an extractor that re-applies the UBA (documented, not fixable in the file for
   Xpdf 4.00). Mirrored printing and the mirrored tab bar landed 11-30.
@@ -956,11 +973,11 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   tests (18 new), PDF 43 (10 new), `pdftotext` samples per script.
 - **Impact:** text in Arabic, Hebrew, Devanagari and Thai now draws and prints in the right order;
   what remains is font coverage and the shapes of layout (wrapping, labels, mirrored print).
-- **Estimate:** the beta slice's print and tab-bar halves landed 11-30 (see above); **the font half is
-  taken on** (11-30: cross-border workbooks that mix Chinese with Arabic are common enough to support, and
-  that is engine work rather than UI language): per-run faces in the PDF — a face per shaped run, a
-  resource per face, a per-page used-font set, per-face subsetting, ~4–8 h. The rest of the entry is
-  localization work. [localization-parity.md](localization-parity.md)
+- **Estimate:** the beta slice's print and tab-bar halves landed 11-30 and the font half's per-run faces
+  landed 12-01 (a face per shaped run, the pen chaining them, a documented right-to-left approximation),
+  so what is left is packaging — fonts shipped per platform, blocked on the fonts repo — and the shaped
+  `text_width` (a 1–2 h follow-up); the rest of the entry is localization work.
+  [localization-parity.md](localization-parity.md)
 
 ### 6. Calculation correctness bugs (F)
 - **Fixed — every seed of the 11-27 soaks: the nine of the 200 × 200 run, and the one the 300 × 200 run
