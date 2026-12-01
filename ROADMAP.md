@@ -2,7 +2,7 @@
 
 **Stage: alpha** · every beta gate met or out of scope · **next: the feel round** — typing latency measured end to end, IME composition, caret and selection semantics, font rendering, and busy feedback for slow commands ([docs/feel.md](docs/feel.md), ~18–25 h); the ranked gap list and the beta-exit verification (the pinned corpus) are on hold
 
-> **Last reviewed:** 2026-12-01 · **Last updated:** 2026-12-01 · **Change:** 12-01: **the plan moved from closing Excel gaps to the feel round** —
+> **Last reviewed:** 2026-12-01 · **Last updated:** 2026-12-01 · **Change:** 12-01: **typing latency, measured and fixed at the source.** A keystroke's CPU path is **0.97 ms** (p95 1.45) on a million-row sheet — the felt delay was presentation: eframe queued two frames in flight, so the window now asks for **one** (up to 33 ms at 60 Hz less), and `tests/typing_latency.rs` pins that a key lands in the frame it is sent and Enter commits in its own. `docs/feel.md`. 12-01: **the plan moved from closing Excel gaps to the feel round** —
 > typing latency measured end to end, IME composition, caret and selection semantics, font rendering, and the
 > feedback a slow command gives ([feel.md](docs/feel.md)). The ranked gap list and the beta-exit verification are on
 > hold, except a crash, a lost file or a wrong number. 12-01: **§2's remaining two items landed — a whole-sheet Delete

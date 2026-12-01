@@ -464,7 +464,7 @@ fn main() -> eframe::Result<()> {
     // Maximized on every start; the saved size is where a restore returns to.
     let window_state = load_window();
     viewport = window_state.apply(viewport);
-    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    let options = native_options(viewport);
     // Before eframe creates the wgpu instance: Windows starts on DirectX 12, or OpenGL when
     // DirectX 12 has no GPU driver, and never touches Vulkan unless asked (see graphics.rs).
     #[cfg(target_os = "windows")]
@@ -577,6 +577,31 @@ fn main() -> eframe::Result<()> {
         renderer::Marker::clear(dir);
     }
     result
+}
+
+/// The window options every native start uses.
+///
+/// The surface asks for **one frame in flight** instead of eframe's default of two. A spreadsheet's
+/// GPU work is a few megabytes of shapes, so the CPU is never the bottleneck, and two queued frames
+/// put a second frame of delay between a keystroke and the glyph — ~33 ms at 60 Hz, which is the
+/// "typing feels laggy" report the feel round starts from (`docs/feel.md`, F1). egui-wgpu calls this
+/// `LOW_LATENCY` and recommends it for GUIs with little GPU work; the renderer choice and its
+/// crash fallback are untouched (they are `wgpu_setup`, this is `surface`).
+fn native_options(viewport: egui::ViewportBuilder) -> eframe::NativeOptions {
+    let mut options = eframe::NativeOptions { viewport, ..Default::default() };
+    options.wgpu_options.surface = eframe::SurfaceConfig::LOW_LATENCY;
+    options
+}
+
+#[cfg(test)]
+mod latency_tests {
+    /// The window asks for one frame in flight: the second queued frame is a frame of typing
+    /// latency and buys nothing on a spreadsheet's GPU work.
+    #[test]
+    fn the_window_asks_for_one_frame_in_flight() {
+        let options = super::native_options(egui::ViewportBuilder::default());
+        assert_eq!(options.wgpu_options.surface.desired_maximum_frame_latency, Some(1));
+    }
 }
 
 #[cfg(test)]
