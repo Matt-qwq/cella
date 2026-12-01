@@ -38,6 +38,7 @@ fn full_chart() -> Chart {
         max: Some(5.0),
         major_unit: Some(2.0),
         minor_unit: None,
+        label_font: None,
         log_base: None,
         reversed: true,
         crosses: AxisCrossing::At(2.0),
@@ -52,6 +53,7 @@ fn full_chart() -> Chart {
         max: Some(40.0),
         major_unit: Some(5.0),
         minor_unit: None,
+        label_font: None,
         log_base: None,
         reversed: false,
         crosses: AxisCrossing::Min,
@@ -417,6 +419,7 @@ fn a_regenerated_part_writes_the_date_axis_its_model_carries() {
             date: true,
             major_unit: Some(2.0),
             minor_unit: None,
+            label_font: None,
             major_time_unit: AxisTimeUnit::Months,
             number_format: Some("mmm".into()),
             ..AxisOptions::default()

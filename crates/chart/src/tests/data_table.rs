@@ -26,6 +26,9 @@ fn rate_and_units() -> ChartData {
     };
     rate.kind = ChartKind::ColumnClustered;
     ChartData {
+        x_axis_font: None,
+        y_axis_font: None,
+        y2_axis_font: None,
         x_title_font: None,
         y_title_font: None,
         plot_fill: None,

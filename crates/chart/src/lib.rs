@@ -264,6 +264,15 @@ pub struct ChartData {
     /// The vertical axis title's own font, resolved.
     #[serde(default)]
     pub y_title_font: Option<LabelStyle>,
+    /// The horizontal axis' tick-label font, resolved.
+    #[serde(default)]
+    pub x_axis_font: Option<LabelStyle>,
+    /// The value axis' tick-label font, resolved.
+    #[serde(default)]
+    pub y_axis_font: Option<LabelStyle>,
+    /// The secondary value axis' tick-label font, resolved.
+    #[serde(default)]
+    pub y2_axis_font: Option<LabelStyle>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

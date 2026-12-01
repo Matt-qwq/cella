@@ -689,7 +689,7 @@ pub fn chart_kind(t: &str, sub: &str) -> ChartKind {
 /// A title's font from `chart.set`: `{prefix}FontSize`, `{prefix}Bold`, `{prefix}Italic`,
 /// `{prefix}Typeface` and `{prefix}Color`, where a key that is present and null clears that field.
 /// A font that ends up setting nothing is dropped.
-fn apply_title_font(p: &Json, prefix: &str, slot: &mut Option<LabelFont>) -> Result<()> {
+pub(crate) fn apply_title_font(cmd: &str, p: &Json, prefix: &str, slot: &mut Option<LabelFont>) -> Result<()> {
     let key = |suffix: &str| format!("{prefix}{suffix}");
     let [size_key, bold_key, italic_key, typeface_key, color_key] = ["FontSize", "Bold", "Italic", "Typeface", "Color"].map(key);
     if ![&size_key, &bold_key, &italic_key, &typeface_key, &color_key].iter().any(|k| p.get(k.as_str()).is_some()) {
@@ -711,7 +711,7 @@ fn apply_title_font(p: &Json, prefix: &str, slot: &mut Option<LabelFont>) -> Res
     if let Some(v) = p.get(&color_key) {
         font.color = match v.as_str() {
             Some(s) if !s.is_empty() && !s.eq_ignore_ascii_case("none") => {
-                Some(Color::from_hex(s).ok_or_else(|| bad("chart.set", format!("{prefix}Color is not a colour")))?)
+                Some(Color::from_hex(s).ok_or_else(|| bad(cmd, format!("{prefix}Color is not a colour")))?)
             }
             _ => None,
         };
@@ -1040,9 +1040,9 @@ fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
         }
         // A title's own font: the chart title, then either axis title. A key that is present and
         // null clears that field ("Auto"); an absent key leaves it as it is.
-        apply_title_font(p, "title", &mut c.title_font)?;
-        apply_title_font(p, "xTitle", &mut c.x_title_font)?;
-        apply_title_font(p, "yTitle", &mut c.y_title_font)?;
+        apply_title_font("chart.set", p, "title", &mut c.title_font)?;
+        apply_title_font("chart.set", p, "xTitle", &mut c.x_title_font)?;
+        apply_title_font("chart.set", p, "yTitle", &mut c.y_title_font)?;
         if let Some(l) = str_param(p, "legend") {
             c.legend = match l {
                 "none" => LegendPos::None,

@@ -810,9 +810,16 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   (size, weight, italic, family, resolved colour) and offered by the Elements section's size/Bold/Italic/
   colour rows. Tests: `axis_titles_draw_in_their_own_fonts` and `axis_titles_carry_their_own_fonts`
   (the second through save and reopen, then a null key and a full clear).
-- **Missing:** an element-level pane for the rest of the **chart** elements (all three titles' fonts and
-  both fills are in; gridline and tick-label formatting are not — a shape's and a picture's own pane landed
-  11-14, `5fef0b6`); a ribbon button and file dialog for the two template commands (they are
+- **Landed 12-01 (tick labels' font):** `AxisOptions.label_font` models the axis labels' own text
+  properties (`c:txPr` on the axis: size, weight, italic, typeface, colour) — read, written into the
+  axis element before `crossAx`, patched when it changes, set from `chart.setAxis`'s
+  `labelFont*` keys (the same helper the titles use), drawn in every tick-label primitive on both
+  orientations with the axis's own size in the layout, and offered by the pane's Axis Options rows.
+  Tests: `axis_tick_labels_draw_in_their_own_font` and `axis_tick_labels_carry_their_own_font`.
+- **Missing:** an element-level pane for the rest of the **chart** elements (all three titles' fonts,
+  both fills and the tick labels' font are in; **gridline formatting** is not — a shape's and a
+  picture's own pane landed 11-14, `5fef0b6`); a ribbon button and file dialog for the two template
+  commands (they are
   reachable through the control channel, CLI and MCP today); a data table under a date axis prints
   its own category row, so its labels stay per slot rather than per tick.
 - **Evidence:** `Chart` (`crates/model/src/features.rs`) holds the option families above;

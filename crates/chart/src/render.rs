@@ -633,6 +633,9 @@ fn sanitize(d: &ChartData) -> ChartData {
         plot_fill: d.plot_fill,
         x_title_font: d.x_title_font.clone(),
         y_title_font: d.y_title_font.clone(),
+        x_axis_font: d.x_axis_font.clone(),
+        y_axis_font: d.y_axis_font.clone(),
+        y2_axis_font: d.y2_axis_font.clone(),
         series: d
             .series
             .iter()
@@ -1004,6 +1007,8 @@ struct ValAxis<'a> {
     units: Option<DisplayUnits>,
     /// A fixed distance between minor gridlines (`c:minorUnit`); `None` divides the major interval.
     minor: Option<f64>,
+    /// The axis tick labels' own font (`c:txPr`); `None` draws the default size and colour.
+    font: Option<&'a LabelStyle>,
     /// Where the category axis crosses this value axis.
     crosses: AxisCrossing,
 }
@@ -1030,23 +1035,54 @@ impl ValAxis<'_> {
     }
 }
 
+/// One axis tick label, drawn in the axis's own font when it has one.
+fn axis_text(ctx: &mut Ctx, x: f32, y: f32, s: &str, size: f32, font: Option<&LabelStyle>, align: HAlign, valign: VAlign) {
+    let color = font.and_then(|f| f.color).unwrap_or(TEXT);
+    ctx.text_styled(
+        x,
+        y,
+        s,
+        size,
+        color,
+        font.and_then(|f| f.bold).unwrap_or(false),
+        font.and_then(|f| f.italic).unwrap_or(false),
+        font.and_then(|f| f.typeface.as_deref()),
+        align,
+        valign,
+    );
+}
+
 /// Draws gridlines, axis labels and the category axis line; returns the plot rectangle.
 #[allow(clippy::too_many_arguments)]
-fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis>, horizontal: bool, grid: GridSpans, fill: Option<Rgba>) -> Bx {
-    let ls = LABEL_SIZE;
-    let lh = ls * 1.4;
+fn frame(
+    ctx: &mut Ctx,
+    area: Bx,
+    cat: CatAxis,
+    y: &ValAxis,
+    y2: Option<&ValAxis>,
+    horizontal: bool,
+    grid: GridSpans,
+    fill: Option<Rgba>,
+    x_font: Option<&LabelStyle>,
+) -> Bx {
+    // Each side's labels may carry their own size; the layout follows it.
+    let sx = x_font.and_then(|f| f.size).unwrap_or(LABEL_SIZE);
+    let sy = y.font.and_then(|f| f.size).unwrap_or(LABEL_SIZE);
+    let sy2 = y2.and_then(|a| a.font).and_then(|f| f.size).unwrap_or(LABEL_SIZE);
+    let ls = sx;
+    let lh = sx * 1.4;
     let ylabels = y.labels();
-    let maxw = |ctx: &Ctx, l: &[(f64, String)]| l.iter().map(|(_, t)| ctx.tw(t, ls)).fold(0.0f32, f32::max);
+    let maxw = |ctx: &Ctx, l: &[(f64, String)], size: f32| l.iter().map(|(_, t)| ctx.tw(t, size)).fold(0.0f32, f32::max);
     // A data table's stub must clear the plot: its series names start left of the value axis.
     let stub = match &cat {
         CatAxis::Table(_, width, _) => *width,
         _ => 0.0,
     };
     if !horizontal {
-        let left = (maxw(ctx, &ylabels) + 6.0).min(area.w * 0.4).max(stub);
+        let left = (maxw(ctx, &ylabels, sy) + 6.0).min(area.w * 0.4).max(stub);
         let y2labels = y2.map(|a| a.labels());
         let right = match (&y2labels, &cat) {
-            (Some(l), _) => (maxw(ctx, l) + 6.0).min(area.w * 0.3),
+            (Some(l), _) => (maxw(ctx, l, sy2) + 6.0).min(area.w * 0.3),
             (None, CatAxis::Numeric(s, f, _, _)) => (ctx.tw(&f.format(s.max, Some(s.step)), ls) / 2.0).min(area.w * 0.2),
             _ => 4.0,
         };
@@ -1074,7 +1110,7 @@ fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis
             if grid.y.major {
                 ctx.hline(plot.x, plot.right(), yy, GRID, 0.75);
             }
-            ctx.text(plot.x - 4.0, yy, t, ls, TEXT, HAlign::Right, VAlign::Middle);
+            axis_text(ctx, plot.x - 4.0, yy, t, sy, y.font, HAlign::Right, VAlign::Middle);
         }
         if grid.y.minor {
             for v in minor_ticks(&y.scale, y.minor) {
@@ -1085,7 +1121,7 @@ fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis
         if let (Some(a), Some(l)) = (y2, &y2labels) {
             for (v, t) in l {
                 let yy = plot.bottom() - a.scale.frac(*v) * plot.h;
-                ctx.text(plot.right() + 4.0, yy, t, ls, TEXT, HAlign::Left, VAlign::Middle);
+                axis_text(ctx, plot.right() + 4.0, yy, t, sy2, a.font, HAlign::Left, VAlign::Middle);
             }
             // The secondary axis names its display unit above its labels, as Excel does.
             if let Some(u) = a.units {
@@ -1113,7 +1149,7 @@ fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis
                     }
                     if xx - last >= maxw + 6.0 {
                         let t = ctx.fit(t.as_str(), ls, plot.w * 0.6);
-                        ctx.text(xx, plot.bottom() + 3.0, t.as_str(), ls, TEXT, HAlign::Center, VAlign::Top);
+                        axis_text(ctx, xx, plot.bottom() + 3.0, t.as_str(), sx, x_font, HAlign::Center, VAlign::Top);
                         last = xx;
                     }
                 }
@@ -1129,7 +1165,7 @@ fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis
                 let k = (((lw + 6.0) / cw.max(1e-3)).ceil() as usize).clamp(1, n);
                 for (j, t) in l.iter().enumerate().step_by(k) {
                     let t = ctx.fit(t, ls, cw * k as f32 - 2.0);
-                    ctx.text(plot.x + (j as f32 + 0.5) * cw, plot.bottom() + 3.0, &t, ls, TEXT, HAlign::Center, VAlign::Top);
+                    axis_text(ctx, plot.x + (j as f32 + 0.5) * cw, plot.bottom() + 3.0, &t, sx, x_font, HAlign::Center, VAlign::Top);
                 }
                 // Outer levels, one row each below the labels: a group's name centred under its
                 // categories, and a separator at each group boundary down through the rows.
@@ -1139,7 +1175,7 @@ fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis
                         let (x0, x1) = (plot.x + first as f32 * cw, plot.x + end as f32 * cw);
                         if let Some(t) = level.get(first).filter(|t| !t.is_empty()) {
                             let t = ctx.fit(t, ls, x1 - x0 - 2.0);
-                            ctx.text((x0 + x1) / 2.0, top, &t, ls, TEXT, HAlign::Center, VAlign::Top);
+                            axis_text(ctx, (x0 + x1) / 2.0, top, &t, sx, x_font, HAlign::Center, VAlign::Top);
                         }
                         if first > 0 {
                             ctx.vline(x0, plot.bottom(), top + lh - 2.0, AXIS, 0.75);
@@ -1179,7 +1215,7 @@ fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis
                 let k = (((lw + 6.0) / slot.max(1e-3)).ceil() as usize).max(1);
                 for (v, t) in ticks.iter().zip(&labels).step_by(k) {
                     let xx = plot.x + s.frac(*v) * plot.w;
-                    ctx.text(xx, plot.bottom() + 3.0, t, ls, TEXT, HAlign::Center, VAlign::Top);
+                    axis_text(ctx, xx, plot.bottom() + 3.0, t, sx, x_font, HAlign::Center, VAlign::Top);
                 }
                 let at = match crosses {
                     AxisCrossing::Min => s.min,
@@ -1217,7 +1253,7 @@ fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis
                 }
                 if last - yy >= lh {
                     let t = ctx.fit(t, ls, lw - 6.0);
-                    ctx.text(plot.x - 4.0, yy, &t, ls, TEXT, HAlign::Right, VAlign::Middle);
+                    axis_text(ctx, plot.x - 4.0, yy, &t, sx, x_font, HAlign::Right, VAlign::Middle);
                     last = yy;
                 }
             }
@@ -1269,20 +1305,20 @@ fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis
             // thinning a crowded axis gets) and the band a click on it selects.
             ctx.hline(plot.x, plot.right(), plot.y, AXIS, 0.75);
             ctx.hit_rect(Hit::AxisY, plot.x, plot.y - band, plot.w, band);
-            let vw2 = maxw(ctx, l);
+            let vw2 = maxw(ctx, l, sy2);
             let slot2 = plot.w / l.len().max(1) as f32;
             let k2 = (((vw2 + 6.0) / slot2.max(1e-3)).ceil() as usize).max(1);
             for (i, (v, t)) in l.iter().enumerate() {
                 if i % k2 == 0 {
                     let xx = plot.x + a.scale.frac(*v) * plot.w;
-                    ctx.text(xx, plot.y - 3.0, t, ls, TEXT, HAlign::Center, VAlign::Bottom);
+                    axis_text(ctx, xx, plot.y - 3.0, t, sy2, a.font, HAlign::Center, VAlign::Bottom);
                 }
             }
             if let Some(u) = a.units {
                 ctx.text(plot.x - 4.0, plot.y - lh - 2.0, u.label(), ls * 0.9, TEXT, HAlign::Right, VAlign::Bottom);
             }
         }
-        let vw = maxw(ctx, &ylabels);
+        let vw = maxw(ctx, &ylabels, sy);
         let slot = plot.w / ylabels.len().max(1) as f32;
         let k = (((vw + 6.0) / slot.max(1e-3)).ceil() as usize).max(1);
         for (i, (v, t)) in ylabels.iter().enumerate() {
@@ -1291,7 +1327,7 @@ fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis
                 ctx.vline(xx, plot.y, plot.bottom(), GRID, 0.75);
             }
             if i % k == 0 {
-                ctx.text(xx, plot.bottom() + 3.0, t, ls, TEXT, HAlign::Center, VAlign::Top);
+                axis_text(ctx, xx, plot.bottom() + 3.0, t, sy, y.font, HAlign::Center, VAlign::Top);
             }
         }
         if grid.y.minor {
@@ -1327,7 +1363,7 @@ fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis
         }
         for (j, t) in labels.iter().enumerate().step_by(k) {
             let t = ctx.fit(t, ls, lw - 6.0);
-            ctx.text(plot.x - 4.0, plot.bottom() - (j as f32 + 0.5) * ch, &t, ls, TEXT, HAlign::Right, VAlign::Middle);
+            axis_text(ctx, plot.x - 4.0, plot.bottom() - (j as f32 + 0.5) * ch, &t, sx, x_font, HAlign::Right, VAlign::Middle);
         }
         if let Some(at) = category_crossing(crosses, n) {
             let yy = plot.bottom() - (at + 0.5) * ch;
@@ -1961,12 +1997,20 @@ fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, horizonta
         }
     }
     let Some((s1, f1)) = axes.first() else { return };
-    let y1 = ValAxis { scale: *s1, fmt: f1, units: chart.y_axis.display_units, minor: chart.y_axis.minor_unit, crosses: chart.y_axis.crosses };
+    let y1 = ValAxis {
+        scale: *s1,
+        fmt: f1,
+        units: chart.y_axis.display_units,
+        font: data.y_axis_font.as_ref(),
+        minor: chart.y_axis.minor_unit,
+        crosses: chart.y_axis.crosses,
+    };
     let y2 = axes.get(1).map(|(s, f)| ValAxis {
         scale: *s,
         fmt: f,
         units: chart.y2_axis.display_units,
         minor: chart.y2_axis.minor_unit,
+        font: data.y2_axis_font.as_ref(),
         crosses: chart.y2_axis.crosses,
     });
     // A forward forecast on a category axis adds empty category slots after the data.
@@ -2020,7 +2064,7 @@ fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, horizonta
         Some(a) if table.is_none() => CatAxis::Dated(date_tick_labels(chart, data, a), date_crossing(a, chart.x_axis.crosses)),
         _ => table_cat_axis(&table, &labels, &outer, chart.x_axis.crosses),
     };
-    let plot = frame(ctx, area, cat_axis, &y1, y2.as_ref(), horizontal, GridSpans::of(chart), data.plot_fill);
+    let plot = frame(ctx, area, cat_axis, &y1, y2.as_ref(), horizontal, GridSpans::of(chart), data.plot_fill, data.x_axis_font.as_ref());
     if !plot.ok() {
         return;
     }
@@ -2353,7 +2397,14 @@ fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     let ys = axis_scale(ylo, yhi, false, &chart.y_axis);
     let fx = Fmt::new(chart.x_axis.number_format.as_deref().unwrap_or("General"));
     let fy = Fmt::new(chart.y_axis.number_format.as_deref().or_else(|| data.series.first().map(|s| s.number_format.as_str())).unwrap_or("General"));
-    let y_axis = ValAxis { scale: ys, fmt: &fy, units: chart.y_axis.display_units, minor: chart.y_axis.minor_unit, crosses: chart.y_axis.crosses };
+    let y_axis = ValAxis {
+        scale: ys,
+        fmt: &fy,
+        units: chart.y_axis.display_units,
+        font: data.y_axis_font.as_ref(),
+        minor: chart.y_axis.minor_unit,
+        crosses: chart.y_axis.crosses,
+    };
     let plot = frame(
         ctx,
         area,
@@ -2363,6 +2414,7 @@ fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         false,
         GridSpans::of(chart),
         data.plot_fill,
+        data.x_axis_font.as_ref(),
     );
     if !plot.ok() {
         return;
@@ -2488,11 +2540,19 @@ fn histogram(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         ctx,
         area,
         CatAxis::Labels(&labels, &[], AxisCrossing::AutoZero),
-        &ValAxis { scale: ys, fmt: &fc, units: chart.y_axis.display_units, minor: chart.y_axis.minor_unit, crosses: chart.y_axis.crosses },
+        &ValAxis {
+            scale: ys,
+            fmt: &fc,
+            units: chart.y_axis.display_units,
+            font: data.y_axis_font.as_ref(),
+            minor: chart.y_axis.minor_unit,
+            crosses: chart.y_axis.crosses,
+        },
         None,
         false,
         GridSpans::of(chart),
         data.plot_fill,
+        data.x_axis_font.as_ref(),
     );
     if !plot.ok() {
         return;
@@ -2552,11 +2612,19 @@ fn waterfall(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         ctx,
         area,
         CatAxis::Labels(&labels, &[], AxisCrossing::AutoZero),
-        &ValAxis { scale: ys, fmt: &f, units: chart.y_axis.display_units, minor: chart.y_axis.minor_unit, crosses: chart.y_axis.crosses },
+        &ValAxis {
+            scale: ys,
+            fmt: &f,
+            units: chart.y_axis.display_units,
+            font: data.y_axis_font.as_ref(),
+            minor: chart.y_axis.minor_unit,
+            crosses: chart.y_axis.crosses,
+        },
         None,
         false,
         GridSpans::of(chart),
         data.plot_fill,
+        data.x_axis_font.as_ref(),
     );
     if !plot.ok() {
         return;
@@ -2920,11 +2988,19 @@ fn box_whisker(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         ctx,
         area,
         CatAxis::Labels(&labels, &[], AxisCrossing::AutoZero),
-        &ValAxis { scale: ys, fmt: &f, units: chart.y_axis.display_units, minor: chart.y_axis.minor_unit, crosses: chart.y_axis.crosses },
+        &ValAxis {
+            scale: ys,
+            fmt: &f,
+            units: chart.y_axis.display_units,
+            font: data.y_axis_font.as_ref(),
+            minor: chart.y_axis.minor_unit,
+            crosses: chart.y_axis.crosses,
+        },
         None,
         false,
         GridSpans::of(chart),
         data.plot_fill,
+        data.x_axis_font.as_ref(),
     );
     if !plot.ok() {
         return;
@@ -2981,11 +3057,19 @@ fn stock(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         ctx,
         area,
         CatAxis::Labels(&labels, &[], AxisCrossing::AutoZero),
-        &ValAxis { scale: ys, fmt: &f, units: chart.y_axis.display_units, minor: chart.y_axis.minor_unit, crosses: chart.y_axis.crosses },
+        &ValAxis {
+            scale: ys,
+            fmt: &f,
+            units: chart.y_axis.display_units,
+            font: data.y_axis_font.as_ref(),
+            minor: chart.y_axis.minor_unit,
+            crosses: chart.y_axis.crosses,
+        },
         None,
         false,
         GridSpans::of(chart),
         data.plot_fill,
+        data.x_axis_font.as_ref(),
     );
     if !plot.ok() {
         return;

@@ -6935,6 +6935,37 @@ fn a_minor_unit_is_set_on_a_value_axis_and_on_a_date_axis() {
 }
 
 #[test]
+fn axis_tick_labels_carry_their_own_font() {
+    use cella_model::Color;
+    let mut s = s();
+    chart_data(&mut s);
+    s.execute("insert.chart", json!({"type": "column", "range": "A1:E7"})).unwrap();
+    let chart = |s: &Session| s.doc().unwrap().wb.active().unwrap().charts[0].clone();
+    s.execute("chart.setAxis", json!({"axis": "y", "labelFontSize": 12, "labelBold": true, "labelColor": "#780000"})).unwrap();
+    s.execute("chart.setAxis", json!({"axis": "x", "labelFontSize": 10})).unwrap();
+    let c = chart(&s);
+    let yf = c.y_axis.label_font.clone().expect("the value axis' labels have a font");
+    assert_eq!((yf.size, yf.bold), (Some(12.0), Some(true)));
+    assert_eq!(yf.color, Some(Color::from_hex("#780000").unwrap_or_default()));
+    assert_eq!(c.x_axis.label_font.and_then(|f| f.size), Some(10.0));
+    // Both survive a save and reopen, and the axis options carry them back through a reset.
+    let r = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let b64 = r["base64"].as_str().unwrap().to_string();
+    s.execute("file.open", json!({"name": "labels.xlsx", "base64": b64})).unwrap();
+    let c = chart(&s);
+    assert_eq!(c.y_axis.label_font.and_then(|f| f.size), Some(12.0));
+    assert_eq!(c.x_axis.label_font.and_then(|f| f.bold), None);
+    // Clearing every field drops the font.
+    s.execute(
+        "chart.setAxis",
+        json!({"axis": "x", "labelFontSize": null, "labelBold": null, "labelItalic": null, "labelTypeface": null, "labelColor": null}),
+    )
+    .unwrap();
+    assert!(chart(&s).x_axis.label_font.is_none());
+    assert!(chart(&s).y_axis.label_font.is_some(), "the other axis keeps its font");
+}
+
+#[test]
 fn axis_titles_carry_their_own_fonts() {
     use cella_model::Color;
     let mut s = s();

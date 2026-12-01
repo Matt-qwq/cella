@@ -494,6 +494,7 @@ fn read_axis(a: &El) -> AxisOptions {
             .and_then(|n| n.attr("formatCode"))
             .map(str::to_string)
             .filter(|c| !c.is_empty()),
+        label_font: read_label_font(a),
         date,
         base_time_unit: a.child_val("baseTimeUnit").and_then(AxisTimeUnit::parse).unwrap_or_default(),
         major_time_unit: a.child_val("majorTimeUnit").and_then(AxisTimeUnit::parse).unwrap_or_default(),
@@ -1438,6 +1439,10 @@ fn axis_xml(a: &Ax<'_>) -> String {
         None => s.push_str("<c:numFmt formatCode=\"General\" sourceLinked=\"1\"/>"),
     }
     s.push_str("<c:majorTickMark val=\"out\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"nextTo\"/>");
+    // CT_*Ax: the label text properties sit after the tick label position and before crossAx.
+    if let Some(f) = o.label_font.as_ref().filter(|f| f.is_set()) {
+        s.push_str(&label_tx_pr_xml(f, a.wb));
+    }
     let _ = write!(s, "<c:crossAx val=\"{}\"/>", a.cross);
     match o.crosses {
         AxisCrossing::Min => s.push_str("<c:crosses val=\"min\"/>"),

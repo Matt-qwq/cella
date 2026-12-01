@@ -151,6 +151,8 @@ pub enum AxisOption {
     MajorUnit,
     /// The fixed distance between minor gridlines (`c:minorUnit`).
     MinorUnit,
+    /// The tick labels' own font (`c:txPr` on the axis).
+    LabelFont,
     LogBase,
     Reversed,
     Crossing,
@@ -181,7 +183,7 @@ pub fn axis_reason(chart: &Chart, value_axis: bool, option: AxisOption) -> Optio
             Bounds => Some("Category bounds are not drawn; only a numeric X axis takes them."),
             Crossing => Some("Where the value axis crosses a category axis is not drawn."),
             MinorUnit => Some("A category axis has no minor unit."),
-            MajorUnit | Reversed | NumberFormat | DateAxis => None,
+            MajorUnit | Reversed | NumberFormat | DateAxis | LabelFont => None,
         };
     }
     if option == DateAxis {
@@ -360,6 +362,25 @@ pub fn axis_params(chart: &Chart, value_axis: bool) -> Map<String, Json> {
     }
     if let Some(v) = o.minor_unit {
         m.insert("minorUnit".into(), json!(v));
+    }
+    // The tick labels' own font, so clearing another option with a reset keeps it. A theme-slot
+    // colour has no hex without the theme and is not carried (the pane still shows it).
+    if let Some(f) = o.label_font.as_ref().filter(|f| f.is_set()) {
+        if let Some(size) = f.size {
+            m.insert("labelFontSize".into(), json!(size));
+        }
+        if let Some(b) = f.bold {
+            m.insert("labelBold".into(), json!(b));
+        }
+        if let Some(i) = f.italic {
+            m.insert("labelItalic".into(), json!(i));
+        }
+        if let Some(t) = f.typeface.as_deref() {
+            m.insert("labelTypeface".into(), json!(t));
+        }
+        if let Some(Color::Rgb(v)) = f.color {
+            m.insert("labelColor".into(), json!(format!("#{v:06X}")));
+        }
     }
     if axis_reason(chart, value_axis, AxisOption::LogBase).is_none() {
         // 0 turns the log scale off.
@@ -883,6 +904,43 @@ fn axis(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32, value_axis: boo
                     Bound::Set(v) => run_axis(app, id, axis_name, json!({"minorUnit": v})),
                 }
             }
+        }
+        // The tick labels' own font (c:txPr on the axis): a present-and-null key clears a field.
+        if reason(AxisOption::LabelFont).is_none() {
+            let label_font = o.label_font.clone().unwrap_or_default();
+            ui.horizontal(|ui| {
+                ui.label(tr(ui, "Text size"));
+                let id_size = egui::Id::new(("chart_axis_label_size", id, value_axis));
+                if let Some(v) = number(ui, id_size, f64::from(label_font.size.unwrap_or(9.0)), 1.0..=400.0, "") {
+                    run_axis(app, id, axis_name, json!({"labelFontSize": v}));
+                }
+                ui.label(RichText::new(tr(ui, "pt")).small().color(t.text_dim));
+            });
+            ui.horizontal(|ui| {
+                let mut bold = label_font.bold.unwrap_or(false);
+                if ui.checkbox(&mut bold, tr(ui, "Bold")).changed() {
+                    run_axis(app, id, axis_name, json!({"labelBold": bold}));
+                }
+                let mut italic = label_font.italic.unwrap_or(false);
+                if ui.checkbox(&mut italic, tr(ui, "Italic")).changed() {
+                    run_axis(app, id, axis_name, json!({"labelItalic": italic}));
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(tr(ui, "Typeface"));
+                let field = egui::Id::new(("chart_axis_label_font", id, value_axis));
+                if let Some(name) = crate::widgets::committed_text(ui, field, label_font.typeface.as_deref().unwrap_or(""), Some(120.0)) {
+                    let value = if name.trim().is_empty() { Json::Null } else { json!(name) };
+                    run_axis(app, id, axis_name, json!({"labelTypeface": value}));
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(tr(ui, "Text colour"));
+                let theme = app.session.active().map(|d| d.wb.theme.clone()).unwrap_or_default();
+                if let Some(c) = colour_choice(ui, &theme, label_font.color, tr(ui, "Automatic")) {
+                    run_axis(app, id, axis_name, json!({"labelColor": c}));
+                }
+            });
         }
         // A date axis: the category axis of a classic chart can count time instead of categories.
         if !value_axis && reason(AxisOption::DateAxis).is_none() {
@@ -2063,6 +2121,7 @@ mod tests {
                     AxisOption::Bounds,
                     AxisOption::MajorUnit,
                     AxisOption::MinorUnit,
+                    AxisOption::LabelFont,
                     AxisOption::LogBase,
                     AxisOption::Reversed,
                     AxisOption::Crossing,

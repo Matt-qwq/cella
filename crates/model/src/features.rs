@@ -577,6 +577,9 @@ pub struct AxisOptions {
     pub display_units: Option<DisplayUnits>,
     /// Number format code of the axis labels; `None` follows the plotted values.
     pub number_format: Option<String>,
+    /// The axis tick labels' own font (`c:txPr` on the axis): size, weight, italic, typeface and
+    /// colour. `None` draws them at the default size and colour.
+    pub label_font: Option<LabelFont>,
     /// This category axis is a **date axis** (`c:dateAx` instead of `c:catAx`).
     pub date: bool,
     /// The unit a date axis's intervals are counted in (`c:baseTimeUnit`).

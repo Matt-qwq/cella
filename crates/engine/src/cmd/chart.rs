@@ -20,7 +20,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Format Axis",
             ["Format", "Current Selection"],
             None,
-            "{chart?, axis?: x|y|y2 (default y; y2 is the secondary axis of a combo chart), reset?: bool, min?, max?, majorUnit?, minorUnit?, logBase?: 2..1000|0, reversed?: bool, crosses?: autoZero|min|max|<axis value>, displayUnits?: none|hundreds|thousands|tenThousands|hundredThousands|millions|tenMillions|hundredMillions|billions|trillions, numberFormat?: code (\"\" follows the plotted values), dateAxis?: bool (axis x only: a category axis whose categories are dates), majorTimeUnit?: days|months|years (the unit majorUnit counts on a date axis)}",
+            "{chart?, axis?: x|y|y2 (default y; y2 is the secondary axis of a combo chart), reset?: bool, min?, max?, majorUnit?, minorUnit?, logBase?: 2..1000|0, reversed?: bool, crosses?: autoZero|min|max|<axis value>, displayUnits?: none|hundreds|thousands|tenThousands|hundredThousands|millions|tenMillions|hundredMillions|billions|trillions, numberFormat?: code (\"\" follows the plotted values), dateAxis?: bool (axis x only: a category axis whose categories are dates), majorTimeUnit?: days|months|years (the unit majorUnit counts on a date axis), labelFontSize?: 1..400, labelBold?: bool|null, labelItalic?: bool|null, labelTypeface?: string|null, labelColor?: hex|none|null (the tick labels' own font; a present-and-null key clears that field)}",
             has_doc,
             set_axis
         ),
@@ -525,14 +525,30 @@ fn set_axis(s: &mut Session, p: &Json) -> Result<Json> {
     let axis_sel = axis_param(p, CMD)?;
     let value_axis = axis_sel.is_value();
     let reset = bool_param(p, "reset").unwrap_or(false);
-    let changes =
-        ["min", "max", "majorUnit", "minorUnit", "logBase", "reversed", "crosses", "displayUnits", "numberFormat", "dateAxis", "majorTimeUnit"]
-            .iter()
-            .any(|k| p.get(*k).is_some());
+    let changes = [
+        "min",
+        "max",
+        "majorUnit",
+        "minorUnit",
+        "logBase",
+        "reversed",
+        "crosses",
+        "displayUnits",
+        "numberFormat",
+        "dateAxis",
+        "majorTimeUnit",
+        "labelFontSize",
+        "labelBold",
+        "labelItalic",
+        "labelTypeface",
+        "labelColor",
+    ]
+    .iter()
+    .any(|k| p.get(*k).is_some());
     if !reset && !changes {
         return Err(bad(
             CMD,
-            "give at least one axis option (min, max, majorUnit, minorUnit, logBase, reversed, crosses, displayUnits, numberFormat, dateAxis, majorTimeUnit)",
+            "give at least one axis option (min, max, majorUnit, minorUnit, logBase, reversed, crosses, displayUnits, numberFormat, dateAxis, majorTimeUnit, labelFontSize, labelBold, labelItalic, labelTypeface, labelColor)",
         ));
     }
     let date_axis = bool_param(p, "dateAxis");
@@ -665,6 +681,7 @@ fn set_axis(s: &mut Session, p: &Json) -> Result<Json> {
         if let Some(v) = number_format {
             o.number_format = Some(v).filter(|c| !c.is_empty());
         }
+        crate::cmd::insert::apply_title_font(CMD, p, "label", &mut o.label_font)?;
         if axis_sel == AxisSel::X {
             if let Some(d) = date_axis {
                 o.date = d;

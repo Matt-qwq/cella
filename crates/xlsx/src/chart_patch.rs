@@ -16,8 +16,8 @@ use std::collections::BTreeMap;
 use cella_model::{AxisCrossing, AxisOptions, Chart, DisplayUnits, Gridlines, LabelFont, LabelOptions, PointFormat, PointLabel, Series, Workbook};
 
 use crate::chart::{
-    MAX_POINTS, cat_data, dlbls_xml, err_bars_children, label_children, num_data, point_xml, scaling_xml, series_sp_pr, series_tx_xml,
-    title_xml_font, trendline_xml,
+    MAX_POINTS, cat_data, dlbls_xml, err_bars_children, label_children, label_tx_pr_xml, num_data, point_xml, scaling_xml, series_sp_pr,
+    series_tx_xml, title_xml_font, trendline_xml,
 };
 use crate::drawing::srgb;
 use crate::xml::{esc, esc_attr, num};
@@ -841,6 +841,10 @@ fn patch_axis(
     }
     if then_title != now_title || then_font != now_font {
         plan.set(a, order, "title", now_title.map(|t| title_xml_font(t, now_font, Some(wb))));
+    }
+    if then.label_font != now.label_font {
+        let text = now.label_font.as_ref().filter(|f| f.is_set()).map(|f| label_tx_pr_xml(f, wb));
+        plan.set(a, order, "txPr", text);
     }
     if scaling_changed(then, now) {
         plan.set(a, order, "scaling", Some(scaling_xml(now)));
