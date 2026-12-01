@@ -38,7 +38,15 @@ Chinese, deliberately.
   analyst has to produce, a print that comes out wrong. [gaps.md](gaps.md) stays the ranked list;
   nothing enters it to match a feature count.
 
-## Current focus (2026-12-01): the feel round, closed
+## Current focus (2026-12-01): the motion round
+
+**The next work is the few animations that carry information** — a save that says it is being
+written, a copied range whose dashes walk — and nothing else: the widget fades and slides stay off
+(`theme::apply` keeps `animation_time = 0`). [Motion](motion.md) has the rules (meaningful, cheap by
+construction, reduced-motion aware, interruptible, measured) and the list; M1 (save progress) and M2
+(copy/cut border) landed 12-01, M3 (toast entrance) and M4 (drop preview) are next.
+
+## The feel round, closed
 
 **The plan changed on 12-01: the next work is what a user feels, not what Excel still has that we
 do not.** Every beta gate is met or out of scope and the throughput line is closed. The five slices

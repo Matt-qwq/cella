@@ -372,7 +372,22 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                 if let Some(busy) = app.busy.clone() {
                     ui.add_space(12.0);
                     ui.add(egui::Spinner::new().size(12.0));
-                    ui.label(egui::RichText::new(busy).font(theme::ui_font(12.5)).color(t.text_dim));
+                    ui.label(egui::RichText::new(&busy.label).font(theme::ui_font(12.5)).color(t.text_dim));
+                    // A track either fills (work that knows its stages) or carries a block along it
+                    // (work with no length yet). Both are one rect, so the animation is a few
+                    // filled quads and never a layout pass.
+                    let (track, _) = ui.allocate_exact_size(egui::vec2(84.0, 4.0), egui::Sense::hover());
+                    ui.painter().rect_filled(track, 2.0, t.hover);
+                    let fill = match busy.fraction {
+                        Some(f) => egui::Rect::from_min_size(track.min, egui::vec2(track.width() * f.clamp(0.0, 1.0), track.height())),
+                        None => {
+                            let phase = ((crate::now_ms() - busy.started) / 700.0).rem_euclid(1.0) as f32;
+                            let w = track.width() * 0.3;
+                            egui::Rect::from_min_size(track.min + egui::vec2((track.width() - w) * phase, 0.0), egui::vec2(w, track.height()))
+                        }
+                    };
+                    ui.painter().rect_filled(fill, 2.0, t.accent);
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
                 }
                 if let Some(d) = app.session.active() {
                     if d.wb.vba_project.is_some() {

@@ -516,6 +516,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
             "按字形轮廓绘制（与 macOS、Linux 相同）：100% 下更圆润，200% 下更柔和。立即生效。"
         }
         "Heavier text" => "更粗的文字",
+        "Reduce motion" => "减少动态效果",
+        "Saving" => "正在保存",
+        "Saved" => "已保存",
+        "Stops the moving dashes on a copied range and the sliding progress block. Nothing else changes." => {
+            "停止复制区域的流动虚线，以及进度条上滑动的色块。其他不变。"
+        }
         "Thickens the strokes by a fraction of a pixel, for text that reads thin at 100 %. Takes effect immediately." => {
             "把笔画加粗不到一个像素，适合在 100% 下觉得字太细的情况。立即生效。"
         }

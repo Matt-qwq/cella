@@ -1081,6 +1081,18 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     }
 }
 
+/// How far the copy border's dashes have walked, in points: 16 px a second over an 8 px period,
+/// which is one dash every half second. Reduced motion parks them at zero — the border stays, the
+/// movement does not, so the label a person sees does not change, only the decoration.
+pub fn ants_offset(now_ms: f64, reduce_motion: bool) -> f32 {
+    if reduce_motion {
+        return 0.0;
+    }
+    const PERIOD: f32 = 8.0;
+    const POINTS_PER_SECOND: f32 = 16.0;
+    ((now_ms / 1000.0) as f32 * POINTS_PER_SECOND).rem_euclid(PERIOD)
+}
+
 /// Normal view: up to four panes (frozen rows/columns), each painted with its own clip.
 #[allow(clippy::too_many_arguments)]
 fn paint_panes(
@@ -2170,10 +2182,13 @@ pub(crate) fn paint_selection(
     {
         // A multi-area copy marks each area as selected.
         let areas = if clip.areas.is_empty() { std::slice::from_ref(&clip.range) } else { clip.areas.as_slice() };
+        // The dashes march: the offset moves at 16 px a second, so a 4-on/4-off border walks one
+        // whole dash every half second. Reduced motion keeps the border and stops the walk.
+        let offset = ants_offset(crate::now_ms(), app.ui.reduce_motion);
         for area in areas {
             let rr = geo.range_rect(sh, *area).expand(0.5);
             let pts = [rr.left_top(), rr.right_top(), rr.right_bottom(), rr.left_bottom(), rr.left_top()];
-            p.extend(egui::Shape::dashed_line_with_offset(&pts, Stroke::new(2.0, t.sel_border), &[4.0], &[4.0], 0.0));
+            p.extend(egui::Shape::dashed_line_with_offset(&pts, Stroke::new(2.0, t.sel_border), &[4.0], &[4.0], offset));
         }
     }
 }

@@ -75,6 +75,10 @@ pub struct UiState {
     /// AutoSave (the title-bar switch): save saved-to-file .xlsx workbooks shortly after every
     /// change. A preference like the rest of this struct — it stays on across restarts (#1901).
     pub autosave: bool,
+    /// Draw no moving decoration: no marching dashes on a copied range, no sliding progress
+    /// block. The status bar still says what is happening; it just stops moving (File ▸ Options ▸
+    /// Editing). Off by default.
+    pub reduce_motion: bool,
     /// Draw text from its outlines without hinting, the way macOS and Linux do (File ▸ Options ▸
     /// Editing): rounder and softer at 100 %, where a hinted stem is one pixel wide. Off is
     /// epaint's hinting — the crisper setting, and the default.
@@ -103,6 +107,18 @@ pub struct UiState {
 
 pub const INTERFACE_SCALE_MIN: u16 = 75;
 pub const INTERFACE_SCALE_MAX: u16 = 200;
+
+/// Long work the status bar reports: a label, how far along it is when the work has stages, and
+/// when it started. The bar shows an indeterminate sweep for an unmeasured command and a filled
+/// track for a save, which knows its own stages.
+#[derive(Clone, Debug)]
+pub struct Busy {
+    pub label: String,
+    /// `0.0..=1.0` when the work counts stages; `None` for work with no known length.
+    pub fraction: Option<f32>,
+    /// `now_ms()` when it started: the elapsed count and the minimum display time.
+    pub started: f64,
+}
 
 /// A command that takes longer than this is shown as busy the next time it is asked for: the
 /// page paints the indicator first and runs the command on the frame after (`docs/feel.md`, F5).
@@ -148,6 +164,7 @@ impl Default for UiState {
             status_bar: true,
             autocomplete: true,
             autosave: false,
+            reduce_motion: false,
             soft_text: false,
             bold_text: false,
             recent: vec![],
@@ -324,9 +341,9 @@ pub struct SheetApp {
     text_ppp: f32,
     text_soft: bool,
     text_bold: bool,
-    /// What the status bar says while a command that has taken over 100 ms runs, so a slow
-    /// operation is not a frozen window with no explanation.
-    pub busy: Option<String>,
+    /// What the status bar says while work the window cannot paint through is running, so a slow
+    /// operation is not a frozen window with no explanation (a command, or a save being written).
+    pub busy: Option<Busy>,
     /// A command waiting for the frame after the one that put [`busy`](Self::busy) on screen.
     pending_slow: Option<(String, Json)>,
     /// How long each command took the last time it ran, for the commands that ran long enough to
@@ -718,12 +735,21 @@ impl SheetApp {
         if id == "chart.move" && params.get("sheet").and_then(Json::as_str).is_none_or(str::is_empty) {
             return self.open_dialog("moveChart", json!({}));
         }
+        // A save that will block — measured slow last time, or a workbook big enough that it
+        // cannot be quick — is announced with a progress bar before it runs, and confirmed with a
+        // toast when the bytes are on disk.
+        let saving = matches!(id, "file.save" | "file.saveAs") && self.pending_slow.is_none() && self.busy.is_none();
+        if saving && (self.command_is_slow(id) || self.save_is_likely_slow()) {
+            self.busy = Some(Busy { label: self.ui.language.tr("Saving").to_string(), fraction: Some(0.0), started: now_ms() });
+            self.pending_slow = Some((id.to_string(), params));
+            return;
+        }
         // A command that took over 100 ms last time gets its indicator on screen *before* it
         // blocks again: this frame ends with the status bar saying what is about to happen, and
         // the next one runs it (`logic` drains the queue).
         if self.command_is_slow(id) && self.pending_slow.is_none() && self.busy.is_none() {
             let label = cella_engine::find_command(id).map(|c| c.label).unwrap_or(id);
-            self.busy = Some(format!("{}…", self.ui.language.tr(label)));
+            self.busy = Some(Busy { label: format!("{}…", self.ui.language.tr(label)), fraction: None, started: now_ms() });
             self.pending_slow = Some((id.to_string(), params));
             return;
         }
@@ -743,6 +769,14 @@ impl SheetApp {
         } else {
             self.slow_commands.remove(id);
         }
+    }
+
+    /// Whether saving this workbook is likely to block: the stored cells say how much there is to
+    /// write, which is what a workbook with a million rows looks like. Cheap — each sheet keeps a
+    /// count.
+    pub fn save_is_likely_slow(&self) -> bool {
+        const BIG_ENOUGH_TO_BLOCK: u64 = 150_000;
+        self.session.active().is_some_and(|d| d.wb.sheets.iter().map(|s| s.cells.len() as u64).sum::<u64>() > BIG_ENOUGH_TO_BLOCK)
     }
 
     /// Whether the last run of `id` took long enough to be worth an indicator.
@@ -854,6 +888,11 @@ impl SheetApp {
             "options.softText" => {
                 self.ui.soft_text = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.soft_text);
                 Ok(json!({"on": self.ui.soft_text}))
+            }
+            // Reduced motion: keep the information, drop the movement.
+            "options.reduceMotion" => {
+                self.ui.reduce_motion = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.reduce_motion);
+                Ok(json!({"on": self.ui.reduce_motion}))
             }
             // A heavier stroke: the same outlines, a coverage curve that fattens the edges.
             "options.boldText" => {
@@ -1529,9 +1568,20 @@ impl SheetApp {
         // The command the last frame put a busy indicator up for: run it now, before anything else
         // in this frame, and take the indicator down when it has.
         if let Some((id, params)) = self.pending_slow.take() {
+            // A save fills its track as it goes: nothing is written yet, then the bytes exist and
+            // the file does. The bar is read on the *next* frame, when the work has finished.
+            let saving = matches!(id.as_str(), "file.save" | "file.saveAs");
+            if saving && let Some(busy) = self.busy.as_mut() {
+                busy.fraction = Some(0.35);
+            }
+            let result = self.run(&id, params);
             self.busy = None;
-            if let Err(e) = self.run(&id, params) {
-                self.alert(e);
+            match result {
+                Ok(_) if saving => {
+                    self.toast = Some((self.ui.language.tr("Saved").to_string(), now_ms()));
+                }
+                Ok(_) => {}
+                Err(e) => self.alert(e),
             }
         }
         self.watch_repaint_storm(ctx);

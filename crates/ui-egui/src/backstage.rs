@@ -997,6 +997,13 @@ fn options(app: &mut SheetApp, ui: &mut Ui) {
         app.run_or_alert("options.boldText", json!({"on": bold}));
     }
     dim(ui, lang.tr("Thickens the strokes by a fraction of a pixel, for text that reads thin at 100 %. Takes effect immediately."));
+    ui.add_space(6.0);
+    // Movement is decoration: reduced motion keeps the information and drops the animation.
+    let mut calm = app.ui.reduce_motion;
+    if ui.checkbox(&mut calm, lang.tr("Reduce motion")).changed() {
+        app.run_or_alert("options.reduceMotion", json!({"on": calm}));
+    }
+    dim(ui, lang.tr("Stops the moving dashes on a copied range and the sliding progress block. Nothing else changes."));
     ui.add_space(18.0);
     section(ui, lang, "Options|Save");
     let mut autosave = app.ui.autosave;
