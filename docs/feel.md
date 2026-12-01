@@ -168,6 +168,27 @@ Two more knobs were measured and **left alone**: turning subpixel binning off ch
 at 1× (the glyphs are already hinted), and turning hinting off added 3 % more ink but 12 % more soft
 edge pixels — softer, not crisper. If the 1× weight still reads wrong, hinting off is the next
 experiment; it is one line in the same function.
+## Smooth text: the switch (12-01)
+
+Hinted stems are crisper and unhinted outlines are rounder, and which one a person wants is a taste,
+not a fact — so File ▸ Options ▸ Editing has **Smooth text rendering (no hinting)**
+(`options.softText`, persisted in `ui.json` like the other options). It turns epaint's hinting off
+and sets the raw coverage curve; epaint rebuilds its glyph atlas for the change, so it takes effect
+on the next pass, with no restart.
+
+What the switch flips, measured on the contact sheet at 100 % (the sheet now carries a size ladder
+of 8–20 pt below the face rows):
+
+| dimension | hinted (default) | outlines (switch on) |
+| --- | --- | --- |
+| Latin 11 pt | stems snapped to the pixel grid, crisper | softer curves, ~3 % more ink |
+| CJK 12 pt | already unhinted since 12-01 (`load_fallback`), so the switch changes little | same |
+| 8–10 pt | hinting matters most; letters are boxier | rounder and easier to tell apart |
+| 14–20 pt | nearly identical | nearly identical |
+| 200 % display | nearly identical | nearly identical |
+
+That last row is the honest limit: at 2× the rasterizer has enough pixels for the difference to
+disappear. The switch is for 100 % displays, where it is the whole difference.
 ## What is already there (do not rebuild)
 
 A survey of the editing path, so this round spends its hours on what is missing:

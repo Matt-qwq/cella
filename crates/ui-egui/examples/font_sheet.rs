@@ -17,6 +17,9 @@ const FACES: &[(&str, f64, bool, bool)] = &[
     ("Consolas", 11.0, false, false),
 ];
 
+/// Text sizes, one row each, below the face rows: what a workbook sets in practice.
+const SIZES: &[f64] = &[8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 20.0];
+
 /// Columns: what each row shows.
 const SAMPLES: &[&str] = &[
     "The quick brown fox 0123456789",
@@ -37,6 +40,7 @@ const SAMPLES: &[&str] = &[
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut scale = 1.0f32;
+    let mut soft = false;
     let mut out = "font_sheet.png".to_string();
     let mut i = 0;
     while i < args.len() {
@@ -45,6 +49,7 @@ fn main() {
                 i += 1;
                 scale = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(1.0);
             }
+            "--soft" => soft = true,
             a => out = a.to_string(),
         }
         i += 1;
@@ -61,6 +66,14 @@ fn main() {
         rows.push(json!(row));
     }
     let last = FACES.len();
+    // A size ladder below the faces: the same words at the sizes a spreadsheet actually uses.
+    for size in SIZES {
+        let mut cells: Vec<serde_json::Value> = vec![json!(format!("{size} pt"))];
+        for sample in SAMPLES.iter().take(6) {
+            cells.push(json!(sample));
+        }
+        rows.push(json!(cells));
+    }
     s.execute("range.setValues", json!({"range": format!("A1:K{last}"), "values": rows})).expect("values");
     for (r, (family, size, bold, italic)) in FACES.iter().enumerate() {
         let row = r + 1;
@@ -70,11 +83,16 @@ fn main() {
         )
         .expect("format");
     }
+    for (i, size) in SIZES.iter().enumerate() {
+        let row = last + i + 1;
+        s.execute("home.formatCells", json!({"range": format!("A{row}:K{row}"), "style": {"font": {"size": size}}})).expect("size");
+    }
+    let rows_total = last + SIZES.len();
     s.execute("home.columnWidth", json!({"cols": "A:M", "width": 150.0})).ok();
-    s.execute("home.rowHeight", json!({"rows": format!("1:{last}"), "height": 34.0})).ok();
+    s.execute("home.rowHeight", json!({"rows": format!("1:{rows_total}"), "height": 32.0})).ok();
     cella_ui_egui::fonts::catalog();
     let mut harness =
-        egui_kittest::Harness::builder().with_size(egui::vec2(1760.0, 640.0)).with_pixels_per_point(scale).with_max_steps(12).wgpu().build_ui_state(
+        egui_kittest::Harness::builder().with_size(egui::vec2(1760.0, 960.0)).with_pixels_per_point(scale).with_max_steps(12).wgpu().build_ui_state(
             move |ui, app: &mut SheetApp| {
                 let ctx = ui.ctx().clone();
                 app.logic(&ctx);
@@ -85,6 +103,12 @@ fn main() {
     // The desktop shell sets the context up before the first frame; an offscreen harness has to,
     // or the cells are painted with egui's built-in fonts (no CJK face in that chain).
     SheetApp::setup_context_for_language(&harness.ctx, false, cella_ui_egui::i18n::Language::En);
+    // The app applies the preference from `ui.soft_text` on its first logic pass; setting the flag
+    // and the context option together keeps the very first frame consistent.
+    harness.state_mut().ui.soft_text = soft;
+    if soft {
+        cella_ui_egui::theme::apply_text_transfer(&harness.ctx, scale, true);
+    }
     harness.run_steps(12);
     let img = harness.render().expect("render");
     img.save(&out).expect("save png");

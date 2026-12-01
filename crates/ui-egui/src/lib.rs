@@ -75,6 +75,10 @@ pub struct UiState {
     /// AutoSave (the title-bar switch): save saved-to-file .xlsx workbooks shortly after every
     /// change. A preference like the rest of this struct — it stays on across restarts (#1901).
     pub autosave: bool,
+    /// Draw text from its outlines without hinting, the way macOS and Linux do (File ▸ Options ▸
+    /// Graphics): rounder and softer at 100 %, where a hinted stem is one pixel wide. Off is
+    /// epaint's hinting — the crisper setting, and the default.
+    pub soft_text: bool,
     pub recent: Vec<String>,
     /// One-shot keytip request for a ribbon control: set when a keytip action resolves to
     /// [`keytips::Action::Control`], consumed (and cleared) by the control's render site.
@@ -140,6 +144,7 @@ impl Default for UiState {
             status_bar: true,
             autocomplete: true,
             autosave: false,
+            soft_text: false,
             recent: vec![],
             keytip_invoke: None,
             language: i18n::Language::En,
@@ -309,9 +314,10 @@ pub struct SheetApp {
     pub backstage: Option<backstage::Backstage>,
     pub message: Option<(String, String)>,
     pub toast: Option<(String, f64)>,
-    /// The density the text curves were last set for: a display change or an interface-scale
-    /// change re-applies them ([`theme::text_gamma`]).
+    /// The density and sharpness the text curves were last set for: a display change, an
+    /// interface-scale change or the smooth-text switch re-applies them ([`theme::text_gamma`]).
     text_ppp: f32,
+    text_soft: bool,
     /// What the status bar says while a command that has taken over 100 ms runs, so a slow
     /// operation is not a frozen window with no explanation.
     pub busy: Option<String>,
@@ -428,6 +434,7 @@ impl SheetApp {
             notice: None,
             busy: None,
             text_ppp: f32::NAN,
+            text_soft: false,
             pending_slow: None,
             slow_commands: seeded_slow_commands(),
             services,
@@ -835,6 +842,11 @@ impl SheetApp {
             "options.autoComplete" => {
                 self.ui.autocomplete = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.autocomplete);
                 Ok(json!({"on": self.ui.autocomplete}))
+            }
+            // Smooth text rendering: the outlines, no hinting (`theme::apply_text_transfer`).
+            "options.softText" => {
+                self.ui.soft_text = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.soft_text);
+                Ok(json!({"on": self.ui.soft_text}))
             }
             "view.interfaceScale" => {
                 // `{"percent": 125}` or `{"percent": "auto"}`; out-of-range values are clamped.
@@ -1493,11 +1505,13 @@ impl SheetApp {
     /// Per-frame logic (control channel, screenshots). Call before `ui`.
     pub fn logic(&mut self, ctx: &egui::Context) {
         // A display or interface-scale change changes how dense the glyph rasterization is, and
-        // the coverage curve follows it (`theme::text_gamma`).
+        // the coverage curve follows it; the smooth-text switch changes hinting and the curve
+        // outright. Either re-applies the text options, and egui rebuilds its atlas for them.
         let ppp = ctx.pixels_per_point();
-        if (ppp - self.text_ppp).abs() > 0.01 {
+        if (ppp - self.text_ppp).abs() > 0.01 || self.text_soft != self.ui.soft_text {
             self.text_ppp = ppp;
-            theme::apply_text_transfer(ctx, ppp);
+            self.text_soft = self.ui.soft_text;
+            theme::apply_text_transfer(ctx, ppp, self.ui.soft_text);
         }
         // The command the last frame put a busy indicator up for: run it now, before anything else
         // in this frame, and take the indicator down when it has.
@@ -1533,6 +1547,9 @@ impl SheetApp {
                 self.fonts_ready = true;
             } else {
                 SheetApp::setup_context_for_language(ctx, self.ui.dark, self.ui.language);
+                // `theme::apply` installs the default (crisp) text options; the preference is
+                // applied again below, on the next logic pass.
+                self.text_ppp = f32::NAN;
                 self.fonts_set = true;
                 // The rebuilt set has no workbook fonts yet: bind them again once it is active.
                 self.fonts_bound.clear();

@@ -511,6 +511,10 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Options|Save" => "保存",
         "Show formula bar" => "显示编辑栏",
         "Enable AutoComplete for cell values" => "为单元格值启用记忆式键入",
+        "Smooth text rendering (no hinting)" => "平滑字体渲染（不做字形微调）",
+        "Draws text from its outlines, as macOS and Linux do: rounder at 100 %, softer at 200 %. Takes effect immediately." => {
+            "按字形轮廓绘制（与 macOS、Linux 相同）：100% 下更圆润，200% 下更柔和。立即生效。"
+        }
         "Save .xlsx workbooks automatically after every change" => "每次更改后自动保存 .xlsx 工作簿",
         "Workbook calculation" => "工作簿计算",
         "Enable iterative calculation" => "启用迭代计算",

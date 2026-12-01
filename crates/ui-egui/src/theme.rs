@@ -1087,11 +1087,17 @@ pub fn text_gamma(pixels_per_point: f32) -> f32 {
     if pixels_per_point < 1.5 { TEXT_GAMMA_1X } else { TEXT_GAMMA_2X }
 }
 
-/// Sets the light and dark text curves for `pixels_per_point` on every style. `apply` calls it;
-/// the app calls it again when the interface scale (and so the density) changes.
-pub fn apply_text_transfer(ctx: &egui::Context, pixels_per_point: f32) {
-    let gamma = text_gamma(pixels_per_point);
+/// Sets the text curves for `pixels_per_point` and the user's smoothing preference on every style.
+/// `apply` calls it; the app calls it again when the interface scale or the preference changes.
+///
+/// `soft` asks for the outlines with no hinting — the way macOS and Linux draw the same fonts — and
+/// for the raw coverage (no edge lightening). Off, epaint hints the glyphs to the pixel grid and the
+/// light curve follows the density ([`text_gamma`]). Epaint rebuilds its glyph atlas when either
+/// option changes, so the switch takes effect on the next pass.
+pub fn apply_text_transfer(ctx: &egui::Context, pixels_per_point: f32, soft: bool) {
+    let gamma = if soft { 1.0 } else { text_gamma(pixels_per_point) };
     ctx.all_styles_mut(|st| {
+        st.visuals.text_options.font_hinting = !soft;
         st.visuals.text_options.color_transfer_function = if st.visuals.dark_mode {
             egui::epaint::image::FontColorTransferFunction::DARK_MODE_DEFAULT
         } else {
@@ -1126,7 +1132,7 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
     // Text: the coverage curve follows the rasterization density ([`text_gamma`]) — at one pixel
     // per point a lightened antialiased edge is what made cell text read as washed out next to a
     // native Windows application.
-    apply_text_transfer(ctx, ctx.pixels_per_point());
+    apply_text_transfer(ctx, ctx.pixels_per_point(), false);
     ctx.options_mut(|o| o.fallback_theme = egui::Theme::Light);
     ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
     ctx.all_styles_mut(|s| {
@@ -1219,7 +1225,7 @@ mod tests {
         apply(&ctx, false);
         assert_eq!(ctx.style_of(egui::Theme::Light).visuals.text_options.color_transfer_function, F::Gamma(1.0));
         ctx.set_pixels_per_point(2.0);
-        apply_text_transfer(&ctx, 2.0);
+        apply_text_transfer(&ctx, 2.0, false);
         assert_eq!(ctx.style_of(egui::Theme::Light).visuals.text_options.color_transfer_function, F::Gamma(1.2));
         apply(&ctx, true);
         assert_eq!(ctx.style_of(egui::Theme::Dark).visuals.text_options.color_transfer_function, F::DARK_MODE_DEFAULT);

@@ -401,6 +401,7 @@ scrollbar bugs 2–4 · pixel/feel pass against observed Excel 7–12.
 | 2026-10-10 | minor | Keep formula helpers inside the worksheet when scrolling (#200) |
 | 2026-10-11 | trivial | Theme: title-bar light/dark switch, File › Display theme, system appearance on first run (#194, #239) |
 | 2026-10-11 | minor | Keyboard shortcut audit against Microsoft's Windows and Mac lists; missing shortcuts for existing features added (#110) |
+| 2026-12-01 | minor | Options: Smooth text rendering (no hinting) — `options.softText`, saved with the interface state |
 | 2026-10-11 | minor | File tab Backstage view and File › Options (#174) |
 | 2026-10-11 | minor | Selection outline glide and the Animations setting (both removed 10-24: the UI has no motion) |
 | 2026-10-11 | major | Sequential Alt keytips: full-tab table (364 sequences), badges on every control, dropdowns open for typing/arrow editing, colour-palette arrows, real-Excel corrections (issues #33, #49) |

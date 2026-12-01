@@ -982,6 +982,14 @@ fn options(app: &mut SheetApp, ui: &mut Ui) {
     if ui.checkbox(&mut autocomplete, lang.tr("Enable AutoComplete for cell values")).changed() {
         app.run_or_alert("options.autoComplete", json!({"on": autocomplete}));
     }
+    ui.add_space(6.0);
+    // Text rendering: hinted (crisper) or from the outlines (rounder, the way macOS and Linux
+    // draw the same fonts). Applies immediately — the glyph atlas is rebuilt for it.
+    let mut soft = app.ui.soft_text;
+    if ui.checkbox(&mut soft, lang.tr("Smooth text rendering (no hinting)")).changed() {
+        app.run_or_alert("options.softText", json!({"on": soft}));
+    }
+    dim(ui, lang.tr("Draws text from its outlines, as macOS and Linux do: rounder at 100 %, softer at 200 %. Takes effect immediately."));
     ui.add_space(18.0);
     section(ui, lang, "Options|Save");
     let mut autosave = app.ui.autosave;
