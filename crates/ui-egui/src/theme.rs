@@ -771,10 +771,40 @@ fn fallback_faces(han: HanOrder) -> Vec<(&'static str, Vec<(String, u32)>)> {
         ("sys-thai", thai()),
         ("sys-lao", lao()),
         ("sys-hebrew", hebrew()),
+        ("sys-arabic", arabic()),
         ("sys-devanagari", devanagari()),
         ("sys-symbols", symbols()),
         ("sys-symbols-2", symbols_more()),
     ]
+}
+
+/// Arabic faces. A workbook face that covers Arabic (Calibri, Arial, Segoe UI) is used first; this
+/// is the fallback for the machine whose family has none — Windows always has Segoe UI and Tahoma,
+/// macOS has Geeza Pro, and a Linux box usually has Noto Sans Arabic or DejaVu Sans.
+#[cfg(not(target_arch = "wasm32"))]
+fn arabic() -> Vec<(String, u32)> {
+    let mac_sys = "/System/Library/Fonts";
+    let mac_sup = "/System/Library/Fonts/Supplemental";
+    let win = std::env::var("WINDIR").map(|w| format!("{w}\\Fonts")).unwrap_or_else(|_| "C:\\Windows\\Fonts".into());
+    let mut v: Vec<(String, u32)> = Vec::new();
+    v.push((format!("{win}\\segoeui.ttf"), 0)); // Segoe UI, Arabic since Windows 8
+    v.push((format!("{win}\\tahoma.ttf"), 0));
+    v.push((format!("{win}\\arial.ttf"), 0));
+    v.push((format!("{mac_sys}/GeezaPro.ttc"), 0));
+    v.push((format!("{mac_sup}/GeezaPro.ttc"), 0));
+    for d in [
+        "/usr/share/fonts/truetype/noto",
+        "/usr/share/fonts/opentype/noto",
+        "/usr/share/fonts/truetype",
+        "/usr/share/fonts/google-noto",
+        "/usr/share/fonts",
+    ] {
+        v.push((format!("{d}/NotoSansArabic-Regular.ttf"), 0));
+        v.push((format!("{d}/NotoSansArabic[wght].ttf"), 0));
+    }
+    v.push(("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf".into(), 0));
+    v.push(("/usr/share/fonts/freefont/FreeSerif.ttf".into(), 0));
+    v
 }
 
 /// Devanagari faces, so a Hindi workbook draws its cells instead of boxes. Windows ships Nirmala
@@ -1282,6 +1312,7 @@ mod tests {
                 "sys-thai",
                 "sys-lao",
                 "sys-hebrew",
+                "sys-arabic",
                 "sys-devanagari",
                 "sys-symbols",
                 "sys-symbols-2"
@@ -1296,6 +1327,7 @@ mod tests {
                 "sys-thai",
                 "sys-lao",
                 "sys-hebrew",
+                "sys-arabic",
                 "sys-devanagari",
                 "sys-symbols",
                 "sys-symbols-2"

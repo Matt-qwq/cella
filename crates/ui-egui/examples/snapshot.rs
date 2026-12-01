@@ -127,6 +127,11 @@ fn main() {
     if wait_fonts {
         cella_ui_egui::fonts::catalog();
     }
+    // The desktop shell sets the font context up before the first frame. Without it the grid paints
+    // with egui's built-in fonts and every non-Latin script shows as boxes (`--fonts` only waits for
+    // the catalog to finish scanning; it does not install the faces). The app's own `logic` does it
+    // one frame later, after that first, misleading picture.
+    let language = language.as_deref().and_then(cella_ui_egui::i18n::Language::parse);
     let mut harness =
         egui_kittest::Harness::builder().with_size(egui::vec2(size.0, size.1)).with_pixels_per_point(scale).with_max_steps(12).wgpu().build_ui_state(
             move |ui, app: &mut SheetApp| {
@@ -138,9 +143,7 @@ fn main() {
                 let mut app = SheetApp::new(session, Default::default());
                 app.ui.dark = dark;
                 app.ui.high_contrast = high_contrast;
-                if let Some(code) = &language
-                    && let Some(l) = cella_ui_egui::i18n::Language::parse(code)
-                {
+                if let Some(l) = language {
                     app.ui.language = l;
                 }
                 if let Some(t) = tab {
@@ -165,6 +168,7 @@ fn main() {
                 app
             },
         );
+    SheetApp::setup_context_for_language(&harness.ctx, dark, language.unwrap_or_default());
     harness.run_steps(8);
     if chart_last {
         harness.state_mut().selected_chart =
