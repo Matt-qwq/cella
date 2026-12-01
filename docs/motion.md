@@ -44,8 +44,9 @@ long as the cost is measured and the person can turn the movement off.
   is released | next |
 | ~~M5~~ | ~~Chart/table insert~~ | dropped 12-01: it answers no question — the object appearing
   *is* the answer — and it would delay the result by 160 ms | cut |
-| **M5** | Undo/redo and paste: mark what changed | "what did that just do?" — a 140 ms flash on the
-  range an undo, a redo or a paste touched, once, no motion after | next |
+| **M5** | Undo/redo and paste: mark what changed | "what did that just do, and where?" — the view
+  goes to the restored selection, an amber tint marks a change that fits on screen, a 22 px marker
+  marks one that does not, and the status bar names the range | landed 12-01 |
 | **M6** | Recalculation progress on a big sheet | "is it still calculating?" — the save bar's
   machinery for F9 when the workbook is large | next |
 
@@ -68,6 +69,27 @@ second over an 8-point period, so one dash travels per half second — slow enou
 cheap enough to repaint at 60 ms. Reduced motion parks the offset at zero; the border is unchanged,
 only still.
 
+## M5, what changed (12-01)
+
+"Where did that undo go?" is a real question on a million rows, and the answer has three parts:
+
+1. **The view goes there.** Undo and redo restore the selection the engine recorded with the edit
+   (`d.selection = e.selection`), and the UI sets `ensure_visible`, so the sheet scrolls to the
+   changed area instead of leaving it off screen. A paste sets its own selection. This is O(1).
+2. **A change that fits on screen** gets an amber tint and outline for 140 ms. Amber on purpose:
+   the restored range *is* the selection, and a green flash would be indistinguishable from it.
+3. **A change bigger than the window** gets a 22 px amber marker at its top-left corner plus a
+   status-bar line for 1.6 s (`Undo A1:A1048576`). The marker is what makes a million-row range
+   visible at all: its border is off screen, and tinting the viewport would say "somewhere".
+
+The cost is what makes it usable at scale: the flash paints **one rectangle** (or one 22 px
+square), never anything proportional to the range, and asks for frames at 16 ms for 140 ms, then
+stops. Nothing scans the changed cells — the range comes from the selection, not from a diff.
+Reduced motion turns the fade into a short static marker (the information, without the pulse).
+
+Tests: `undo_marks_what_it_changed` (the flash and the note name the restored cell) and
+`a_change_bigger_than_the_window_is_a_marker` (the kind rule); frames for both cases come from
+`motion_shot --flash` and `--flash-big`.
 ## What was cut, and why (12-01)
 
 **The chart/table insert settle.** It failed the round's first rule: the object appearing is already

@@ -366,6 +366,16 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                     cella_engine::Mode::Point => "Point",
                 };
                 ui.label(egui::RichText::new(app.ui.language.tr(mode)).font(theme::ui_font(12.5)).color(t.text_dim));
+                // What the last undo, redo or paste touched, in words: the one answer that survives
+                // a range bigger than the window.
+                if let Some((note, at)) = app.flash_note.clone() {
+                    if crate::now_ms() - at < 1600.0 {
+                        ui.add_space(12.0);
+                        ui.label(egui::RichText::new(note).font(theme::ui_font(12.5)).color(t.text_dim));
+                    } else {
+                        app.flash_note = None;
+                    }
+                }
                 // A command that has proven slow: the status bar says what is happening while it
                 // runs, instead of a window that looks frozen (the frame that put this up is the
                 // one the screen shows until the command returns).

@@ -344,6 +344,9 @@ pub struct SheetApp {
     /// What the status bar says while work the window cannot paint through is running, so a slow
     /// operation is not a frozen window with no explanation (a command, or a save being written).
     pub busy: Option<Busy>,
+    /// What the last undo, redo or paste said it touched: the status bar line for a moment, so the
+    /// answer survives even when the range is bigger than the window.
+    pub flash_note: Option<(String, f64)>,
     /// A command waiting for the frame after the one that put [`busy`](Self::busy) on screen.
     pending_slow: Option<(String, Json)>,
     /// How long each command took the last time it ran, for the commands that ran long enough to
@@ -456,6 +459,7 @@ impl SheetApp {
             toast: None,
             notice: None,
             busy: None,
+            flash_note: None,
             text_ppp: f32::NAN,
             text_soft: false,
             text_bold: false,
@@ -555,6 +559,18 @@ impl SheetApp {
         let started = now_ms();
         let r = self.run_command(id, params);
         self.record_command_time(id, now_ms() - started);
+        // An undo, a redo or a paste moved the selection to what it touched (the engine restores it
+        // for undo and redo, the paste sets it): flash that range and make sure the view is on it,
+        // so a change somewhere in a million rows is seen rather than hunted for.
+        if r.is_ok()
+            && matches!(id, "edit.undo" | "edit.redo" | "edit.paste")
+            && let Some(range) = self.session.active().map(|d| d.selection.current())
+        {
+            self.grid.flash = Some(grid::Flash { range, at: now_ms() });
+            self.grid.ensure_visible = true;
+            let verb = cella_engine::find_command(id).map(|c| c.label).unwrap_or("Edit");
+            self.flash_note = Some((format!("{} {}", self.ui.language.tr(verb), range.a1()), now_ms()));
+        }
         // This copy leaves the system clipboard alone: note what it holds, so Paste can tell
         // that Cella's copy is newer while that text is still there.
         if matches!(id, "edit.copy" | "edit.cut") && r.is_ok() {

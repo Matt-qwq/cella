@@ -94,6 +94,35 @@ fn the_toast_fades_in_and_out() {
     const { assert!(TOAST_OUT_MS > TOAST_IN_MS) };
 }
 
+/// Undo marks what it changed: the range the engine restored the selection to, and a status-bar
+/// line that names it, so the answer is there even when the range is bigger than the window.
+#[test]
+fn undo_marks_what_it_changed() {
+    let mut h = harness(|s| {
+        // The selection is where the edit happens: the undo entry records it and restores it.
+        s.execute("selection.set", json!({"range": "C5"})).expect("the cell is selected");
+        s.execute("cell.set", json!({"cell": "C5", "input": "42"})).expect("a value");
+    });
+    assert!(h.state().grid.flash.is_none(), "nothing flashed yet");
+    h.state_mut().run_or_alert("edit.undo", json!({}));
+    let flash = h.state().grid.flash.clone().expect("the undo marks the cell it restored");
+    assert_eq!(flash.range, cella_engine::core::RangeRef::cell(cella_engine::core::CellRef::new(4, 2)));
+    let (note, _) = h.state().flash_note.clone().expect("a status-bar line");
+    assert!(note.ends_with("C5"), "{note}");
+}
+
+/// A change bigger than the window gets a marker, not a border: a million-row range has no visible
+/// edge, and the paint is one 18x18 square instead of anything proportional to the range.
+#[test]
+fn a_change_bigger_than_the_window_is_a_marker() {
+    use cella_ui_egui::grid::{FlashKind, flash_kind};
+    let viewport = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 700.0));
+    let small = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(200.0, 80.0));
+    assert_eq!(flash_kind(small, viewport), FlashKind::Range);
+    let tall = egui::Rect::from_min_size(egui::pos2(100.0, 20.0), egui::vec2(60.0, 690.0));
+    assert_eq!(flash_kind(tall, viewport), FlashKind::Marker, "a million rows is taller than the screen");
+}
+
 #[test]
 fn reduced_motion_is_a_saved_preference() {
     let mut ui = cella_ui_egui::UiState::default();

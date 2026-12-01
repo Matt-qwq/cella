@@ -128,12 +128,47 @@ impl Drag {
     }
 }
 
+/// The one-shot flash that marks what an undo, a redo or a paste just touched: the range and when
+/// it started. A flash is O(1) to paint — the visible part of one rectangle, or a marker when the
+/// range is bigger than the screen — and it runs for [`FLASH_MS`] and then stops asking for frames.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Flash {
+    pub range: RangeRef,
+    pub at: f64,
+}
+
+/// The change marker's colour: amber, deliberately not the selection's green — an undo restores the
+/// selection to the range it changed, so a green flash would be indistinguishable from a selection.
+pub const FLASH_COLOR: Color32 = Color32::from_rgb(255, 168, 38);
+
+/// How long the change marker stays: a fifth of a second is enough to catch the eye, short enough
+/// that it is gone before it can be mistaken for a selection.
+pub const FLASH_MS: f64 = 140.0;
+
+/// What the flash draws: the range's own outline when it fits on screen, a small marker at its
+/// top-left corner when it does not. A million-row range cannot be outlined — its edges are off
+/// screen and a full-screen tint says nothing — so the marker is what the eye gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlashKind {
+    Range,
+    Marker,
+}
+
+/// Whether the changed area fits in `viewport` (with a margin, so an area as big as the screen is a
+/// marker rather than a border that reads as the window frame). `rect` is the area's on-screen
+/// rectangle, already measured by the caller from the live geometry.
+pub fn flash_kind(rect: Rect, viewport: Rect) -> FlashKind {
+    if rect.width() > viewport.width() * 0.8 || rect.height() > viewport.height() * 0.8 { FlashKind::Marker } else { FlashKind::Range }
+}
+
 #[derive(Default)]
 pub struct GridState {
     pub drag: Drag,
     /// `now_ms()` when the current drag began: the previews (fit handle target, move target,
     /// column insertion line) fade in over the first 90 ms instead of appearing at full weight.
     pub drag_at: f64,
+    /// The last undo/redo/paste's range, marked for [`FLASH_MS`] (see [`Flash`]).
+    pub flash: Option<Flash>,
     pub ensure_visible: bool,
     /// With `ensure_visible`: scroll to the moving end of the selection instead of the active cell
     /// (Shift/Ctrl+Shift+arrows keep the active cell on the anchor while the far corner moves).
@@ -2189,6 +2224,31 @@ pub(crate) fn paint_selection(
         let x = geo.x(sh, *before);
         p.line_segment([pos2(x, geo.rect.top()), pos2(x, geo.rect.bottom())], Stroke::new(3.0, t.accent.gamma_multiply(preview)));
     }
+    // What the last undo, redo or paste touched, for a fifth of a second. One rectangle when it
+    // fits on screen, a marker at its corner when it does not: a million-row range has no visible
+    // border, and tinting the whole viewport would say "something happened somewhere".
+    if let Some(flash) = &app.grid.flash {
+        let age = crate::now_ms() - flash.at;
+        if age < FLASH_MS {
+            let left = (1.0 - (age / FLASH_MS) as f32).clamp(0.0, 1.0);
+            let alpha = left * left;
+            let rect = geo.range_rect(sh, flash.range);
+            match flash_kind(rect, geo.rect) {
+                FlashKind::Range => {
+                    // Amber, not the selection's green: the restored range is *also* the
+                    // selection, and the same colour would say nothing had changed.
+                    p.rect_filled(rect, 0.0, FLASH_COLOR.gamma_multiply(0.30 * alpha));
+                    p.rect_stroke(rect, 0.0, Stroke::new(2.0, FLASH_COLOR.gamma_multiply(alpha)), StrokeKind::Inside);
+                }
+                FlashKind::Marker => {
+                    let m = Rect::from_center_size(rect.left_top() + vec2(11.0, 11.0), vec2(22.0, 22.0));
+                    p.rect_filled(m, 4.0, FLASH_COLOR.gamma_multiply(0.9 * alpha));
+                }
+            }
+            p.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+        }
+    }
+
     // Marching ants around the copied range.
     if let Some(clip) = &app.session.clipboard
         && app.session.active().is_some_and(|d| d.uid == clip.doc_uid && d.wb.active_sheet == clip.sheet)
