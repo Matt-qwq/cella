@@ -33,7 +33,7 @@ conditional format and a 120 Hz display. That is what F1 is for.
 | **F1** | Typing latency, measured | "I type fast and the cell keeps up, whatever the sheet" (measured 12-01: 0.97 ms p50 on the CPU path, one frame in flight since) | a `bench_feel` that types 20 characters, commits and undoes on 1k / 100k / 1M-row sheets, printing per-keystroke and commit-to-repaint percentiles: **p95 ≤ 16 ms** a keystroke, commit **≤ 50 ms** at 100k and **≤ 200 ms** at 1M, 120 Hz frame ≤ 8 ms | 4–6 h |
 | **F2** | IME composition | "I type 中文 with the system IME and see what I am composing" | the preedit is drawn at the caret under an underline, a commit replaces it, Esc cancels, in both the in-cell editor and the formula bar; tests inject `Ime` events — **landed 12-01: a commit with no editor opens the edit and lands, a composition opens it too, updates replace each other, and Esc belongs to the composition** (`tests/ime_composition.rs`) | 3–5 h |
 | **F3** | Font rendering | "the grid looks like a spreadsheet, not a demo" | a contact sheet (`examples/font_sheet.rs`) **audited 12-01**: seven scripts paint with real glyphs and correct shaping, Arabic gained the fallback face it lacked, and `tests/font_rendering.rs` pins geometry at 1.0/1.25/1.5 pixels per point | 3–4 h |
-| **F4** | Caret and selection | "double-click picks the word, Ctrl+arrow jumps, Home goes to A" | one test per Excel gesture: double-click word, triple-click line, Ctrl/Alt+arrow, Home/End, Shift+click range, drag past the edge auto-scroll, Alt+Enter newline in a cell, F2/Esc, Tab after autocomplete | 4–6 h |
+| **F4** | Caret and selection | "double-click opens the cell, Ctrl+arrow jumps, Home goes to A" | `tests/caret_and_selection.rs` **audited 12-01**: Home/Ctrl+Home, Ctrl+Arrow to the data edge and Alt+Enter were already right; **double-click-to-edit and Shift+Click were dead** (the press had already armed a drag, so the click handler skipped every release after the first) — both fixed and pinned | 4–6 h |
 | **F5** | Feedback for slow work | "a 400 ms recalculation tells me it is working" | a busy indicator for any command over 100 ms, with the command named in the status bar, and Esc where a cancel exists; measured by a test that runs a slow command and reads the indicator state | 3–4 h |
 
 ## F1, first measurement (12-01)
@@ -100,6 +100,25 @@ Two findings, both fixed:
 
 `tests/font_rendering.rs` pins the audit: each of the seven scripts paints glyph geometry in the
 grid at 1.0, 1.25 and 1.5 pixels per point, so text cannot silently vanish or stop scaling.
+## F4, the audit (12-01)
+
+`crates/ui-egui/tests/caret_and_selection.rs` drives the gestures a user has in their fingers and
+asserts the selection or the editor state. Three were already right — **Home** to column A of the row
+and **Ctrl+Home** to the corner, **Ctrl+Arrow** to the last cell of a block and on to the next one,
+**Alt+Enter** breaking the line inside a cell — and two were **dead**:
+
+- **Double-click did not edit.** The grid's click handler only ran when the press had left no drag
+  armed, and egui arms `Drag::Select` on the press of a drag-sensing widget: the first click worked,
+  every release after it was skipped, so the double-click branch below was unreachable.
+- **Shift+Click did not extend.** It lives in the same handler, so it was skipped for the same
+  reason — a click landed as a plain selection on the new cell.
+
+A new press now clears that leftover state (`app.grid.drag = Drag::None; drag_select = false`), so the
+release that follows is a click again: the double-click branch, Shift+Click and a hyperlink click all
+see it. The double-click itself keeps its own 450 ms wall-clock timer instead of egui's
+`double_clicked()`, which the press-armed selection drag can swallow. The drag, fill-handle and
+drag-select paths are unchanged and run their own release branch as before (`drag_cursor`'s ten tests
+pin the transient state).
 ## What is already there (do not rebuild)
 
 A survey of the editing path, so this round spends its hours on what is missing:

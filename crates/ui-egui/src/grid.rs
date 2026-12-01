@@ -148,6 +148,7 @@ pub struct GridState {
     pub fill_menu: Option<(RangeRef, RangeRef, Pos2)>,
     /// The right-clicked chart, picture, shape or slicer: where to open its menu, its kind and id.
     pub object_menu: Option<(Pos2, &'static str, u32)>,
+    /// The last click on a cell and when it happened (wall clock), for double-click-to-edit.
     pub last_click: Option<(CellRef, f64)>,
     pub hover_cell: Option<CellRef>,
     pub last_autosave: f64,
@@ -2703,6 +2704,14 @@ fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Response, geo: &
 
     // Press: decide the drag mode.
     if resp.drag_started() || (primary_clicked && app.grid.drag == Drag::None) {
+        // A new press starts a fresh gesture: the `Drag::Select` a previous release left behind
+        // (egui still reports it as dragged) is not this gesture's state, and keeping it made the
+        // release below skip the click handler — the double-click-to-edit branch and Shift+Click
+        // were unreachable after the first click.
+        if !primary_clicked {
+            app.grid.drag = Drag::None;
+            app.grid.drag_select = false;
+        }
         // Where the press began (a drag is only recognised after the pointer has moved).
         let Some(p) = pointer.press_origin().map(|p| geo.mirror_pos(p)).or(pos) else { return };
         // The outline band's − / + and level buttons act on release, like buttons.
@@ -2833,7 +2842,8 @@ fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Response, geo: &
             app.grid.drag = Drag::Move { grab: c, to: None };
             return;
         }
-        // Double-click edits.
+        // Double-click edits: our own click timer rather than egui's, because a click (and a
+        // double click with it) can arrive with the press still armed as a selection drag.
         let now = crate::now_ms();
         if let Some((last, at)) = app.grid.last_click
             && last == c
