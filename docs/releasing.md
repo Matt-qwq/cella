@@ -167,6 +167,10 @@ the MSI, and zips a portable build.
   timestamp, from a `.pfx` (`WINDOWS_CERTIFICATE*`) if present, otherwise **Azure Trusted
   Signing** (`AZURE_*`, if the distributor has such a subscription). With neither it warns and
   leaves the files unsigned.
+- **Deferred (2026-12-01):** the distributor has no certificate yet and decided to arrange one
+  later, so releases from this tree are **unsigned** until then; the workflow and the script are
+  ready for the secrets and nothing else changes. SmartScreen's "unknown publisher" prompt is the
+  expected consequence, and the release notes say so.
 - **What needs signing:** the `.exe` is what SmartScreen judges; the MSI's signature only makes
   the installer itself look signed. A signed zip with an unsigned MSI is a reasonable release;
   an unsigned exe in a signed MSI is not.
