@@ -494,24 +494,66 @@ pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
     }
 }
 
+/// How long a toast stays, and the two motions that make it read as a message: 120 ms in, 180 ms
+/// out, six pixels of rise. Everything is a function of age, so a dropped frame changes nothing.
+pub const TOAST_MS: f64 = 2500.0;
+pub const TOAST_IN_MS: f64 = 120.0;
+pub const TOAST_OUT_MS: f64 = 180.0;
+pub const TOAST_RISE_PX: f32 = 6.0;
+
+/// Opacity of a toast that appeared at `at`: a 120 ms fade in, opaque in the middle, a 180 ms fade
+/// out at the end of its life. Reduced motion keeps it at 1 throughout — the toast still comes and
+/// goes, it just does not fade.
+pub fn toast_alpha(age_ms: f64, reduce_motion: bool) -> f32 {
+    if reduce_motion {
+        return 1.0;
+    }
+    let rise = smoothstep(age_ms / TOAST_IN_MS);
+    let fall = smoothstep((TOAST_MS - age_ms) / TOAST_OUT_MS);
+    (rise * fall).clamp(0.0, 1.0) as f32
+}
+
+/// How far below its resting place the toast still sits: 6 px at birth, 0 once the entrance is
+/// done. Reduced motion starts it at rest.
+pub fn toast_rise(age_ms: f64, reduce_motion: bool) -> f32 {
+    if reduce_motion {
+        return 0.0;
+    }
+    let t = smoothstep(age_ms / TOAST_IN_MS) as f32;
+    TOAST_RISE_PX * (1.0 - t)
+}
+
+/// `t` clamped to `0..=1`, eased with the usual cubic: slow at both ends, quick in the middle.
+pub fn smoothstep(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 pub fn toast(app: &mut SheetApp, ctx: &egui::Context) {
     let Some((msg, at)) = app.toast.clone() else { return };
-    if crate::now_ms() - at > 2500.0 {
+    let age = crate::now_ms() - at;
+    if age > TOAST_MS {
         app.toast = None;
         return;
     }
+    let calm = app.ui.reduce_motion;
+    let alpha = toast_alpha(age, calm);
+    let rise = toast_rise(age, calm);
     let msg = app.ui.language.tr_error(&msg);
     let Some(rect) = app.grid.rect else { return };
-    egui::Area::new(egui::Id::new("toast")).fixed_pos(pos2(rect.center().x - 160.0, rect.bottom() - 48.0)).order(egui::Order::Tooltip).show(
+    egui::Area::new(egui::Id::new("toast")).fixed_pos(pos2(rect.center().x - 160.0, rect.bottom() - 48.0 + rise)).order(egui::Order::Tooltip).show(
         ctx,
         |ui| {
+            ui.set_opacity(alpha);
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_max_width(320.0);
                 ui.label(msg);
             });
         },
     );
-    ctx.request_repaint_after(std::time::Duration::from_millis(200));
+    // Animate while entering or leaving; otherwise the toast only needs to be checked for expiry.
+    let animating = age < TOAST_IN_MS || age > TOAST_MS - TOAST_OUT_MS;
+    ctx.request_repaint_after(std::time::Duration::from_millis(if animating { 16 } else { 200 }));
 }
 
 /// The info bar under the ribbon (Excel's message-bar slot). Shows an open-time notice with an

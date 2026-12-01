@@ -75,6 +75,25 @@ fn the_copy_border_marches_unless_motion_is_reduced() {
     assert_eq!(cella_ui_egui::grid::ants_offset(1234.0, true), 0.0, "reduced motion parks the dashes");
 }
 
+/// The toast's entrance and exit are a function of age, so a dropped frame cannot skip the motion.
+#[test]
+fn the_toast_fades_in_and_out() {
+    use cella_ui_egui::widgets::{TOAST_IN_MS, TOAST_MS, TOAST_OUT_MS, toast_alpha, toast_rise};
+    assert!(toast_alpha(0.0, false) < 0.01, "born transparent");
+    assert!((toast_alpha(TOAST_IN_MS, false) - 1.0).abs() < 0.01, "opaque after the entrance");
+    assert!((toast_alpha(1000.0, false) - 1.0).abs() < 0.01, "and stays there");
+    assert!(toast_alpha(TOAST_MS - 1.0, false) < 0.05, "gone by the end of its life");
+    assert!(toast_alpha(30.0, false) < toast_alpha(60.0, false), "the entrance is monotone");
+    assert_eq!(toast_alpha(0.0, false), 0.0);
+    // Reduced motion: the toast appears and disappears, it just does not fade or rise.
+    assert_eq!(toast_alpha(0.0, true), 1.0);
+    assert_eq!(toast_alpha(TOAST_MS - 1.0, true), 1.0);
+    assert_eq!(toast_rise(0.0, true), 0.0);
+    assert!((toast_rise(0.0, false) - 6.0).abs() < 0.01, "starts six pixels low");
+    assert!(toast_rise(TOAST_IN_MS, false) < 0.01, "and rises into place");
+    assert!(TOAST_OUT_MS > 0.0);
+}
+
 #[test]
 fn reduced_motion_is_a_saved_preference() {
     let mut ui = cella_ui_egui::UiState::default();

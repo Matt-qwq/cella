@@ -131,6 +131,9 @@ impl Drag {
 #[derive(Default)]
 pub struct GridState {
     pub drag: Drag,
+    /// `now_ms()` when the current drag began: the previews (fit handle target, move target,
+    /// column insertion line) fade in over the first 90 ms instead of appearing at full weight.
+    pub drag_at: f64,
     pub ensure_visible: bool,
     /// With `ensure_visible`: scroll to the moving end of the selection instead of the active cell
     /// (Shift/Ctrl+Shift+arrows keep the active cell on the anchor while the far corner moves).
@@ -2157,6 +2160,11 @@ pub(crate) fn paint_selection(
         p.rect_filled(h.expand(1.0), 0.0, Color32::WHITE);
         p.rect_filled(h, 0.0, t.sel_border);
     }
+    // The previews arrive over 90 ms rather than popping in: a target outline at full weight on
+    // the first pixel of movement reads as if the drop had already happened. Reduced motion
+    // paints them at full weight immediately.
+    let preview = if app.ui.reduce_motion { 1.0 } else { crate::widgets::smoothstep((crate::now_ms() - app.grid.drag_at) / 90.0) as f32 };
+
     // Fill-handle drag preview.
     if let crate::grid::Drag::Fill { target: Some(tr), .. } = &app.grid.drag
         && range_in_pane(*tr, rows, cols)
@@ -2164,7 +2172,7 @@ pub(crate) fn paint_selection(
         let rr = geo.range_rect(sh, *tr);
         p.extend(egui::Shape::dashed_line(
             &[rr.left_top(), rr.right_top(), rr.right_bottom(), rr.left_bottom(), rr.left_top()],
-            Stroke::new(1.5, Color32::from_gray(90)),
+            Stroke::new(1.5, Color32::from_gray(90).gamma_multiply(preview)),
             4.0,
             3.0,
         ));
@@ -2174,12 +2182,12 @@ pub(crate) fn paint_selection(
         let moved = RangeRef::new(*to, to.offset_clamped(r.height() as i64 - 1, r.width() as i64 - 1));
         if range_in_pane(moved, rows, cols) {
             let rr = geo.range_rect(sh, moved);
-            p.rect_stroke(rr, 0.0, Stroke::new(2.0, Color32::from_gray(110)), StrokeKind::Middle);
+            p.rect_stroke(rr, 0.0, Stroke::new(2.0, Color32::from_gray(110).gamma_multiply(preview)), StrokeKind::Middle);
         }
     }
     if let crate::grid::Drag::MoveCols { before: Some(before), .. } = &app.grid.drag {
         let x = geo.x(sh, *before);
-        p.line_segment([pos2(x, geo.rect.top()), pos2(x, geo.rect.bottom())], Stroke::new(3.0, t.accent));
+        p.line_segment([pos2(x, geo.rect.top()), pos2(x, geo.rect.bottom())], Stroke::new(3.0, t.accent.gamma_multiply(preview)));
     }
     // Marching ants around the copied range.
     if let Some(clip) = &app.session.clipboard
@@ -2775,6 +2783,7 @@ fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Response, geo: &
                 && sel.current().contains(CellRef::new(0, c))
             {
                 app.grid.drag = Drag::MoveCols { source: sel.current(), before: None };
+                app.grid.drag_at = crate::now_ms();
                 return;
             }
             let range = if mods.shift { RangeRef::cols(sel.anchor.col.min(c), sel.anchor.col.max(c)) } else { RangeRef::cols(c, c) };
@@ -2857,10 +2866,12 @@ fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Response, geo: &
         }
         if on_handle(p) {
             app.grid.drag = Drag::Fill { target: None, menu: resp.drag_started_by(egui::PointerButton::Secondary) };
+            app.grid.drag_at = crate::now_ms();
             return;
         }
         if on_cur_border(p) && resp.drag_started() {
             app.grid.drag = Drag::Move { grab: c, to: None };
+            app.grid.drag_at = crate::now_ms();
             return;
         }
         // Double-click edits: our own click timer rather than egui's, because a click (and a

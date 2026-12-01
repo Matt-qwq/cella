@@ -20,9 +20,15 @@ fn main() {
     s.execute("selection.set", json!({"range": "B2:C5"})).expect("selection");
     s.execute("edit.copy", json!({})).expect("copy");
     let mut app = SheetApp::new(s, Default::default());
+    // `--toast`: a confirmation toast at t=0, so the frames show its entrance.
+    let mode = args.get(2).map(String::as_str).unwrap_or("fill");
+    if mode == "toast" {
+        app.toast = Some(("Saved".to_string(), cella_ui_egui::now_ms()));
+    }
+
     // The save progress: the status bar draws this for as long as it is set. `--fill` walks the
     // track across the frames, which is what a real save does as its stages complete.
-    let fill = args.get(2).is_some_and(|m| m == "fill");
+
     app.busy = Some(Busy { label: "Saving".into(), fraction: Some(0.35), started: cella_ui_egui::now_ms() });
     let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(1500.0, 860.0)).with_max_steps(8).wgpu().build_ui_state(
         move |ui, app: &mut SheetApp| {
@@ -33,18 +39,35 @@ fn main() {
         app,
     );
     SheetApp::setup_context_for_language(&harness.ctx, false, cella_ui_egui::i18n::Language::En);
+    // `--drag`: a real move drag, held down: press on the copied range's right border, then move.
+    // The target outline fades in over the first 90 ms (the frames catch it).
+    if mode == "drag" {
+        let press = egui::pos2(230.0, 300.0);
+        harness.event(egui::Event::PointerMoved(press));
+        harness.event(egui::Event::PointerButton { pos: press, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+        harness.run_steps(2);
+        harness.event(egui::Event::PointerMoved(egui::pos2(330.0, 430.0)));
+        harness.run_steps(1);
+    }
     harness.run_steps(6);
     for i in 0..frames {
-        if fill
-            && let Some(app) = Some(harness.state_mut())
-            && let Some(busy) = app.busy.as_mut()
+        if mode == "fill"
+            && let Some(busy) = harness.state_mut().busy.as_mut()
         {
             busy.fraction = Some((i + 1) as f32 / frames as f32);
         }
         let img = harness.render().expect("render");
         img.save(format!("{dir}/frame_{i:02}.png")).expect("save");
-        // 60 ms between frames: the ants move 1 point, the sweep 8 % of its track.
-        std::thread::sleep(std::time::Duration::from_millis(60));
+        // 60 ms between frames: the ants move 1 point, the sweep 8 % of its track; a toast's
+        // 120 ms entrance is sampled twice as finely.
+        let pause = if mode == "toast" {
+            12
+        } else if mode == "drag" {
+            15
+        } else {
+            60
+        };
+        std::thread::sleep(std::time::Duration::from_millis(pause));
     }
     eprintln!("wrote {frames} frames to {dir}");
 }
