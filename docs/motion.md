@@ -90,6 +90,28 @@ Reduced motion turns the fade into a short static marker (the information, witho
 Tests: `undo_marks_what_it_changed` (the flash and the note name the restored cell) and
 `a_change_bigger_than_the_window_is_a_marker` (the kind rule); frames for both cases come from
 `motion_shot --flash` and `--flash-big`.
+### Measured at a million rows (12-01)
+
+`cargo run --release -p cella-ui-egui --example bench_feel -- --rows=1000000`:
+
+| | ms |
+| --- | --- |
+| undo of an edit 1,000,000 rows down | **1.46** |
+| the frame after that undo (flash on) | **1.47** (the first frame re-lays the grid) |
+| flash frames, p50 | **0.72** |
+| a frame with no flash | **0.58** |
+| undo of a whole-column edit | 1.49 |
+| the frame after it (marker) | 56.10 |
+| the same frame with no flash | 0.64 |
+
+The flash itself is free — 0.1 ms of noise against a 0.58 ms baseline, and the marker case is
+identical. The 56 ms is **not** the marker: it is the status bar's statistics, recomputed for a
+new revision over a selection of 1,048,576 cells (a whole-column selection costs 57.08 ms on its
+own, and the next frame 0.81 ms). So the cost was already there for any whole-column selection;
+the undo just puts the user in front of it more often.
+
+That is the next thing to fix (a worker thread over the sheet's `Arc`, with the status bar showing
+the previous numbers until the new ones arrive), and it is a general win, not a motion one.
 ## What was cut, and why (12-01)
 
 **The chart/table insert settle.** It failed the round's first rule: the object appearing is already

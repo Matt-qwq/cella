@@ -105,6 +105,56 @@ fn run() -> Result<(), String> {
         pct(&fkeys, 0.95),
         fkeys.iter().cloned().fold(0.0, f64::max)
     );
+
+    // The motion round's M5 at scale: an undo of an edit made somewhere in a million rows, and the
+    // frames that paint its marker. The range comes from the selection, so nothing scans the cells.
+    let baseline = {
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        (0..5).map(|_| frame(&ctx, &mut app, vec![])).sum::<f64>() / 5.0
+    };
+    // A small edit deep in the data, undone: the range that fits on screen (a tint).
+    let deep = rows.saturating_sub(3);
+    app.run("selection.set", json!({"range": format!("B{deep}")})).map_err(|e| e.to_string())?;
+    frame(&ctx, &mut app, vec![]);
+    app.run("cell.set", json!({"cell": format!("B{deep}"), "input": "changed"})).map_err(|e| e.to_string())?;
+    let t = Instant::now();
+    app.run("edit.undo", json!({})).map_err(|e| e.to_string())?;
+    let undo_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let kind = app.grid.flash.as_ref().map(|f| (format!("{:?}", f.range), f.range));
+    let flash_frame = frame(&ctx, &mut app, vec![]);
+    let mut flash_frames = Vec::new();
+    for _ in 0..6 {
+        flash_frames.push(frame(&ctx, &mut app, vec![]));
+    }
+    eprintln!("undo at {rows} rows: {undo_ms:.2} ms ({})", kind.map(|(s, _)| s).unwrap_or_else(|| "no flash".into()));
+    eprintln!(
+        "the frame after the undo (flash on): {flash_frame:.2} ms; flash frames p50 {:.2} ms, a frame with no flash {baseline:.2} ms",
+        pct(&flash_frames, 0.50)
+    );
+
+    // The whole-column case: the selection is a million rows when the undo lands, so the marker is
+    // what gets painted, and the cost must not depend on the range's size.
+    app.run("selection.set", json!({"range": format!("A1:A{rows}")})).map_err(|e| e.to_string())?;
+    // What a whole-column selection costs *before* any undo: the status bar's statistics are
+    // recomputed for a new revision, and a million selected cells is a million-cell walk.
+    let select_frame = frame(&ctx, &mut app, vec![]);
+    let select_again = frame(&ctx, &mut app, vec![]);
+    eprintln!("a whole-column selection: first frame {select_frame:.2} ms, the next {select_again:.2} ms");
+    app.run("cell.set", json!({"cell": "A1", "input": "wide"})).map_err(|e| e.to_string())?;
+    let t = Instant::now();
+    app.run("edit.undo", json!({})).map_err(|e| e.to_string())?;
+    let undo_big = t.elapsed().as_secs_f64() * 1000.0;
+    let marker_frame = frame(&ctx, &mut app, vec![]);
+    let mut marker_frames = Vec::new();
+    for _ in 0..6 {
+        marker_frames.push(frame(&ctx, &mut app, vec![]));
+    }
+    eprintln!(
+        "undo of a whole-column edit: {undo_big:.2} ms; the frame with its marker {marker_frame:.2} ms; marker frames p50 {:.2} ms",
+        pct(&marker_frames, 0.50)
+    );
     Ok(())
 }
 
