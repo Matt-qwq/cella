@@ -96,6 +96,10 @@ pub struct UiState {
 pub const INTERFACE_SCALE_MIN: u16 = 75;
 pub const INTERFACE_SCALE_MAX: u16 = 200;
 
+/// A command that takes longer than this is shown as busy the next time it is asked for: the
+/// page paints the indicator first and runs the command on the frame after (`docs/feel.md`, F5).
+pub const SLOW_COMMAND_MS: f64 = 100.0;
+
 /// A requested interface size, rounded and clamped to the supported range; `None` when it isn't
 /// a finite number.
 pub fn clamp_interface_scale(percent: f64) -> Option<u16> {
@@ -288,6 +292,14 @@ pub struct SheetApp {
     pub backstage: Option<backstage::Backstage>,
     pub message: Option<(String, String)>,
     pub toast: Option<(String, f64)>,
+    /// What the status bar says while a command that has taken over 100 ms runs, so a slow
+    /// operation is not a frozen window with no explanation.
+    pub busy: Option<String>,
+    /// A command waiting for the frame after the one that put [`busy`](Self::busy) on screen.
+    pending_slow: Option<(String, Json)>,
+    /// How long each command took the last time it ran, for the commands that ran long enough to
+    /// matter (under 100 ms is forgotten again).
+    slow_commands: std::collections::HashMap<String, f64>,
     /// Dismissible info bar under the ribbon (open-time notices).
     pub notice: Option<Notice>,
     pub services: Services,
@@ -394,6 +406,9 @@ impl SheetApp {
             message: None,
             toast: None,
             notice: None,
+            busy: None,
+            pending_slow: None,
+            slow_commands: Default::default(),
             services,
             printing: Default::default(),
             print_feedback_seen: None,
@@ -485,7 +500,9 @@ impl SheetApp {
 
     /// Runs an engine command (or a UI command) and handles UI requests it makes.
     pub fn run(&mut self, id: &str, params: Json) -> Result<Json, String> {
+        let started = now_ms();
         let r = self.run_command(id, params);
+        self.record_command_time(id, now_ms() - started);
         // This copy leaves the system clipboard alone: note what it holds, so Paste can tell
         // that Cella's copy is newer while that text is still there.
         if matches!(id, "edit.copy" | "edit.cut") && r.is_ok() {
@@ -666,9 +683,36 @@ impl SheetApp {
         if id == "chart.move" && params.get("sheet").and_then(Json::as_str).is_none_or(str::is_empty) {
             return self.open_dialog("moveChart", json!({}));
         }
+        // A command that took over 100 ms last time gets its indicator on screen *before* it
+        // blocks again: this frame ends with the status bar saying what is about to happen, and
+        // the next one runs it (`logic` drains the queue).
+        if self.command_is_slow(id) && self.pending_slow.is_none() && self.busy.is_none() {
+            let label = cella_engine::find_command(id).map(|c| c.label).unwrap_or(id);
+            self.busy = Some(format!("{}…", self.ui.language.tr(label)));
+            self.pending_slow = Some((id.to_string(), params));
+            return;
+        }
         if let Err(e) = self.run(id, params) {
             self.alert(e);
         }
+    }
+
+    /// How long a command took stays known for the ones that ran long enough to matter, so the
+    /// next run can show [`busy`](Self::busy) before it blocks. Anything fast is forgotten again.
+    pub fn record_command_time(&mut self, id: &str, ms: f64) {
+        if ms >= SLOW_COMMAND_MS {
+            if self.slow_commands.len() >= 64 {
+                self.slow_commands.clear();
+            }
+            self.slow_commands.insert(id.to_string(), ms);
+        } else {
+            self.slow_commands.remove(id);
+        }
+    }
+
+    /// Whether the last run of `id` took long enough to be worth an indicator.
+    pub fn command_is_slow(&self, id: &str) -> bool {
+        self.slow_commands.get(id).is_some_and(|ms| *ms >= SLOW_COMMAND_MS)
     }
 
     /// Asks for a `.pdf` path with the save picker, then re-runs `file.exportPdf` with it. Other
@@ -1427,6 +1471,14 @@ impl SheetApp {
 
     /// Per-frame logic (control channel, screenshots). Call before `ui`.
     pub fn logic(&mut self, ctx: &egui::Context) {
+        // The command the last frame put a busy indicator up for: run it now, before anything else
+        // in this frame, and take the indicator down when it has.
+        if let Some((id, params)) = self.pending_slow.take() {
+            self.busy = None;
+            if let Err(e) = self.run(&id, params) {
+                self.alert(e);
+            }
+        }
         self.watch_repaint_storm(ctx);
         // A step an edit's eviction deferred is freed here, on the frame's idle moment: never on
         // the command path (the edit does not pay the `free()`), and never left waiting for a

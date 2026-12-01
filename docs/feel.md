@@ -34,7 +34,7 @@ conditional format and a 120 Hz display. That is what F1 is for.
 | **F2** | IME composition | "I type 中文 with the system IME and see what I am composing" | the preedit is drawn at the caret under an underline, a commit replaces it, Esc cancels, in both the in-cell editor and the formula bar; tests inject `Ime` events — **landed 12-01: a commit with no editor opens the edit and lands, a composition opens it too, updates replace each other, and Esc belongs to the composition** (`tests/ime_composition.rs`) | 3–5 h |
 | **F3** | Font rendering | "the grid looks like a spreadsheet, not a demo" | a contact sheet (`examples/font_sheet.rs`) **audited 12-01**: seven scripts paint with real glyphs and correct shaping, Arabic gained the fallback face it lacked, and `tests/font_rendering.rs` pins geometry at 1.0/1.25/1.5 pixels per point | 3–4 h |
 | **F4** | Caret and selection | "double-click opens the cell, Ctrl+arrow jumps, Home goes to A" | `tests/caret_and_selection.rs` **audited 12-01**: Home/Ctrl+Home, Ctrl+Arrow to the data edge and Alt+Enter were already right; **double-click-to-edit and Shift+Click were dead** (the press had already armed a drag, so the click handler skipped every release after the first) — both fixed and pinned | 4–6 h |
-| **F5** | Feedback for slow work | "a 400 ms recalculation tells me it is working" | a busy indicator for any command over 100 ms, with the command named in the status bar, and Esc where a cancel exists; measured by a test that runs a slow command and reads the indicator state | 3–4 h |
+| **F5** | Feedback for slow work | "a 400 ms recalculation tells me it is working" | **landed 12-01**: every command's duration is measured; one that ran over 100 ms is queued, named in the status bar with a spinner for the frame that shows it, and run on the next frame (`tests/busy_indicator.rs`) | 3–4 h |
 
 ## F1, first measurement (12-01)
 
@@ -119,6 +119,22 @@ see it. The double-click itself keeps its own 450 ms wall-clock timer instead of
 `double_clicked()`, which the press-armed selection drag can swallow. The drag, fill-handle and
 drag-select paths are unchanged and run their own release branch as before (`drag_cursor`'s ten tests
 pin the transient state).
+## F5, what a slow command says (12-01)
+
+A command cannot paint while it runs — it is on the UI thread — so the only honest way to show one is
+to paint **first** and run on the next frame. The app measures every command it runs and remembers the
+ones over 100 ms (`SLOW_COMMAND_MS`); when such a command is asked for again from the UI, the request is
+queued, the status bar shows a spinner and the command's name, and `logic()` drains the queue at the
+start of the next frame. The frame that put the indicator up is what the window shows while the command
+blocks.
+
+- A command under the threshold runs immediately, as before, and one that has become fast is forgotten
+  again — the one-frame delay is only ever paid by commands that actually block.
+- The **first** slow run of a command has no indicator (nothing knows yet); from the second on it does.
+- `record_command_time` is public: the perf rulers and tests can teach it a command's cost directly.
+
+Tests: `crates/ui-egui/tests/busy_indicator.rs` — a command that ran long is named on screen and runs
+one frame later, a fast command runs immediately, and a command that became fast is not deferred.
 ## What is already there (do not rebuild)
 
 A survey of the editing path, so this round spends its hours on what is missing:

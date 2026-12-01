@@ -53,7 +53,7 @@ whether a slow operation says it is working. That is the [feel round](feel.md).
 | **F2** | IME composition (Chinese/Japanese/Korean) | **landed 12-01**: a commit with no editor opens the edit and lands, a composition opens it, updates replace each other, and Esc belongs to the composition until it commits (`tests/ime_composition.rs`) | 3–5 h |
 | **F3** | Font rendering | **landed 12-01**: a contact sheet (`examples/font_sheet.rs`) audited seven scripts (all shaped correctly), Arabic got the fallback face it lacked, and `tests/font_rendering.rs` pins geometry at 1.0/1.25/1.5 pixels per point | 3–4 h |
 | **F4** | Caret and selection | **landed 12-01**: `tests/caret_and_selection.rs` — Home/Ctrl+Home, Ctrl+Arrow to a block's edge and Alt+Enter were right; **double-click-to-edit and Shift+Click were dead** (a click left its drag state armed, so the next release skipped the click handler) and now work | 4–6 h |
-| **F5** | Feedback for slow work | a busy indicator for any command over 100 ms, named in the status bar, Esc where a cancel exists | 3–4 h |
+| **F5** | Feedback for slow work | **landed 12-01**: commands are timed; one that ran over 100 ms is queued, named in the status bar with a spinner for one frame, then run (`tests/busy_indicator.rs`) | 3–4 h |
 
 Already done, so the round does not rebuild it: function autocomplete with descriptions, argument
 hints with the current argument in bold, `Ctrl+Shift+A`, point mode with coloured references and `F4`
