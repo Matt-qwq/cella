@@ -1,6 +1,8 @@
 # Gaps
 
-> **Last reviewed:** 2026-12-01 · **Last updated:** 2026-12-01 · **Change:** 12-01: **§5 — a PDF text item gets one face per run** (an item that mixes
+> **Last reviewed:** 2026-12-01 · **Last updated:** 2026-12-01 · **Change:** 12-01: **the ranked list is on hold in favour of the feel
+> round** — typing latency, IME composition, caret and selection semantics, font rendering and busy feedback
+> ([feel.md](feel.md)); a crash, a lost file or a wrong number still outranks it. 12-01: **§5 — a PDF text item gets one face per run** (an item that mixes
 > scripts is split by the face each run needs, and each run is shaped and drawn with its own face, so Han with
 > Arabic, Cyrillic or Devanagari in one cell embeds and draws both; a document keeps up to four faces).
 > 12-01: **§2 — the page file is folded back to its live pages**
@@ -17,6 +19,16 @@ docs; the summary is in [target-app-parity.md](target-app-parity.md).
 
 Kinds: **F** feature · **U** UI/UX · **FF** file format · **H** hardware · **L** localization ·
 **P** performance · **S** stability.
+
+## Current focus (2026-12-01): the feel round
+
+**This list is on hold.** Everything below is a true shortfall against Excel and none of it is
+withdrawn — but the next work is not here. It is what a user feels on every keystroke: typing
+latency, IME composition, caret and selection semantics, font rendering, and the feedback a slow
+command gives. That round has its own page, [feel.md](feel.md), its own ruler (`bench_feel`) and its
+own budget (p95 ≤ 16 ms a keystroke). Nothing in this file is picked up before its five slices are
+closed — except a defect that blocks a user (a crash, a lost file, a wrong number), which still
+outranks any plan.
 
 ## Closed by the upstream-adoption round (2026-11-16)
 

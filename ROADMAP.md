@@ -1,8 +1,11 @@
 # Cella roadmap
 
-**Stage: alpha** · large-workbook beta gate met · next: beta, ~20 points of "ready for real work" and ~16–24 h away (most of it verification that needs the pinned corpus and the machines the field reports came from)
+**Stage: alpha** · every beta gate met or out of scope · **next: the feel round** — typing latency measured end to end, IME composition, caret and selection semantics, font rendering, and busy feedback for slow commands ([docs/feel.md](docs/feel.md), ~18–25 h); the ranked gap list and the beta-exit verification (the pinned corpus) are on hold
 
-> **Last reviewed:** 2026-12-01 · **Last updated:** 2026-12-01 · **Change:** 12-01: **§2's remaining two items landed — a whole-sheet Delete
+> **Last reviewed:** 2026-12-01 · **Last updated:** 2026-12-01 · **Change:** 12-01: **the plan moved from closing Excel gaps to the feel round** —
+> typing latency measured end to end, IME composition, caret and selection semantics, font rendering, and the
+> feedback a slow command gives ([feel.md](docs/feel.md)). The ranked gap list and the beta-exit verification are on
+> hold, except a crash, a lost file or a wrong number. 12-01: **§2's remaining two items landed — a whole-sheet Delete
 > replaces the store, and a page file that is mostly history is rewritten.** Clear Contents collected every
 > cell it meant to empty and wrote each back — **5.41 s** and a second copy of the cells on an 8,000 × 1,000
 > sheet of eight million cells; it now keeps only the blanks a format still needs and drops a plain store
