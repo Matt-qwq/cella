@@ -50,7 +50,7 @@ whether a slow operation says it is working. That is the [feel round](feel.md).
 | # | Slice | Acceptance | Est |
 |---|---|---|---|
 | **F1** | Typing latency, measured end to end | a `bench_feel` types, commits and undoes on 1k / 100k / 1M-row sheets: **p95 ≤ 16 ms** a keystroke, commit ≤ 50 ms at 100k and ≤ 200 ms at 1M — **measured 12-01: 0.97 ms p50 / 1.45 ms p95, commit 1.76 ms**, and the window now asks for one frame in flight (was two, up to 33 ms at 60 Hz) | 4–6 h |
-| **F2** | IME composition (Chinese/Japanese/Korean) | preedit drawn at the caret under an underline, commit replaces it, Esc cancels, in the cell editor and the formula bar; `Ime` events injected in tests | 3–5 h |
+| **F2** | IME composition (Chinese/Japanese/Korean) | **landed 12-01**: a commit with no editor opens the edit and lands, a composition opens it, updates replace each other, and Esc belongs to the composition until it commits (`tests/ime_composition.rs`) | 3–5 h |
 | **F3** | Font rendering | a snapshot contact sheet (Latin, CJK, mixed, bold, italic at 100/125/150%) pinned as a test; the default face resolves per platform | 3–4 h |
 | **F4** | Caret and selection | one test per Excel gesture: double-click word, triple-click line, Ctrl/Alt+arrow, Home/End, Shift+click, drag auto-scroll, Alt+Enter, F2/Esc, Tab after autocomplete | 4–6 h |
 | **F5** | Feedback for slow work | a busy indicator for any command over 100 ms, named in the status bar, Esc where a cancel exists | 3–4 h |

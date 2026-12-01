@@ -40,6 +40,10 @@ pub struct EditState {
     pub point_anchor: Option<(usize, CellRef)>,
     pub autocomplete: Vec<String>,
     pub ac_index: usize,
+    /// An IME composition is in flight: the platform's candidate window owns Enter and Esc until
+    /// it commits, so the editor must not take them (an Esc that cancelled the cell instead of the
+    /// composition loses what was typed).
+    pub ime: bool,
     pub request_focus: bool,
     /// The text changed programmatically: push `caret` into the widget on the next frame.
     pub sync_caret: bool,
@@ -66,6 +70,7 @@ impl EditState {
             point_anchor: None,
             autocomplete: vec![],
             ac_index: 0,
+            ime: false,
             request_focus: true,
             sync_caret: true,
             caret_to_end: true,

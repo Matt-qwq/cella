@@ -217,9 +217,26 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
         ui.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
         ui.visuals_mut().text_cursor.stroke.color = Color32::TRANSPARENT;
     }
+    // An IME composition owns Enter/Esc while it is up (the platform's candidate window takes
+    // them): taking Esc would cancel the whole cell instead of the composition. The state is read
+    // from this frame's events, so the frame that commits stops guarding in the same pass.
+    let ime = ui.input(|i| {
+        let mut state: Option<bool> = None;
+        for event in &i.events {
+            match event {
+                egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => state = Some(!text.is_empty()),
+                egui::Event::Ime(egui::ImeEvent::Commit(_)) => state = Some(false),
+                _ => {}
+            }
+        }
+        state
+    });
+    if let Some(composing) = ime {
+        ed.ime = composing;
+    }
     // A message box over the editor (a data validation alert, a formula error) gets Enter and Esc;
     // the editor used to take them, so the first Esc cancelled the edit behind the message.
-    if has_focus && mine && app.message.is_none() {
+    if has_focus && mine && app.message.is_none() && !ed.ime {
         let (enter, tab, esc, alt_enter, cmd_enter, ctrl_shift_enter, shift) = ui.input_mut(|i| {
             let m = i.modifiers;
             let alt_enter =

@@ -3604,6 +3604,21 @@ fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, geo:
                 app.copy_to_clipboard(ctx, "edit.cut");
             }
             egui::Event::Paste(text) => app.paste_external(text),
+            // A composing IME does not send `Text`: the platform's commit arrives as an `Ime`
+            // event. With no editor open it starts one — the edit Excel opens as the composition
+            // begins — and the commit's characters are placed in it. The preedit that opened the
+            // edit is not kept as text: the IME's next update carries the whole composition.
+            egui::Event::Ime(egui::ImeEvent::Commit(text)) if !text.is_empty() => {
+                app.begin_edit(Some(text), false);
+                if let Some(ed) = app.editor.as_mut() {
+                    ed.caret = ed.text.chars().count();
+                }
+                return;
+            }
+            egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) if !text.is_empty() => {
+                app.begin_edit(Some(String::new()), false);
+                return;
+            }
             egui::Event::Text(_) if shortcut_pressed || shortcut_ran => {}
             egui::Event::Text(text) if text.chars().all(|c| !c.is_control()) && !text.is_empty() => {
                 app.begin_edit(Some(text), false);
