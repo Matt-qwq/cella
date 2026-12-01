@@ -42,8 +42,12 @@ long as the cost is measured and the person can turn the movement off.
   rise make it a message | next |
 | **M4** | Fill-handle and drop preview | the outline the drag will land on, drawn before the mouse
   is released | next |
-| **M5** | Chart/table insert | the new object settling into place, once, 160 ms — the one place a
-  fade earns its keep | later |
+| ~~M5~~ | ~~Chart/table insert~~ | dropped 12-01: it answers no question — the object appearing
+  *is* the answer — and it would delay the result by 160 ms | cut |
+| **M5** | Undo/redo and paste: mark what changed | "what did that just do?" — a 140 ms flash on the
+  range an undo, a redo or a paste touched, once, no motion after | next |
+| **M6** | Recalculation progress on a big sheet | "is it still calculating?" — the save bar's
+  machinery for F9 when the workbook is large | next |
 
 ## M1, save progress (12-01)
 
@@ -64,6 +68,12 @@ second over an 8-point period, so one dash travels per half second — slow enou
 cheap enough to repaint at 60 ms. Reduced motion parks the offset at zero; the border is unchanged,
 only still.
 
+## What was cut, and why (12-01)
+
+**The chart/table insert settle.** It failed the round's first rule: the object appearing is already
+the answer to "did it insert?", so 160 ms of fade answers nothing and costs the user 160 ms before
+they can see the chart they just made. That is the same objection that turned Excel's animation off
+in the first place. Recorded here so it is not proposed again on looks alone.
 ## What is already there (do not rebuild)
 
 - The F5 machinery: a command that measured slow is deferred one frame and named in the status bar.

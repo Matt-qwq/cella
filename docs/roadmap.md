@@ -43,8 +43,7 @@ Chinese, deliberately.
 **The next work is the few animations that carry information** — a save that says it is being
 written, a copied range whose dashes walk — and nothing else: the widget fades and slides stay off
 (`theme::apply` keeps `animation_time = 0`). [Motion](motion.md) has the rules (meaningful, cheap by
-construction, reduced-motion aware, interruptible, measured) and the list; M1 (save progress) and M2
-(copy/cut border) landed 12-01, M3 (toast entrance) and M4 (drop preview) are next.
+construction, reduced-motion aware, interruptible, measured) and the list; M1 (save progress), M2 (copy/cut border), M3 (toast entrance) and M4 (drop preview) landed 12-01; M5 is a flash on what an undo, redo or paste changed, M6 the save bar's machinery for a big recalculation.
 
 ## The feel round, closed
 
