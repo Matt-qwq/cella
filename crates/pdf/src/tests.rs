@@ -501,7 +501,10 @@ fn a_character_the_font_lacks_keeps_the_cid_fallback() {
         assert_eq!(count(&pdf, b"/FontFile2"), 2, "one subset per script in the item");
         assert!(find(&pdf, b"<0905>").is_some(), "अ maps back through the second face's CMap");
     } else {
-        assert!(find(&pdf, b"<0905> Tj").is_some(), "uncovered text keeps the UTF-16 CID font");
+        // The fallback run may share a TJ array with the run before it: on Linux with no Devanagari
+        // face the stream reads "[-650 <0905>] TJ" — the gap before the run, then its UTF-16 code
+        // unit — so the character is what is pinned, not the operator that follows it.
+        assert!(find(&pdf, b"<0905>").is_some(), "uncovered text keeps the UTF-16 CID font");
         assert!(find(&pdf, b"/Encoding /UniGB-UTF16-H").is_some());
     }
 }

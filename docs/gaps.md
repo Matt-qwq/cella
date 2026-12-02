@@ -925,6 +925,14 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 - **Estimate:** 0–2 h for beta (30–45 h full). [chart-parity.md](chart-parity.md)
 
 ### 5. Text in non-Latin scripts doesn't render or export (L)
+- **Open (12-02, found by a Linux run with no fonts installed):** the PDF writer splits an item into
+  runs by the **source characters** (`face_runs`), not by the shaped clusters. When the document's
+  face composes a base and a mark into one glyph ("e" + U+0301 → one glyph) but no installed face
+  covers U+0301, the mark's characters still start a fallback run, so the composed glyph is drawn
+  **and** the standalone mark is drawn through the CID font — a duplicated accent. `crates/pdf/src/
+  tests/shaped.rs::a_composed_accent_extracts_as_both_characters` fails only on a machine with no
+  face covering U+0301 (every desktop has one), which is why CI never saw it. The fix belongs in the
+  split: a character whose cluster is already carried by the run before it must not open a new one.
 - **Landed 10-29 (font discovery + PDF embedding):** `cella-core::fonts` finds a font file
   (`CRAFT_FONTS_DIR`, then the platform's font directories, plain `read_dir`, no fontconfig) and
   answers per-character coverage from `cmap`; `cella-pdf` reads TrueType, subsets it (composite

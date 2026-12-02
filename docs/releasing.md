@@ -82,6 +82,11 @@ none of them "just this once".
 - **A new UpgradeCode does not upgrade the old install.** Cella changed its UpgradeCode on
   2026-11-18 (it had inherited GridCraft's `5511327B-…`); installations made with the old code
   stay side by side, so the release notes say to uninstall them first.
+- **A floating toolchain turns a green machine red.** CI's `stable` was clippy 1.100 while the
+  release machine had 1.97.1, so the tag's gate failed on a `useless_format` in an example that the
+  local run accepts. The version is pinned in `rust-toolchain.toml` and both workflows install it.
+- **`& script @array` passes elements positionally.** `@('-Arch', 'x64')` bound `-Arch` to `$Arch`
+  and the ValidateSet refused the run 41 seconds in. Name the parameters.
 - **Release notes age fast.** The numbers in them (memory, timings) are that build's; when a later
   round changes them, correct that release's notes rather than writing new numbers into an old
   release.
