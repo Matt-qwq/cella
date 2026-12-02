@@ -1,94 +1,94 @@
-use super::controls::{act, anchor_keytip, control_keytip, menu_items, sep};
+//! The Review tab on the band: proofing, comments and protection.
 
-use egui::{Stroke, StrokeKind, Ui};
+use super::band::{Band, Cell};
+use super::controls::{act, menu_items};
+
+use egui::Ui;
 use serde_json::json;
 
 use crate::SheetApp;
 use crate::icons::Icon;
-use crate::theme::Tokens;
-use crate::widgets::{big_button, small_button};
 
 pub(super) fn review(app: &mut SheetApp, ui: &mut Ui) {
-    let __k = big_button(ui, Icon::Spell, "Spelling", "Spelling (F7)", false);
-    control_keytip(app, ui, &__k, "dialog:spelling");
-    if __k.clicked() {
-        app.open_dialog("spelling", json!({}));
-    }
-    let __k = big_button(ui, Icon::Calc, "Workbook\nStatistics", "Workbook Statistics", false);
-    control_keytip(app, ui, &__k, "statistics");
-    if __k.clicked() {
-        app.open_dialog("statistics", json!({}));
-    }
-    let __k = big_button(ui, Icon::Validation, "Check\nAccessibility", "Check Accessibility", false);
-    control_keytip(app, ui, &__k, "dialog:accessibility");
-    if __k.clicked() {
-        app.open_dialog("accessibility", json!({}));
-    }
-    sep(ui);
-    let __k = big_button(ui, Icon::Comment, "New\nComment", "New Comment", false);
-    control_keytip(app, ui, &__k, "dialog:comment");
-    if __k.clicked() {
-        app.open_dialog("comment", json!({"threaded": true}));
-    }
-    let __k = big_button(ui, Icon::Delete, "Delete", "Delete Comment", false);
-    control_keytip(app, ui, &__k, "review.deleteComment");
-    if __k.clicked() {
-        act(app, "review.deleteComment", json!({}));
-    }
-    ui.vertical(|ui| {
-        for (icon, label, tip, id) in
-            [(Icon::Left, "Previous", "Previous Comment", "review.previousComment"), (Icon::Right, "Next", "Next Comment", "review.nextComment")]
-        {
-            let r = small_button(ui, icon, label, tip, false);
-            control_keytip(app, ui, &r, id);
-            if r.clicked() {
+    let lang = app.ui.language;
+    let prefix = app.keytips.prefix().unwrap_or_default().to_string();
+    let mut band = Band::new(ui, &prefix);
+
+    // Proofing: spelling, what the workbook holds, and the accessibility check.
+    band.group(|g| {
+        let spell = g.cell(Cell::new(Icon::Spell, "dialog:spelling").label(lang.tr("Spelling")).primary().tip("Spelling (F7)"));
+        if spell.clicked() {
+            app.open_dialog("spelling", json!({}));
+        }
+        let stats = g.cell(Cell::new(Icon::Calc, "statistics").row(1).label(lang.tr("Workbook Statistics")).tip("Workbook Statistics"));
+        if stats.clicked() {
+            app.open_dialog("statistics", json!({}));
+        }
+        let a11y = g.cell(Cell::new(Icon::Validation, "dialog:accessibility").row(1).tip("Check Accessibility"));
+        if a11y.clicked() {
+            app.open_dialog("accessibility", json!({}));
+        }
+    });
+
+    // Comments and the notes they grew out of.
+    band.group(|g| {
+        let comment = g.cell(Cell::new(Icon::Comment, "dialog:comment").label(lang.tr("New Comment")).tip("New Comment"));
+        if comment.clicked() {
+            app.open_dialog("comment", json!({"threaded": true}));
+        }
+        let delete = g.cell(Cell::new(Icon::Delete, "review.deleteComment").tip("Delete Comment"));
+        if delete.clicked() {
+            act(app, "review.deleteComment", json!({}));
+        }
+        let shown = app.session.comments_pane;
+        let show = g.cell(Cell::new(Icon::Comment, "review.showComments").label(lang.tr("Show Comments")).on(shown).tip("Comments pane"));
+        if show.clicked() {
+            act(app, "review.showComments", json!({"on": !shown}));
+            if app.session.comments_pane {
+                app.grid.pane = None;
+            }
+        }
+        for (icon, id, tip) in [(Icon::Left, "review.previousComment", "Previous Comment"), (Icon::Right, "review.nextComment", "Next Comment")] {
+            let cell = g.cell(Cell::new(icon, id).row(1).tip(tip));
+            if cell.clicked() {
                 act(app, id, json!({}));
                 app.grid.ensure_visible = true;
             }
         }
+        let notes = g.cell(Cell::new(Icon::Note, "review.showNote").row(1).label(lang.tr("Notes")).caret().tip("Notes"));
+        egui::Popup::menu(&notes).show(|ui| {
+            menu_items(
+                app,
+                ui,
+                &[
+                    ("New Note", "dialog:comment", json!({"threaded": false})),
+                    ("Show/Hide Note", "review.showNote", json!({})),
+                    ("Show All Notes", "review.showAllNotes", json!({})),
+                    ("-", "", json!({})),
+                    ("Convert to Comments", "review.convertToComments", json!({})),
+                ],
+            );
+        });
     });
-    let shown = app.session.comments_pane;
-    let r = big_button(ui, Icon::Comment, "Show\nComments", "Comments pane", false);
-    control_keytip(app, ui, &r, "review.showComments");
-    if shown {
-        ui.painter().rect_stroke(r.rect, 5.0, Stroke::new(2.0, Tokens::get(ui.ctx()).accent), StrokeKind::Inside);
-    }
-    if r.clicked() {
-        act(app, "review.showComments", json!({"on": !shown}));
-        if app.session.comments_pane {
-            app.grid.pane = None;
+
+    // Protection.
+    band.group(|g| {
+        let protected = app.session.active().and_then(|d| d.wb.active().map(|s| s.is_protected())).unwrap_or(false);
+        let label = lang.tr(if protected { "Unprotect Sheet" } else { "Protect Sheet" });
+        let sheet = g.cell(Cell::new(Icon::Lock, "dialog:protectSheet").label(label).tip("Protect Sheet"));
+        if sheet.clicked() {
+            app.open_dialog("protectSheet", json!({}));
         }
-    }
-    let notes = big_button(ui, Icon::Note, "Notes", "Notes", true);
-    anchor_keytip(app, ui, &notes, &["dialog:comment", "review.showNote", "review.showAllNotes", "review.convertToComments"]);
-    egui::Popup::menu(&notes).show(|ui| {
-        menu_items(
-            app,
-            ui,
-            &[
-                ("New Note", "dialog:comment", json!({"threaded": false})),
-                ("Show/Hide Note", "review.showNote", json!({})),
-                ("Show All Notes", "review.showAllNotes", json!({})),
-                ("-", "", json!({})),
-                ("Convert to Comments", "review.convertToComments", json!({})),
-            ],
-        );
+        let workbook = g.cell(Cell::new(Icon::Book, "review.protectWorkbook").label(lang.tr("Protect Workbook")).tip("Protect Workbook"));
+        if workbook.clicked() {
+            crate::backstage::protect_workbook(app);
+        }
+        let ranges =
+            g.cell(Cell::new(Icon::Validation, "dialog:allowEditRanges").row(1).label(lang.tr("Allow Edit Ranges")).tip("Allow Edit Ranges"));
+        if ranges.clicked() {
+            app.open_dialog("allowEditRanges", json!({}));
+        }
     });
-    sep(ui);
-    let protected = app.session.active().and_then(|d| d.wb.active().map(|s| s.is_protected())).unwrap_or(false);
-    let __k = big_button(ui, Icon::Lock, if protected { "Unprotect\nSheet" } else { "Protect\nSheet" }, "Protect Sheet", false);
-    control_keytip(app, ui, &__k, "dialog:protectSheet");
-    if __k.clicked() {
-        app.open_dialog("protectSheet", json!({}));
-    }
-    let __k = big_button(ui, Icon::Book, "Protect\nWorkbook", "Protect Workbook structure", false);
-    control_keytip(app, ui, &__k, "review.protectWorkbook");
-    if __k.clicked() {
-        crate::backstage::protect_workbook(app);
-    }
-    let aer = big_button(ui, Icon::Validation, "Allow Edit\nRanges", "Allow Edit Ranges", false);
-    control_keytip(app, ui, &aer, "dialog:allowEditRanges");
-    if aer.clicked() {
-        app.open_dialog("allowEditRanges", json!({}));
-    }
+
+    band.finish();
 }

@@ -1,72 +1,82 @@
-use super::controls::{act, anchor_keytip, control_keytip, invoke, keytip, menu_items, popup_command, sep};
+//! The Formulas tab on the band: the function library, defined names, auditing, calculation.
+
+use super::band::{Band, Cell};
+use super::controls::{act, invoke, menu_items, popup_command};
 
 use egui::Ui;
 use serde_json::json;
 
 use crate::SheetApp;
 use crate::icons::Icon;
-use crate::keytips::keytip_table;
-use crate::widgets::{big_button, small_button};
 
-/// The Formulas tab: Insert Function, AutoSum, the function-category menus (names in the formula
-/// language, descriptions in the interface language), defined names, auditing and calculation.
 pub(super) fn formulas(app: &mut SheetApp, ui: &mut Ui) {
-    let __k = big_button(ui, Icon::Function, "Insert\nFunction", "Insert Function (⇧F3)", false);
-    control_keytip(app, ui, &__k, "dialog:insertFunction");
-    if __k.clicked() {
-        app.open_dialog("insertFunction", json!({}));
-    }
-    let s = big_button(ui, Icon::Sum, "AutoSum", "AutoSum", true);
-    control_keytip(app, ui, &s, "formulas.autoSum");
-    if s.clicked() {
-        act(app, "formulas.autoSum", json!({}));
-    }
-    for (label, cat, cid) in [
-        ("Financial", "Financial", "formulas.financial"),
-        ("Logical", "Logical", "formulas.logical"),
-        ("Text", "Text", "formulas.text"),
-        ("Date &\nTime", "DateTime", "formulas.dateTime"),
-        ("Lookup &\nReference", "Lookup", "formulas.lookup"),
-        ("Math &\nTrig", "MathTrig", "formulas.mathTrig"),
-        ("More\nFunctions", "Statistical", "formulas.moreFunctions"),
-    ] {
-        let r = big_button(ui, Icon::Book, label, label, true);
-        control_keytip(app, ui, &r, cid);
-        let forced_c = invoke(app, cid);
-        egui::Popup::menu(&r).open_memory(popup_command(forced_c, r.clicked())).show(|ui| {
-            ui.set_max_height(420.0);
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for f in cella_engine::cmd::formulas::function_list() {
-                    if f["category"].as_str() == Some(cat)
-                        && let Some(n) = f["name"].as_str()
-                    {
-                        let locale = app.ui.language.formula_locale();
-                        let name =
-                            app.session.active().map(|d| crate::formula_locale::completion_name(n, locale, &d.wb, d.wb.active_sheet)).unwrap_or(n);
-                        let desc = crate::formula_locale::description(n, locale, app.ui.language).unwrap_or_default();
-                        if ui.button(name).on_hover_text(desc).clicked() {
-                            app.run_or_alert("formulas.insertFunction", json!({"name": n}));
-                            ui.close();
+    let lang = app.ui.language;
+    let prefix = app.keytips.prefix().unwrap_or_default().to_string();
+    let mut band = Band::new(ui, &prefix);
+
+    // Function library: the dialog, and the sum people press all day under it.
+    band.group(|g| {
+        let insert =
+            g.cell(Cell::new(Icon::Function, "dialog:insertFunction").label(lang.tr("Insert Function")).primary().tip("Insert Function (Shift+F3)"));
+        if insert.clicked() {
+            app.open_dialog("insertFunction", json!({}));
+        }
+        let sum = g.cell(Cell::new(Icon::Sum, "formulas.autoSum").row(1).label(lang.tr("AutoSum")).tip("AutoSum"));
+        if sum.clicked() {
+            act(app, "formulas.autoSum", json!({}));
+        }
+    });
+
+    // The seven categories. Each one is its own icon (they share no glyph), the tooltip names the
+    // category, and the menu under it lists its functions.
+    band.group(|g| {
+        for (row, (icon, cat, cid, tip)) in [
+            (0, (Icon::Currency, "Financial", "formulas.financial", "Financial")),
+            (0, (Icon::Validation, "Logical", "formulas.logical", "Logical")),
+            (0, (Icon::TextBox, "Text", "formulas.text", "Text")),
+            (0, (Icon::Calendar, "DateTime", "formulas.dateTime", "Date & Time")),
+            (1, (Icon::Search, "Lookup", "formulas.lookup", "Lookup & Reference")),
+            (1, (Icon::Sum, "MathTrig", "formulas.mathTrig", "Math & Trig")),
+            (1, (Icon::More, "Statistical", "formulas.moreFunctions", "More Functions")),
+        ] {
+            let cell = g.cell(Cell::new(icon, cid).row(row).caret().tip(tip));
+            let forced = invoke(app, cid);
+            egui::Popup::menu(&cell).open_memory(popup_command(forced, cell.clicked())).show(|ui| {
+                ui.set_max_height(420.0);
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for f in cella_engine::cmd::formulas::function_list() {
+                        if f["category"].as_str() == Some(cat)
+                            && let Some(n) = f["name"].as_str()
+                        {
+                            let locale = app.ui.language.formula_locale();
+                            let name = app
+                                .session
+                                .active()
+                                .map(|d| crate::formula_locale::completion_name(n, locale, &d.wb, d.wb.active_sheet))
+                                .unwrap_or(n);
+                            let desc = crate::formula_locale::description(n, locale, app.ui.language).unwrap_or_default();
+                            if ui.button(name).on_hover_text(desc).clicked() {
+                                app.run_or_alert("formulas.insertFunction", json!({"name": n}));
+                                ui.close();
+                            }
                         }
                     }
-                }
+                });
             });
-        });
-    }
-    sep(ui);
-    let __k = big_button(ui, Icon::Name, "Name\nManager", "Name Manager", false);
-    control_keytip(app, ui, &__k, "dialog:nameManager");
-    if __k.clicked() {
-        app.open_dialog("nameManager", json!({}));
-    }
-    ui.vertical(|ui| {
-        let __k = small_button(ui, Icon::Name, "Define Name", "Define Name", false);
-        control_keytip(app, ui, &__k, "dialog:defineName");
-        if __k.clicked() {
+        }
+    });
+
+    // Defined names.
+    band.group(|g| {
+        let manager = g.cell(Cell::new(Icon::Name, "dialog:nameManager").label(lang.tr("Name Manager")).tip("Name Manager"));
+        if manager.clicked() {
+            app.open_dialog("nameManager", json!({}));
+        }
+        let define = g.cell(Cell::new(Icon::Name, "dialog:defineName").label(lang.tr("Define Name")).tip("Define Name"));
+        if define.clicked() {
             app.open_dialog("defineName", json!({}));
         }
-        let use_in = small_button(ui, Icon::Function, "Use in Formula", "Use in Formula", true);
-        anchor_keytip(app, ui, &use_in, &["formulas.pasteName"]);
+        let use_in = g.cell(Cell::new(Icon::Function, "formulas.useInFormula").row(1).label(lang.tr("Use in Formula")).caret().tip("Use in Formula"));
         egui::Popup::menu(&use_in).show(|ui| {
             let names: Vec<String> = app.session.active().map(|d| d.wb.names.iter().map(|n| n.name.clone()).collect()).unwrap_or_default();
             for n in names {
@@ -76,74 +86,72 @@ pub(super) fn formulas(app: &mut SheetApp, ui: &mut Ui) {
                 }
             }
         });
-        let __k = small_button(ui, Icon::Table, "Create from Selection", "Create from Selection", false);
-        control_keytip(app, ui, &__k, "formulas.createFromSelection");
-        if __k.clicked() {
+        let from_selection = g.cell(Cell::new(Icon::Table, "formulas.createFromSelection").row(1).tip("Create from Selection"));
+        if from_selection.clicked() {
             act(app, "formulas.createFromSelection", json!({}));
         }
     });
-    sep(ui);
-    ui.vertical(|ui| {
-        if small_button(ui, Icon::Trace, "Trace Precedents", "Trace Precedents", false).clicked()
+
+    // Auditing: the three arrow commands, then the diagnostics.
+    band.group(|g| {
+        let precedents = g.cell(Cell::new(Icon::Trace, "formulas.tracePrecedents").tip("Trace Precedents"));
+        if precedents.clicked()
             && let Ok(r) = app.run("formulas.tracePrecedents", json!({}))
         {
             app.grid.trace = Some(r);
         }
-        if small_button(ui, Icon::Trace, "Trace Dependents", "Trace Dependents", false).clicked()
+        let dependents = g.cell(Cell::new(Icon::Trace, "formulas.traceDependents").tip("Trace Dependents"));
+        if dependents.clicked()
             && let Ok(r) = app.run("formulas.traceDependents", json!({}))
         {
             app.grid.trace = Some(r);
         }
-        if small_button(ui, Icon::Close, "Remove Arrows", "Remove Arrows", false).clicked() {
+        let arrows = g.cell(Cell::new(Icon::Close, "formulas.removeArrows").tip("Remove Arrows"));
+        if arrows.clicked() {
             app.grid.trace = None;
         }
-    });
-    ui.vertical(|ui| {
-        let __k = small_button(ui, Icon::Fx, "Show Formulas", "Show Formulas (⌃`)", false);
-        control_keytip(app, ui, &__k, "formulas.showFormulas");
-        if __k.clicked() {
+        let show = g.cell(Cell::new(Icon::Fx, "formulas.showFormulas").label(lang.tr("Show Formulas")).tip("Show Formulas (Ctrl+Backtick)"));
+        if show.clicked() {
             act(app, "formulas.showFormulas", json!({}));
         }
-        let __k = small_button(ui, Icon::Validation, "Error Checking", "Error Checking", false);
-        control_keytip(app, ui, &__k, "dialog:errorChecking");
-        if __k.clicked() {
+        let errors = g.cell(Cell::new(Icon::Validation, "dialog:errorChecking").row(1).tip("Error Checking"));
+        if errors.clicked() {
             app.open_dialog("errorChecking", json!({}));
         }
-        let __k = small_button(ui, Icon::Calc, "Evaluate Formula", "Evaluate Formula", false);
-        control_keytip(app, ui, &__k, "dialog:evaluateFormula");
-        if __k.clicked() {
+        let evaluate = g.cell(Cell::new(Icon::Calc, "dialog:evaluateFormula").row(1).label(lang.tr("Evaluate Formula")).tip("Evaluate Formula"));
+        if evaluate.clicked() {
             app.open_dialog("evaluateFormula", json!({}));
         }
+        let watch = g.cell(Cell::new(Icon::Search, "formulas.watchWindow").row(1).tip("Watch Window"));
+        if watch.clicked() {
+            app.grid.pane = Some("watch".into());
+        }
     });
-    if big_button(ui, Icon::Search, "Watch\nWindow", "Watch Window", false).clicked() {
-        app.grid.pane = Some("watch".into());
-    }
-    sep(ui);
-    let co = big_button(ui, Icon::Calc, "Calculation\nOptions", "Calculation Options", true);
-    for sequence in keytip_table::group_extension(app.keytips.prefix().unwrap_or_default(), &["formulas.calculationOptions"]) {
-        keytip(app, ui, sequence, co.rect.center_bottom());
-    }
-    egui::Popup::menu(&co).show(|ui| {
-        menu_items(
-            app,
-            ui,
-            &[
-                ("Automatic", "formulas.calculationOptions", json!({"mode": "automatic"})),
-                ("Automatic Except for Data Tables", "formulas.calculationOptions", json!({"mode": "automaticExceptTables"})),
-                ("Manual", "formulas.calculationOptions", json!({"mode": "manual"})),
-            ],
-        );
-    });
-    ui.vertical(|ui| {
-        let __k = small_button(ui, Icon::Calc, "Calculate Now", "Calculate Now (F9)", false);
-        control_keytip(app, ui, &__k, "formulas.calculateNow");
-        if __k.clicked() {
+
+    // Calculation.
+    band.group(|g| {
+        let options =
+            g.cell(Cell::new(Icon::Calc, "formulas.calculationOptions").label(lang.tr("Calculation Options")).caret().tip("Calculation Options"));
+        egui::Popup::menu(&options).show(|ui| {
+            menu_items(
+                app,
+                ui,
+                &[
+                    ("Automatic", "formulas.calculationOptions", json!({"mode": "automatic"})),
+                    ("Automatic Except for Data Tables", "formulas.calculationOptions", json!({"mode": "automaticExceptTables"})),
+                    ("Manual", "formulas.calculationOptions", json!({"mode": "manual"})),
+                ],
+            );
+        });
+        let now = g.cell(Cell::new(Icon::Calc, "formulas.calculateNow").row(1).tip("Calculate Now (F9)"));
+        if now.clicked() {
             act(app, "formulas.calculateNow", json!({}));
         }
-        let __k = small_button(ui, Icon::Sheet, "Calculate Sheet", "Calculate Sheet (⇧F9)", false);
-        control_keytip(app, ui, &__k, "formulas.calculateSheet");
-        if __k.clicked() {
+        let sheet = g.cell(Cell::new(Icon::Sheet, "formulas.calculateSheet").row(1).tip("Calculate Sheet (Shift+F9)"));
+        if sheet.clicked() {
             act(app, "formulas.calculateSheet", json!({}));
         }
     });
+
+    band.finish();
 }

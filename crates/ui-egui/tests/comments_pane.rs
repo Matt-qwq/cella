@@ -76,13 +76,13 @@ fn the_pane_does_not_grow_on_its_own_and_keeps_a_manual_resize() {
     assert!(grid_right(&h) > WIDTH / 2.0 - gutter - 30.0, "the pane is capped at half the window, grid edge {}", grid_right(&h));
 }
 
-/// How many separate ribbon buttons show `tip` when hovered, scanning the big-button row.
+/// How many separate ribbon buttons show `tip` when hovered, scanning the band's top row.
 fn buttons_with_tip(h: &mut Harness, tip: &str) -> usize {
     h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
     let (mut count, mut inside) = (0, false);
     let mut x = 2.0;
     while x < WIDTH {
-        h.input_mut().events.push(Event::PointerMoved(pos2(x, 120.0)));
+        h.input_mut().events.push(Event::PointerMoved(pos2(x, 97.0)));
         h.run_steps(6);
         let shown = h.query_all_by_value(tip).next().is_some();
         if shown && !inside {
