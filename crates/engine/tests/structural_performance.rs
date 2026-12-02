@@ -13,11 +13,22 @@
 //!
 //! These use `Instant`, which the workspace bans on wasm (it traps there); they never run on wasm.
 
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use cella_core::CellRef;
 use cella_engine::Session;
 use serde_json::json;
+
+/// One at a time. Each test below builds a million cells, and a test binary runs its tests in
+/// parallel: on a four-core runner they measured each other (an empty column delete timed at 610 ms
+/// against a 32 ms cost, because two other tests were filling a million cells at the same moment).
+/// The budgets are wall clock, so the clock has to belong to one test.
+static SLOT: Mutex<()> = Mutex::new(());
+
+fn alone() -> MutexGuard<'static, ()> {
+    SLOT.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 fn session() -> Session {
     let mut s = Session::new();
@@ -38,6 +49,7 @@ fn millis(d: Duration) -> f64 {
 #[test]
 #[allow(clippy::disallowed_methods)] // the clock, never on wasm
 fn a_whole_column_fill_stays_inside_its_own_lines() {
+    let _slot = alone();
     let mut s = session();
     s.execute("range.setValues", json!({"range": "B1", "values": [["x", "y"]]})).expect("B1:C1");
     s.execute("cell.set", json!({"cell": "B26", "input": "end"})).expect("B26");
@@ -65,6 +77,7 @@ fn a_whole_column_fill_stays_inside_its_own_lines() {
 #[test]
 #[allow(clippy::disallowed_methods)] // the clock, never on wasm
 fn deleting_a_column_is_proportional_to_the_column_not_the_sheet() {
+    let _slot = alone();
     let mut s = session();
     s.execute("range.fill", json!({"range": "A1:A1048576", "input": "1"})).expect("a million rows");
     assert!(cells(&s) >= 1_048_576, "the sheet holds a million cells");
@@ -88,6 +101,7 @@ fn deleting_a_column_is_proportional_to_the_column_not_the_sheet() {
 #[test]
 #[allow(clippy::disallowed_methods)] // the clock, never on wasm
 fn cutting_and_pasting_a_column_is_linear_in_the_cells_it_moves() {
+    let _slot = alone();
     let mut s = session();
     s.execute("range.fill", json!({"range": "A1:A200000", "input": "7"})).expect("200,000 rows");
 
