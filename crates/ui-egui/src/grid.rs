@@ -2356,6 +2356,14 @@ pub(crate) fn paint_headers(
     let _ = bounds;
     // Hidden columns and rows leave a double divider where they sit, as in Excel.
     let hidden_mark = Stroke::new(1.0, t.header_text.gamma_multiply(0.6));
+    // A filter that is hiding rows marks its range in the gutter too: the numbers take the accent
+    // and a 2 px rule runs down the inner edge, beside the double line a hidden row already draws.
+    // The header's funnel says which column; this says which block.
+    let filter_range = sh
+        .autofilter
+        .as_ref()
+        .filter(|af| (af.range.start.row..=af.range.end.row).any(|row| sh.is_row_hidden(row)))
+        .map(|af| (af.range.start.row, af.range.end.row));
     let mut done_cols = std::collections::HashSet::new();
     let mut done_rows = std::collections::HashSet::new();
     for (rows, cols, clip) in quads {
@@ -2423,7 +2431,17 @@ pub(crate) fn paint_headers(
                         pr.line_segment([pos2(cr.left() + 3.0, y + dy), pos2(cr.right(), y + dy)], hidden_mark);
                     }
                 }
-                let color = if row_sel(rr) { t.header_sel_text } else { t.header_text };
+                let filtered_row = filter_range.is_some_and(|(a, b)| rr >= a && rr <= b);
+                if filtered_row && !row_sel(rr) {
+                    pr.line_segment([pos2(cr.right() - 1.0, cr.top()), pos2(cr.right() - 1.0, cr.bottom())], Stroke::new(2.0, t.accent));
+                }
+                let color = if row_sel(rr) {
+                    t.header_sel_text
+                } else if filtered_row {
+                    t.accent
+                } else {
+                    t.header_text
+                };
                 pr.text(cr.center(), Align2::CENTER_CENTER, (rr as u64 + 1).to_string(), font.clone(), color);
             }
         }
