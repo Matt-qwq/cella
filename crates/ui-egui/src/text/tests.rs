@@ -338,11 +338,14 @@ fn autofit_measures_shaped_text_and_ascii_stays_bit_identical() {
 
     // A non-Latin cell: AutoFit measures the shaped line, not the sum of the per-character
     // advances (and not the engine's average-glyph estimate).
-    let Some((ctx, id, engine)) = script_context(fonts::Script::Arabic, 'س') else {
-        eprintln!("skipped: no installed Arabic face (set CRAFT_FONTS_DIR to test it)");
+    // A face for the whole line, not just the first letter: the Arabic face some Linux images
+    // resolve has the letters but not the space or the digits, and the shaped measure is only
+    // defined when one face can draw every glyph.
+    let text = "مبيعات 2024";
+    let Some((ctx, id, engine)) = covered_context('س', text) else {
+        eprintln!("skipped: no installed Arabic face covers the line (set CRAFT_FONTS_DIR to test it)");
         return;
     };
-    let text = "مبيعات 2024";
     let line = engine.line(&ctx, &id, text, Direction::Auto, Color32::BLACK);
     let exact = engine.measure_for_autofit(&ctx, &id, text, true).expect("the family has a face");
     assert!((exact - line.width).abs() < 0.01, "AutoFit measures the drawn width: {exact} vs {}", line.width);
