@@ -1,16 +1,10 @@
 use cella_engine::model::Style;
-use egui::{Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 
 use crate::SheetApp;
 use crate::keytips::keytip_table;
 use crate::theme::{self, Tokens};
 use crate::widgets::tr;
-
-pub(super) fn sep(ui: &mut Ui) {
-    let t = Tokens::get(ui.ctx());
-    let (r, _) = ui.allocate_exact_size(vec2(13.0, 72.0), Sense::hover());
-    ui.painter().line_segment([pos2(r.center().x, r.top() + 6.0), pos2(r.center().x, r.bottom() - 6.0)], Stroke::new(1.0, t.separator));
-}
 
 pub(super) fn active_style(app: &SheetApp) -> Style {
     app.session
@@ -59,19 +53,6 @@ pub(crate) fn control_keytip(app: &SheetApp, ui: &Ui, response: &egui::Response,
     if let Some(sequence) = keytip_table::control_badge(app.keytips.prefix().unwrap_or_default(), id) {
         keytip(app, ui, sequence, response.rect.center_bottom());
     }
-}
-
-/// Paint the single badge for a menu anchor whose popup items run `targets`.
-pub(crate) fn anchor_keytip(app: &SheetApp, ui: &Ui, response: &egui::Response, targets: &[&str]) {
-    if let Some(sequence) = keytip_table::anchor_badge(app.keytips.prefix().unwrap_or_default(), targets) {
-        keytip(app, ui, sequence, response.rect.center_bottom());
-    }
-}
-
-/// The `on` value for a ribbon checkbox command. A click has already flipped the checkbox bool, so
-/// it is sent as is; a key tip leaves the bool untouched, so the command gets the opposite.
-pub(super) fn checkbox_on(clicked: bool, shown: bool) -> bool {
-    shown == clicked
 }
 
 /// Consume a one-shot keytip request for control `id` (set by `Action::Control`).
@@ -268,20 +249,5 @@ pub(super) fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[(&str, &str, 
                 act(app, id, p.clone());
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod checkbox_on_tests {
-    use super::*;
-
-    #[test]
-    fn click_sends_the_new_checkbox_value_and_key_tip_the_opposite() {
-        // Click: the checkbox bool already holds the new choice.
-        assert!(!checkbox_on(true, false));
-        assert!(checkbox_on(true, true));
-        // Key tip: the bool still holds the current setting, so toggle it.
-        assert!(checkbox_on(false, false));
-        assert!(!checkbox_on(false, true));
     }
 }

@@ -1946,6 +1946,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "PivotTable Styles" => "数据透视表样式",
         "PivotTables" => "数据透视表",
         "Previous Sheet" => "上一工作表",
+        "View Gridlines" => "查看网格线",
+        "View Headings" => "查看标题",
         "Print Gridlines" => "打印网格线",
         "Print Headings" => "打印标题",
         "Print Preview" => "打印预览",

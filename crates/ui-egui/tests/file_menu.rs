@@ -160,13 +160,15 @@ fn translated_options_headings_show_no_context_prefix() {
     for label in ["Options|常规", "Options|保存"] {
         assert!(h.query_by_label(label).is_none(), "{label} shows its context");
     }
-    // Page Layout › Sheet Options: the Gridlines and Headings checkboxes read 屏幕, which the View
-    // tab spells 视图. The key is prefixed; the label must not show the prefix.
+    // Page Layout's sheet options: the four toggles read 网格线 and 打印网格线, and no label shows a
+    // context prefix (the band labels a control with its own name, not its group's).
     h.state_mut().run("ui.backstage", serde_json::json!({"page": "close"})).unwrap();
     h.state_mut().ui.ribbon_tab = "Page Layout".into();
     h.run_steps(3);
-    assert!(h.query_by_label("Sheet Options|屏幕").is_none(), "Sheet Options|屏幕 shows its context");
-    assert!(h.query_all_by_label("屏幕").count() >= 2, "the Sheet Options checkboxes don't read 屏幕");
+    assert!(h.query_by_label("Sheet Options|网格线").is_none(), "Sheet Options|网格线 shows its context");
+    // The band names each toggle for what it does ("view" or "print"), so both halves are there.
+    let n = h.query_all_by_label_contains("网格线").count();
+    assert!(n >= 2, "the gridline toggles don't read 网格线, found {n}");
 }
 
 /// Only English and Simplified Chinese ship: the command refuses anything else, including the
