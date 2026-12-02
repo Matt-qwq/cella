@@ -355,9 +355,9 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
 }
 
 /// Whether a tab draws the two-row band. Tabs move over one at a time; the rest keep the one-row
-/// controls they had until their turn comes.
+/// controls they had until their turn comes (Home and Data are on it).
 fn flat_band(tab: &str) -> bool {
-    matches!(tab, "Home")
+    matches!(tab, "Home" | "Data")
 }
 
 /// The tab strip's height: one row of tabs, no rule under it (it and the band are one surface).
