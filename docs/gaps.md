@@ -3850,3 +3850,10 @@ to the right. Cell edits are **not** mirrored into the group in that slice — t
 "group mode" and it belongs in its own round.
 
 **Estimate:** 8–11 h. **Impact:** a daily operation in workbook-per-month and workbook-per-branch files.
+
+**Landed 12-02 (first slice):** `home.deleteSheet` and `sheet.hide` take `sheets: [index or name, …]` and do
+the list inside one edit, so one undo brings every sheet back; both refuse a list that would leave no
+visible sheet. The tab strip groups with Ctrl+click (add or remove) and Shift+click (the run from the
+active sheet), paints a grouped tab with the active tab's surface, and its menu sends the whole list —
+"Delete (2)", "Hide (2)". Still open: Insert, Rename, Move and Tab Colour act on one sheet, and cell
+edits are not mirrored into the group (Excel's separate group mode).
