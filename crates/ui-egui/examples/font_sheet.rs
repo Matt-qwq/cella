@@ -42,6 +42,8 @@ fn main() {
     let mut scale = 1.0f32;
     let mut soft = false;
     let mut bold = false;
+    // An explicit coverage gamma, for A/B-ing one against the other without a rebuild per value.
+    let mut gamma: Option<f32> = None;
     let mut out = "font_sheet.png".to_string();
     let mut i = 0;
     while i < args.len() {
@@ -52,6 +54,10 @@ fn main() {
             }
             "--soft" => soft = true,
             "--bold" => bold = true,
+            "--gamma" => {
+                i += 1;
+                gamma = args.get(i).and_then(|s| s.parse().ok());
+            }
             a => out = a.to_string(),
         }
         i += 1;
@@ -110,6 +116,12 @@ fn main() {
     harness.state_mut().ui.soft_text = soft;
     harness.state_mut().ui.bold_text = bold;
     cella_ui_egui::theme::apply_text_transfer(&harness.ctx, scale, soft, bold);
+    if let Some(gamma) = gamma {
+        use egui::epaint::image::FontColorTransferFunction as Transfer;
+        harness.ctx.all_styles_mut(|st| {
+            st.visuals.text_options.color_transfer_function = if st.visuals.dark_mode { Transfer::DARK_MODE_DEFAULT } else { Transfer::Gamma(gamma) };
+        });
+    }
     harness.run_steps(12);
     let img = harness.render().expect("render");
     img.save(&out).expect("save png");
