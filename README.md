@@ -42,10 +42,9 @@ and BSD, and in the browser via WebAssembly.</p>
 
 Performance is a feature, not an afterthought. Against Excel and WPS on the same 70 MB file
 (1,000,000 rows × 8 columns, 2,000,000 formulas): **2.46 s to open** where Excel takes 8.64 s and
-WPS 11.05 s, **1.06 s to paste 6,000,000 cells** where Excel takes 6.9 s, and **0.95 ms from a
-keystroke to a painted frame** at a million rows. A full recalculation is the one place we lose:
-0.307 s against Excel's 0.073 s. Every number, its date and the command behind it:
-[docs/performance.zh-CN.md](docs/performance.zh-CN.md); the harness and the gate:
+WPS 11.05 s, **1.06 s to paste 6,000,000 cells** where Excel takes 6.9 s, **0.017 s to insert a
+column** where Excel takes 0.94 s, and **0.95 ms from a keystroke to a painted frame** at a million
+rows. Every number, its date and the command behind it:
 [docs/performance.zh-CN.md](docs/performance.zh-CN.md).
 
 ## Look around
