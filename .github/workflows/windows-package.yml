@@ -67,9 +67,14 @@ jobs:
         shell: pwsh
         run: |
           $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
-          $packageArgs = @('-Arch', '${{ inputs.arch || 'x64' }}')
-          if ('${{ inputs.msi }}' -eq 'false') { $packageArgs += '-NoMsi' }
-          & packaging/windows/package.ps1 @packageArgs
+          # Splatting an array passes its elements as *positional* arguments, so an array of '-Arch'
+          # and the arch bound "-Arch" to $Arch and the run failed validation. Name it instead.
+          $arch = '${{ inputs.arch || 'x64' }}'
+          if ('${{ inputs.msi }}' -eq 'false') {
+            & packaging/windows/package.ps1 -Arch $arch -NoMsi
+          } else {
+            & packaging/windows/package.ps1 -Arch $arch
+          }
 
       - name: Verify the exe carries its resources
         shell: pwsh
