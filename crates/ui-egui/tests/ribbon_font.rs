@@ -137,7 +137,7 @@ fn line_of(style: BorderStyle) -> BorderLine {
 
 #[test]
 fn bold_italic_and_strikethrough_click_on_and_off_and_draw_pressed() {
-    for (label, attr) in [("Bold (Ctrl+B)", "bold"), ("Italic (Ctrl+I)", "italic"), ("Strikethrough", "strike")] {
+    for (label, attr) in [("Bold", "bold"), ("Italic", "italic"), ("Strikethrough", "strike")] {
         let mut h = harness();
         assert_eq!(toggled(&h, label), Some(Toggled::False), "{label} starts unpressed");
         assert!(!paints_pressed(&h, label), "{label} starts unpainted");
@@ -168,26 +168,31 @@ fn bold_italic_and_strikethrough_click_on_and_off_and_draw_pressed() {
 fn underline_click_toggles_the_single_line_and_draws_pressed() {
     let mut h = harness();
     assert_eq!(style(&h).font.underline, Underline::None);
-    assert!(!paints_pressed(&h, "Underline (Ctrl+U)"));
+    assert!(!paints_pressed(&h, "Underline"));
 
-    click(&mut h, "Underline (Ctrl+U)");
+    click(&mut h, "Underline");
     assert_eq!(style(&h).font.underline, Underline::Single, "the main part underlines the cell");
-    assert_eq!(toggled(&h, "Underline (Ctrl+U)"), Some(Toggled::True));
-    assert!(paints_pressed(&h, "Underline (Ctrl+U)"), "an underlined cell shows the button pressed");
+    assert_eq!(toggled(&h, "Underline"), Some(Toggled::True));
+    assert!(paints_pressed(&h, "Underline"), "an underlined cell shows the button pressed");
 
-    click(&mut h, "Underline (Ctrl+U)");
+    click(&mut h, "Underline");
     assert_eq!(style(&h).font.underline, Underline::None, "and a second click takes it off");
 }
 
 #[test]
 fn the_underline_dropdown_sets_single_and_double() {
     let mut h = harness();
-    click_arrow(&mut h, "Underline (Ctrl+U)");
-    h.get_by_label("Underline").click();
+    click_arrow(&mut h, "Underline");
+    // The split button names both of its halves "Underline", and the open menu has an item of
+    // that name too: the item is the one below the band.
+    let nodes: Vec<_> = h.get_all_by_label("Underline").collect();
+    let item = nodes.iter().max_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y)).expect("the menu's Underline");
+    let at = item.rect().center();
+    click_at(&mut h, at);
     h.run_steps(2);
     assert_eq!(style(&h).font.underline, Underline::Single, "the menu's Underline is the single line");
 
-    click_arrow(&mut h, "Underline (Ctrl+U)");
+    click_arrow(&mut h, "Underline");
     h.get_by_label("Double Underline").click();
     h.run_steps(2);
     assert_eq!(style(&h).font.underline, Underline::Double, "Double Underline is a double line");

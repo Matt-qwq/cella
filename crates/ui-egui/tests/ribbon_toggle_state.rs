@@ -89,8 +89,8 @@ fn bold_applied_by_a_command_renders_the_button_pressed() {
         s.execute("selection.set", json!({"range": "A1"})).unwrap();
     });
     assert!(style(&h, "A1").font.bold, "the command set bold on A1");
-    assert_eq!(pressed(&h, "Bold (Ctrl+B)"), Some(true), "the Bold button shows the cell's bold as pressed");
-    assert_eq!(pressed(&h, "Italic (Ctrl+I)"), Some(false));
+    assert_eq!(pressed(&h, "Bold"), Some(true), "the Bold button shows the cell's bold as pressed");
+    assert_eq!(pressed(&h, "Italic"), Some(false));
     assert_eq!(pressed(&h, "Strikethrough"), Some(false));
     assert_painted_family(&h, "left", "cell-bold");
 }
@@ -106,20 +106,20 @@ fn clicking_bold_sets_the_style_and_repaints_before_the_next_frame() {
     // in. The grid is drawn after the ribbon, so it already paints the new style in that frame —
     // the button's own face is read at the top of the frame, before its click is handled, and
     // catches up on the next one (a single frame; egui requests the repaint).
-    h.get_by_role_and_label(Role::Button, "Bold (Ctrl+B)").click();
+    h.get_by_role_and_label(Role::Button, "Bold").click();
     h.step();
     assert!(style(&h, "A1").font.bold, "the click reached the engine");
     assert_painted_family(&h, "left", "cell-bold");
     h.step();
-    assert_eq!(pressed(&h, "Bold (Ctrl+B)"), Some(true), "and the button shows pressed on the next frame");
+    assert_eq!(pressed(&h, "Bold"), Some(true), "and the button shows pressed on the next frame");
 
     // And off again.
-    h.get_by_role_and_label(Role::Button, "Bold (Ctrl+B)").click();
+    h.get_by_role_and_label(Role::Button, "Bold").click();
     h.step();
     assert!(!style(&h, "A1").font.bold, "a second click turns it off");
     assert_painted_family(&h, "left", "cell");
     h.step();
-    assert_eq!(pressed(&h, "Bold (Ctrl+B)"), Some(false));
+    assert_eq!(pressed(&h, "Bold"), Some(false));
 }
 
 #[test]
@@ -128,19 +128,19 @@ fn italic_underline_and_strikethrough_click_through_to_their_styles() {
         s.execute("selection.set", json!({"range": "A1"})).unwrap();
     });
 
-    h.get_by_role_and_label(Role::Button, "Italic (Ctrl+I)").click();
+    h.get_by_role_and_label(Role::Button, "Italic").click();
     h.run_steps(3);
     assert!(style(&h, "A1").font.italic, "Italic reaches the engine");
-    assert_eq!(pressed(&h, "Italic (Ctrl+I)"), Some(true), "Italic shows pressed");
+    assert_eq!(pressed(&h, "Italic"), Some(true), "Italic shows pressed");
     assert_painted_family(&h, "left", "cell-italic");
 
     // Underline is a split button: its main half toggles, its arrow lists the styles.
-    let main = h.get_all_by_role_and_label(Role::Button, "Underline (Ctrl+U)").min_by(|a, b| a.rect().min.x.total_cmp(&b.rect().min.x));
+    let main = h.get_all_by_role_and_label(Role::Button, "Underline").min_by(|a, b| a.rect().min.x.total_cmp(&b.rect().min.x));
     main.expect("Underline has a main half").click();
     h.run_steps(3);
     assert_eq!(style(&h, "A1").font.underline, cella_engine::model::Underline::Single, "Underline reaches the engine");
 
-    let arrow = h.get_all_by_role_and_label(Role::Button, "Underline (Ctrl+U)").max_by(|a, b| a.rect().min.x.total_cmp(&b.rect().min.x));
+    let arrow = h.get_all_by_role_and_label(Role::Button, "Underline").max_by(|a, b| a.rect().min.x.total_cmp(&b.rect().min.x));
     arrow.expect("Underline has an arrow").click();
     h.run_steps(4);
     h.get_by_role_and_label(Role::Button, "Double Underline").click();
@@ -162,12 +162,12 @@ fn the_toggles_follow_the_active_cell_there_is_no_mixed_state() {
         s.execute("selection.set", json!({"range": "B1"})).unwrap();
     });
     assert!(!style(&h, "B1").font.bold, "B1 is the plain one");
-    assert_eq!(pressed(&h, "Bold (Ctrl+B)"), Some(false), "the anchor B1 is plain, so Bold is not pressed");
+    assert_eq!(pressed(&h, "Bold"), Some(false), "the anchor B1 is plain, so Bold is not pressed");
 
     // Shift+Left extends the selection to A1:B1 with B1 still the anchor.
     key(&mut h, Key::ArrowLeft, SHIFT);
     assert_eq!(h.state().session.active().unwrap().selection.current().a1(), "A1:B1");
-    assert_eq!(pressed(&h, "Bold (Ctrl+B)"), Some(false), "still the anchor's (B1, plain) bold state");
+    assert_eq!(pressed(&h, "Bold"), Some(false), "still the anchor's (B1, plain) bold state");
 
     // The same two cells with A1 as the anchor: pressed.
     let mut h = harness(|s| {
@@ -176,14 +176,14 @@ fn the_toggles_follow_the_active_cell_there_is_no_mixed_state() {
     });
     key(&mut h, Key::ArrowRight, SHIFT);
     assert_eq!(h.state().session.active().unwrap().selection.current().a1(), "A1:B1");
-    assert_eq!(pressed(&h, "Bold (Ctrl+B)"), Some(true), "the anchor A1 is bold, so Bold is pressed");
+    assert_eq!(pressed(&h, "Bold"), Some(true), "the anchor A1 is bold, so Bold is pressed");
 
     // Clicking Bold toggles the anchor's state and applies the result to every cell: the anchor is
     // bold, so the click turns bold off for the whole selection (Excel does the same).
-    h.get_by_role_and_label(Role::Button, "Bold (Ctrl+B)").click();
+    h.get_by_role_and_label(Role::Button, "Bold").click();
     h.run_steps(3);
     assert!(!style(&h, "A1").font.bold && !style(&h, "B1").font.bold, "the click applies the toggled anchor state to the whole selection");
-    assert_eq!(pressed(&h, "Bold (Ctrl+B)"), Some(false));
+    assert_eq!(pressed(&h, "Bold"), Some(false));
 }
 
 #[test]
@@ -194,11 +194,11 @@ fn ctrl_b_ctrl_i_and_ctrl_u_reach_the_same_styles() {
 
     key(&mut h, Key::B, CTRL);
     assert!(style(&h, "A1").font.bold && style(&h, "B1").font.bold, "Ctrl+B bolds the selection");
-    assert_eq!(pressed(&h, "Bold (Ctrl+B)"), Some(true), "and the button shows it");
+    assert_eq!(pressed(&h, "Bold"), Some(true), "and the button shows it");
 
     key(&mut h, Key::I, CTRL);
     assert!(style(&h, "A1").font.italic && style(&h, "B1").font.italic, "Ctrl+I italicises the selection");
-    assert_eq!(pressed(&h, "Italic (Ctrl+I)"), Some(true));
+    assert_eq!(pressed(&h, "Italic"), Some(true));
 
     key(&mut h, Key::U, CTRL);
     assert_eq!(style(&h, "A1").font.underline, cella_engine::model::Underline::Single, "Ctrl+U underlines");
@@ -206,7 +206,7 @@ fn ctrl_b_ctrl_i_and_ctrl_u_reach_the_same_styles() {
     // Ctrl+B again turns it off, as the button would.
     key(&mut h, Key::B, CTRL);
     assert!(!style(&h, "A1").font.bold, "Ctrl+B toggles back off");
-    assert_eq!(pressed(&h, "Bold (Ctrl+B)"), Some(false));
+    assert_eq!(pressed(&h, "Bold"), Some(false));
 }
 
 #[test]

@@ -12,19 +12,6 @@ pub(super) fn sep(ui: &mut Ui) {
     ui.painter().line_segment([pos2(r.center().x, r.top() + 6.0), pos2(r.center().x, r.bottom() - 6.0)], Stroke::new(1.0, t.separator));
 }
 
-/// Gives a painted ribbon widget the name a screen reader announces for it (its tooltip: the
-/// command, then its shortcut) and, for a toggle, its pressed state. Painted widgets carry no
-/// widget info of their own, so without this a reader meets an unnamed button. The text is
-/// translated before the closure because widget_info runs while egui holds the context lock.
-pub(super) fn name_widget(ui: &Ui, response: &egui::Response, on: Option<bool>, tip: &str) {
-    let name = crate::widgets::tooltip_text(ui, tip);
-    let enabled = ui.is_enabled();
-    response.widget_info(|| match on {
-        Some(on) => egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, on, name.clone()),
-        None => egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name.clone()),
-    });
-}
-
 pub(super) fn active_style(app: &SheetApp) -> Style {
     app.session
         .active()
@@ -47,9 +34,20 @@ pub(super) fn act(app: &mut SheetApp, id: &str, params: serde_json::Value) {
 /// Keytips are painted, not focusable widgets: the grid retains keyboard focus.
 pub(super) fn keytip(app: &SheetApp, ui: &Ui, sequence: &str, at: egui::Pos2) {
     let Some(rest) = app.keytips.prefix().and_then(|prefix| sequence.strip_prefix(prefix)).filter(|s| !s.is_empty()) else { return };
+    paint_keytip(ui, rest, at);
+}
+
+/// The same badge for the band, which carries its own copy of the armed prefix.
+pub(super) fn keytip_at(ui: &Ui, prefix: &str, sequence: &str, at: egui::Pos2) {
+    let Some(rest) = sequence.strip_prefix(prefix).filter(|s| !s.is_empty()) else { return };
+    paint_keytip(ui, rest, at);
+}
+
+/// Paint the rest of a sequence at `at`.
+fn paint_keytip(ui: &Ui, rest: &str, at: egui::Pos2) {
     let t = Tokens::get(ui.ctx());
     let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("ribbon_keytips"))).with_clip_rect(ui.clip_rect());
-    let text = painter.layout_no_wrap(rest.into(), theme::ui_bold(10.5), t.text);
+    let text = painter.layout_no_wrap(rest.to_string(), theme::ui_bold(10.5), t.text);
     let rect = Rect::from_center_size(at, text.size() + vec2(7.0, 3.0));
     painter.rect_filled(rect, 2.0, t.input_bg);
     painter.rect_stroke(rect, 2.0, Stroke::new(1.0, t.text_dim), StrokeKind::Inside);

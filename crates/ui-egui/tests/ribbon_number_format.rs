@@ -139,8 +139,11 @@ fn open_dropdown(h: &mut Harness, filter: &str) {
 }
 
 /// The dropdown row whose label contains this text (rows read "<name><padding> <preview>").
+///
+/// The row is the wide one: a dropdown row is at least 200 pt across, while a ribbon cell in the
+/// band above is at most 135 (and carries names like "Wrap Text" that contain "Text").
 fn dropdown_row<'a>(h: &'a Harness, contains: &'a str) -> egui_kittest::Node<'a> {
-    h.get_all_by_label_contains(contains).find(|n| n.rect().min.y > 110.0).unwrap_or_else(|| panic!("a dropdown row containing {contains}"))
+    h.get_all_by_label_contains(contains).find(|n| n.rect().width() > 150.0).unwrap_or_else(|| panic!("a dropdown row containing {contains}"))
 }
 
 #[test]

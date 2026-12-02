@@ -11,6 +11,7 @@ use crate::theme::{self, Tokens};
 use crate::widgets::{icon_button, small_button, tr};
 
 mod automate;
+mod band;
 mod contextual;
 mod controls;
 mod data;
@@ -243,16 +244,18 @@ fn paint_title(ui: &Ui, center: egui::Pos2, title: &str, dirty: bool, max_w: f32
 pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let collapsed = app.ui.ribbon_collapsed;
-    let h = if collapsed { 34.0 } else { 34.0 + 92.0 };
+    // The tab strip, then one flat band. The band is the window's own surface: no card, no
+    // rounded corners, one hairline against the sheet, as in the reference.
+    let h = if collapsed { TABS_H } else { TABS_H + band::BAND_H + 1.0 };
     egui::Panel::top("ribbon")
         .exact_size(h)
-        .frame(egui::Frame::NONE.fill(t.window).inner_margin(egui::Margin { left: 10, right: 10, top: 0, bottom: 6 }))
+        .frame(egui::Frame::NONE.fill(t.window).inner_margin(egui::Margin { left: 6, right: 6, top: 0, bottom: 0 }))
         .show(ui, |ui| {
-            // Tabs row. Both rows are clamped to what is actually visible: at the minimum window
-            // size the app's content must not lay itself out wider than the window.
+            // Both rows are clamped to what is actually visible: at the minimum window size the
+            // app's content must not lay itself out wider than the window.
             let clip = ui.clip_rect();
             let row_w = ui.available_width().min(clip.right() - ui.cursor().min.x).max(120.0);
-            let tabs_rect = Rect::from_min_size(ui.cursor().min, vec2(row_w, 32.0));
+            let tabs_rect = Rect::from_min_size(ui.cursor().min, vec2(row_w, TABS_H - 2.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(tabs_rect), |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
@@ -307,36 +310,38 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
             if collapsed {
                 return;
             }
-            // Ribbon card.
-            let card = Rect::from_min_size(ui.cursor().min, vec2(row_w, 88.0));
-            ui.painter().rect_filled(card, 10.0, t.ribbon);
-            ui.painter().rect_stroke(card, 10.0, Stroke::new(1.0, t.ribbon_border), StrokeKind::Inside);
-            let inner = card.shrink2(vec2(10.0, 6.0));
-            // One row while it fits. When the window is too narrow for the tab, the last groups
-            // stay reachable through the » button: the same tab, wrapped, in a popup — a narrow
-            // window must never hide a command behind a scroll bar nobody can see.
+            // One band. Tabs that have not moved to the two-row layout yet keep their one-row
+            // controls in the same strip, so switching tabs never moves the sheet.
+            let area = Rect::from_min_size(ui.cursor().min, vec2(row_w, band::BAND_H));
+            ui.painter()
+                .line_segment([pos2(area.left(), area.bottom().floor()), pos2(area.right(), area.bottom().floor())], Stroke::new(1.0, t.separator));
+            let tab = app.ui.ribbon_tab.clone();
             let mut overflowed = false;
-            ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
                 let out = egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+                    if flat_band(&tab) {
                         tab_content(app, ui);
-                    });
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+                            ui.add_space(4.0);
+                            tab_content(app, ui);
+                        });
+                    }
                 });
                 overflowed = out.content_size.x > out.inner_rect.width() + 1.0;
             });
             if overflowed {
-                let t = Tokens::get(ui.ctx());
-                let r = Rect::from_min_size(pos2(card.right() - 30.0, card.top() + 12.0), vec2(24.0, 64.0));
+                let r = Rect::from_min_size(pos2(area.right() - 30.0, area.top() + 6.0), vec2(24.0, area.height() - 12.0));
                 // A backing strip so the last group's labels do not run under the button.
-                ui.painter().rect_filled(Rect::from_min_size(pos2(r.left() - 8.0, card.top() + 1.0), vec2(38.0, card.height() - 2.0)), 9.0, t.ribbon);
-                let more = ui.put(r, egui::Button::new(egui::RichText::new("»").size(17.0)).fill(t.ribbon).stroke(Stroke::new(1.0, t.ribbon_border)));
+                ui.painter().rect_filled(Rect::from_min_size(pos2(r.left() - 8.0, area.top() + 1.0), vec2(38.0, area.height() - 2.0)), 9.0, t.window);
+                let more = ui.put(r, egui::Button::new(egui::RichText::new("»").size(17.0)).fill(t.window).stroke(Stroke::new(1.0, t.ribbon_border)));
                 more.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, app.ui.language.tr("More commands on this tab")));
                 let tip = app.ui.language.tr("More commands on this tab");
                 let more = more.on_hover_text(tip);
 
                 egui::Popup::menu(&more).show(|ui| {
-                    ui.set_max_width((card.width() - 48.0).max(360.0));
+                    ui.set_max_width((area.width() - 48.0).max(360.0));
                     ui.label(egui::RichText::new(app.ui.language.tr("All commands on this tab")).small().weak());
                     egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
@@ -348,6 +353,15 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
             }
         });
 }
+
+/// Whether a tab draws the two-row band. Tabs move over one at a time; the rest keep the one-row
+/// controls they had until their turn comes.
+fn flat_band(tab: &str) -> bool {
+    matches!(tab, "Home")
+}
+
+/// The tab strip's height: one row of tabs, no rule under it (it and the band are one surface).
+const TABS_H: f32 = 34.0;
 
 /// The active tab's commands, in one row (or wrapped, in the » popup).
 fn tab_content(app: &mut SheetApp, ui: &mut Ui) {
