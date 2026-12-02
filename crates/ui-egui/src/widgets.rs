@@ -523,6 +523,19 @@ pub fn toast_rise(age_ms: f64, reduce_motion: bool) -> f32 {
     TOAST_RISE_PX * (1.0 - t)
 }
 
+/// `1,234,567`: a count in a status bar is read in thousands, not in digits.
+pub(crate) fn grouped(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// `t` clamped to `0..=1`, eased with the usual cubic: slow at both ends, quick in the middle.
 pub fn smoothstep(t: f64) -> f64 {
     let t = t.clamp(0.0, 1.0);

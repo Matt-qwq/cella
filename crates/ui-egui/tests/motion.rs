@@ -123,6 +123,42 @@ fn a_change_bigger_than_the_window_is_a_marker() {
     assert_eq!(flash_kind(tall, viewport), FlashKind::Marker, "a million rows is taller than the screen");
 }
 
+/// A drag preview arrives over 90 ms instead of popping in: at full weight on the first pixel of
+/// movement the target outline reads as if the drop had already happened. Reduced motion is there
+/// from the first frame, only still.
+#[test]
+fn a_drag_preview_arrives_instead_of_popping() {
+    use cella_ui_egui::grid::{PREVIEW_MS, preview_weight};
+    assert_eq!(preview_weight(0.0, false), 0.0, "born invisible");
+    let half = preview_weight(PREVIEW_MS / 2.0, false);
+    assert!((0.3..0.7).contains(&half), "half arrived at half the time: {half}");
+    assert!((preview_weight(PREVIEW_MS, false) - 1.0).abs() < 0.001, "full weight after 90 ms");
+    assert!(preview_weight(10.0, false) < preview_weight(20.0, false), "the entrance is monotone");
+    assert_eq!(preview_weight(0.0, true), 1.0, "reduced motion paints it at once");
+}
+
+/// A recalculation that was big last time says how big before it blocks again. The bar cannot
+/// move while the pass holds the frame, so the count is the only progress there is — and a pass
+/// small enough to be a frame keeps the plain command name.
+#[test]
+fn a_recalculation_says_how_big_it_is() {
+    let mut big = harness(|_| {});
+    big.state_mut().session.doc_mut().expect("a document").calc.last_recalc_cells = 1_048_576;
+    big.state_mut().run_or_alert("formulas.calculateNow", json!({}));
+    assert_eq!(big.state().busy.as_ref().expect("the pass is announced").label, "Recalculating 1,048,576 cells…");
+
+    let mut small = harness(|_| {});
+    small.state_mut().session.doc_mut().expect("a document").calc.last_recalc_cells = 1_000;
+    small.state_mut().run_or_alert("formulas.calculateNow", json!({}));
+    assert_eq!(small.state().busy.as_ref().expect("the pass is announced").label, "Calculate Now…");
+
+    // The count belongs to the recalculation, not to whatever runs next.
+    let mut other = harness(|_| {});
+    other.state_mut().session.doc_mut().expect("a document").calc.last_recalc_cells = 1_048_576;
+    other.state_mut().run_or_alert("data.sortAscending", json!({"range": "A1:A2"}));
+    assert!(!other.state().busy.as_ref().expect("the sort is announced").label.contains("Recalculating"));
+}
+
 #[test]
 fn reduced_motion_is_a_saved_preference() {
     let mut ui = cella_ui_egui::UiState::default();

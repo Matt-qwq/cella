@@ -518,6 +518,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Heavier text" => "更粗的文字",
         "Reduce motion" => "减少动态效果",
         "Saving" => "正在保存",
+        "Recalculating {} cells" => "正在计算 {} 个单元格",
         "Saved" => "已保存",
         "Stops the moving dashes on a copied range and the sliding progress block. Nothing else changes." => {
             "停止复制区域的流动虚线，以及进度条上滑动的色块。其他不变。"

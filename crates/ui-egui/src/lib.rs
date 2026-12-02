@@ -764,14 +764,38 @@ impl SheetApp {
         // blocks again: this frame ends with the status bar saying what is about to happen, and
         // the next one runs it (`logic` drains the queue).
         if self.command_is_slow(id) && self.pending_slow.is_none() && self.busy.is_none() {
-            let label = cella_engine::find_command(id).map(|c| c.label).unwrap_or(id);
-            self.busy = Some(Busy { label: format!("{}…", self.ui.language.tr(label)), fraction: None, started: now_ms() });
+            let label = self.busy_label(id);
+            self.busy = Some(Busy { label, fraction: None, started: now_ms() });
             self.pending_slow = Some((id.to_string(), params));
             return;
         }
         if let Err(e) = self.run(id, params) {
             self.alert(e);
         }
+    }
+
+    /// What the status bar says while the frame is held. A recalculation is the one command whose
+    /// size is known before it runs — the last pass counted the cells it evaluated — and the bar
+    /// cannot move while that pass blocks, so the count is the whole message (`docs/motion.md`, M6).
+    fn busy_label(&self, id: &str) -> String {
+        if let Some(cells) = self.recalc_size(id) {
+            let template = self.ui.language.tr("Recalculating {} cells");
+            return format!("{}…", template.replacen("{}", &crate::widgets::grouped(u64::try_from(cells).unwrap_or(u64::MAX)), 1));
+        }
+        let label = cella_engine::find_command(id).map(|c| c.label).unwrap_or(id);
+        format!("{}…", self.ui.language.tr(label))
+    }
+
+    /// How many cells the last recalculation evaluated, when this command is one and the number is
+    /// big enough to be worth saying: below the threshold the pass is a frame, and a count there
+    /// is noise. The number is last time's, which is the honest one available before the run.
+    fn recalc_size(&self, id: &str) -> Option<usize> {
+        const WORTH_SAYING: usize = 10_000;
+        if !matches!(id, "formulas.calculateNow" | "formulas.calculateSheet") {
+            return None;
+        }
+        let cells = self.session.active()?.calc.last_recalc_cells;
+        (cells >= WORTH_SAYING).then_some(cells)
     }
 
     /// How long a command took stays known for the ones that ran long enough to matter, so the

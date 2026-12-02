@@ -7,6 +7,8 @@ use std::cmp::Ordering;
 
 use egui::RichText;
 
+use crate::widgets::grouped;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Contributor {
     pub login: &'static str,
@@ -129,8 +131,8 @@ impl Contributor {
             format!("@{}", self.login),
             self.prs.to_string(),
             self.commits.to_string(),
-            group(self.lines_added),
-            group(self.lines_deleted),
+            grouped(self.lines_added),
+            grouped(self.lines_deleted),
             signed(self.lines_delta()),
             self.binary_added.to_string(),
             self.binary_deleted.to_string(),
@@ -179,20 +181,8 @@ pub fn sorted(list: &[Contributor], mode: NameMode, key: SortKey, ascending: boo
     v
 }
 
-fn group(n: u64) -> String {
-    let s = n.to_string();
-    let mut out = String::with_capacity(s.len() + s.len() / 3);
-    for (i, ch) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
-}
-
 fn signed(n: i128) -> String {
-    let g = group(u64::try_from(n.unsigned_abs()).unwrap_or(u64::MAX));
+    let g = grouped(u64::try_from(n.unsigned_abs()).unwrap_or(u64::MAX));
     if n < 0 { format!("−{g}") } else { format!("+{g}") }
 }
 
@@ -248,7 +238,7 @@ pub fn contributors_ui(ui: &mut egui::Ui) {
     });
     let list = sorted(CONTRIBUTORS, v.names, v.key, v.ascending);
     let counts =
-        crate::widgets::tr(ui, "{} contributors · {} commits").replacen("{}", &list.len().to_string(), 1).replacen("{}", &group(TOTAL_COMMITS), 1);
+        crate::widgets::tr(ui, "{} contributors · {} commits").replacen("{}", &list.len().to_string(), 1).replacen("{}", &grouped(TOTAL_COMMITS), 1);
     ui.label(RichText::new(counts).small().weak());
     ui.separator();
     egui::ScrollArea::both().auto_shrink([false, false]).max_height(340.0).show(ui, |ui| {
@@ -290,13 +280,13 @@ fn table(ui: &mut egui::Ui, list: &[&Contributor], v: &mut View) {
         ui.end_row();
         for c in list {
             ui.hyperlink_to(c.name(v.names), format!("https://github.com/{}", c.login)).on_hover_text(c.summary(crate::i18n::current(ui.ctx())));
-            ui.label(group(c.prs));
-            ui.label(group(c.commits));
-            ui.label(group(c.lines_added));
-            ui.label(group(c.lines_deleted));
+            ui.label(grouped(c.prs));
+            ui.label(grouped(c.commits));
+            ui.label(grouped(c.lines_added));
+            ui.label(grouped(c.lines_deleted));
             ui.label(signed(c.lines_delta()));
-            ui.label(group(c.binary_added));
-            ui.label(group(c.binary_deleted));
+            ui.label(grouped(c.binary_added));
+            ui.label(grouped(c.binary_deleted));
             ui.label(day(c.first_commit));
             ui.label(day(c.last_commit));
             ui.end_row();
@@ -321,9 +311,9 @@ pub fn models_ui(ui: &mut egui::Ui) {
                 ui.label(m.company);
                 ui.label(m.model);
                 ui.label(m.version);
-                ui.label(group(m.commits));
+                ui.label(grouped(m.commits));
                 ui.label(format!("{:.0}%", 100.0 * m.commits as f64 / TOTAL_COMMITS.max(assisted) as f64));
-                ui.label(format!("+{} / −{}", group(m.lines_added), group(m.lines_deleted)));
+                ui.label(format!("+{} / −{}", grouped(m.lines_added), grouped(m.lines_deleted)));
                 ui.end_row();
             }
         });
@@ -400,8 +390,8 @@ mod tests {
 
     #[test]
     fn formatting() {
-        assert_eq!(group(1234567), "1,234,567");
-        assert_eq!(group(12), "12");
+        assert_eq!(grouped(1234567), "1,234,567");
+        assert_eq!(grouped(12), "12");
         assert_eq!(signed(-1000), "−1,000");
         assert_eq!(day("2026-10-07T18:45:23Z"), "2026-10-07");
         assert_eq!(day(""), "—");

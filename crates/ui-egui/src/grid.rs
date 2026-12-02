@@ -1135,6 +1135,20 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     }
 }
 
+/// How long a drag preview takes to arrive: 0 at the press, full weight 90 ms later
+/// (`docs/motion.md`, M4).
+pub const PREVIEW_MS: f64 = 90.0;
+
+/// How far a drag preview has arrived. The outline the drop will land in is there from the first
+/// pixel of movement, but at full weight it reads as if the drop had already happened; 90 ms of
+/// easing says "this is where it goes" without saying "it went". Reduced motion starts it at rest.
+pub fn preview_weight(age_ms: f64, reduce_motion: bool) -> f32 {
+    if reduce_motion {
+        return 1.0;
+    }
+    crate::widgets::smoothstep(age_ms / PREVIEW_MS) as f32
+}
+
 /// How far the copy border's dashes have walked, in points: 16 px a second over an 8 px period,
 /// which is one dash every half second. Reduced motion parks them at zero — the border stays, the
 /// movement does not, so the label a person sees does not change, only the decoration.
@@ -2214,7 +2228,7 @@ pub(crate) fn paint_selection(
     // The previews arrive over 90 ms rather than popping in: a target outline at full weight on
     // the first pixel of movement reads as if the drop had already happened. Reduced motion
     // paints them at full weight immediately.
-    let preview = if app.ui.reduce_motion { 1.0 } else { crate::widgets::smoothstep((crate::now_ms() - app.grid.drag_at) / 90.0) as f32 };
+    let preview = preview_weight(crate::now_ms() - app.grid.drag_at, app.ui.reduce_motion);
 
     // Fill-handle drag preview.
     if let crate::grid::Drag::Fill { target: Some(tr), .. } = &app.grid.drag

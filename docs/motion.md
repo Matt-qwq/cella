@@ -1,7 +1,8 @@
 # Motion
 
-> **Last reviewed:** 2026-12-01 · **Last updated:** 2026-12-01 · **Change:** created — the round after the feel
-> round: the few animations that carry information, designed and measured instead of inherited.
+> **Last reviewed:** 2026-12-02 · **Last updated:** 2026-12-02 · **Change:** the round is closed — five of the
+> six slices landed, one was cut after it failed its own rule, and the recalculation says its size instead of
+> pretending to have a progress bar.
 
 ## Why this round exists
 
@@ -39,16 +40,16 @@ long as the cost is measured and the person can turn the movement off.
 | **M2** | Copy/cut border | "this range is on the clipboard" — the dashes march at 16 pt/s, one dash
   every half second | landed 12-01 |
 | **M3** | Toast in/out | a toast that appears instantly reads as an error; 120 ms of fade and 6 px of
-  rise make it a message | next |
+  rise make it a message | landed 12-01 |
 | **M4** | Fill-handle and drop preview | the outline the drag will land on, drawn before the mouse
-  is released | next |
+  is released | landed 12-01 |
 | ~~M5~~ | ~~Chart/table insert~~ | dropped 12-01: it answers no question — the object appearing
   *is* the answer — and it would delay the result by 160 ms | cut |
 | **M5** | Undo/redo and paste: mark what changed | "what did that just do, and where?" — the view
   goes to the restored selection, an amber tint marks a change that fits on screen, a 22 px marker
   marks one that does not, and the status bar names the range | landed 12-01 |
-| **M6** | Recalculation progress on a big sheet | "is it still calculating?" — the save bar's
-  machinery for F9 when the workbook is large | next |
+| **M6** | Recalculation: how much is left | "is it still calculating, and how big was it?" — the
+  status bar names the size of the last pass, because the bar itself cannot move | landed 12-02 |
 
 ## M1, save progress (12-01)
 
@@ -68,6 +69,29 @@ The border existed and was static. It now walks: `ants_offset` moves the dash of
 second over an 8-point period, so one dash travels per half second — slow enough to read as motion,
 cheap enough to repaint at 60 ms. Reduced motion parks the offset at zero; the border is unchanged,
 only still.
+
+## M3, the toast (12-01)
+
+A toast that appears at full opacity on the frame it is created reads as an error, not a message: the eye
+catches a hard edge and calls it a failure. It now arrives over 120 ms of fade and six pixels of rise, stays
+2.5 s, and leaves over 180 ms. Every one of those is a function of the toast's age, so a dropped frame changes
+nothing — the toast does not jump, it simply skips a step. Reduced motion keeps the toast and its lifetime and
+takes away the fade and the rise: it appears, it stays, it goes.
+
+Tests: `the_toast_fades_in_and_out` (born transparent, opaque after the entrance, gone by the end of its life,
+monotone in between, and all of it flat under reduced motion).
+
+## M4, drag previews (12-01)
+
+Three drags drew their target the instant the mouse moved: the fill handle's dashed rectangle, the outline of a
+range being moved, and the accent line where a column lands. On the first pixel of movement that is wrong — the
+outline at full weight says the drop already happened. Each one now arrives over 90 ms, on the same easing
+curve as the toast. Under reduced motion the preview is there from the first frame, only still.
+
+The frames for the fill and move cases come from `motion_shot --drag`, which presses on the copied range's
+border and moves the pointer before rendering; a headless render has no pointer of its own.
+Test: `a_drag_preview_arrives_instead_of_popping` (born at zero, half arrived at half the time, full weight
+after 90 ms, monotone, and at once under reduced motion).
 
 ## M5, what changed (12-01)
 
@@ -127,6 +151,30 @@ instant. Measured again at a million rows:
 
 Test: `a_big_selection_is_measured_off_the_frame` (the first call returns nothing, the job is
 running, the answer arrives and is cached).
+## M6, recalculation (12-02)
+
+"What is it doing, and is it still doing it?" On a million-row sheet a full recalculation (F9) blocks the
+window for **892 ms** (`cargo xtask perf --scenario=f9.calculateNow --rows=1000000 --repeat=2`, release
+build, 2026-12-02; the edit's own recalculation is 474 ms). Excel shows a filling bar for this because its
+calculation runs off the frame. Ours runs on it.
+
+That is the whole design constraint: a bar painted before the pass cannot fill *during* it, so a bar that
+appears to fill is showing a number from before the work started. Rather than draw that, the status bar says
+the one honest thing available — **how big the last pass was**:
+
+> Recalculating 1,048,576 cells…
+
+The count comes from the engine (`Calc::last_recalc_cells`), so it costs nothing to read; below 10,000 cells
+the pass is a frame and the label stays the plain command name (`Calculate Now…`). The number is last time's,
+which is the point: the second F9 on a big workbook is the one a person is likely to interrupt.
+
+A moving bar would need the pass to hand the frame back between dependency levels — a resumable or off-thread
+recalculation. That is 16–24 h of calculation-engine work and it belongs in the performance list, not here;
+when it lands, this label becomes a real progress bar for free.
+
+Test: `a_recalculation_says_how_big_it_is` (the size above the threshold, the plain name below it, and the
+count staying with the recalculation rather than leaking onto the next command's label).
+
 ## What was cut, and why (12-01)
 
 **The chart/table insert settle.** It failed the round's first rule: the object appearing is already
