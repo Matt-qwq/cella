@@ -59,8 +59,10 @@ jobs:
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
 
+      # Always installed: a tag push has no inputs, and the condition below evaluates false there
+      # (inputs.msi is absent), so the step was skipped while package.ps1 still asked for wix --
+      # "not recognized" 38 minutes into the first tag build. The MSI is cheap once it is there.
       - name: Install WiX v5
-        if: ${{ inputs.msi != false }}
         run: dotnet tool install --global wix --version 5.0.2
 
       - name: Package
