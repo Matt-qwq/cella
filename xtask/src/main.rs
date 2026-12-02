@@ -45,7 +45,7 @@ commands:
   oracle [--fixture=NAME] [--no-app] [--keep]
                   read the sample workbooks back through foreign implementations (openpyxl; an
                   independent application through COM on Windows) — see docs/oracle.md
-  corpus <dir> [--recursive] [--all] [--no-openpyxl]
+  corpus <dir> [--recursive] [--all] [--no-openpyxl] [--keep <dir>] [--excel]
                   open every .xlsx in a directory, report warnings, save/reopen a sample and
                   read it back with openpyxl — never writes into <dir> (see docs/oracle.md)
   keytips [--check]

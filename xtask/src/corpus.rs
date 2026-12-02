@@ -26,6 +26,9 @@ const MAX_DEPTH: usize = 8;
 
 /// Where `--fetch` puts the pinned corpus when no directory is named.
 const PINNED_DIR: &str = "target/pinned-corpus";
+/// The independent-application probe (`--excel`): opens each saved copy and the published file it
+/// came from, so a file that was already broken cannot be blamed on our writer.
+const EXCEL_PS1: &str = include_str!("excel_open.ps1");
 /// The manifest of the pinned corpus, relative to the repository root (xtask runs there).
 const PINNED_MANIFEST: &str = "corpus/pinned.txt";
 
@@ -61,7 +64,7 @@ impl FileResult {
 }
 
 fn main_usage() -> &'static str {
-    "usage: cargo xtask corpus <dir> [--recursive] [--all] [--no-openpyxl] [--keep <dir>]\n       cargo xtask corpus --fetch [<dir>]   (the pinned corpus, corpus/pinned.txt)"
+    "usage: cargo xtask corpus <dir> [--recursive] [--all] [--no-openpyxl] [--keep <dir>] [--excel]\n       cargo xtask corpus --fetch [<dir>]   (the pinned corpus, corpus/pinned.txt)"
 }
 
 /// `corpus/pinned.txt`: the download prefix and every file. A malformed line, a name that is not a
@@ -195,6 +198,82 @@ fn sha256(path: &Path) -> Result<String, String> {
     Ok(hex)
 }
 
+/// Where the corpus comes from: the directory named on the command line, or the pinned corpus
+/// when `--fetch` asks for it.
+///
+/// A separate function because `dir.unwrap_or(if fetch { .. } else { return Err(..) })` looked
+/// right and was not: `unwrap_or` takes its argument eagerly, so the `return` fired even when a
+/// directory was given, and the runner could not be pointed at a local folder at all.
+fn corpus_dir(dir: Option<&str>, fetch: bool) -> Option<&str> {
+    dir.or(if fetch { Some(PINNED_DIR) } else { None })
+}
+
+/// The independent-application half of the corpus run (`--excel`): each saved copy is opened in an
+/// installed spreadsheet application, with the published file opened first as the control. A file
+/// the application refuses *before* Cella touched it says nothing about our writer; one it accepts
+/// as published and refuses afterwards is a defect.
+fn excel_check(dir: &Path) -> Result<(usize, usize), String> {
+    let manifest = dir.join("saved-copies.tsv");
+    if !manifest.is_file() {
+        return Err(format!("{}: no saved copies to open (the check needs --keep)", manifest.display()));
+    }
+    let Some(shell) = powershell() else {
+        return Err("--excel needs PowerShell and a spreadsheet application installed on this machine".into());
+    };
+    let script = dir.join("excel-open.ps1");
+    std::fs::write(&script, EXCEL_PS1).map_err(|e| format!("can't write {}: {e}", script.display()))?;
+    let copies = dir.join("excel-out");
+    let output = Command::new(&shell)
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&script)
+        .arg("-Manifest")
+        .arg(&manifest)
+        .arg("-Out")
+        .arg(&copies)
+        .output()
+        .map_err(|e| format!("{shell}: {e}"))?;
+    if output.status.code() == Some(2) {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    let (mut opened, mut refused_before) = (0usize, 0usize);
+    let mut refused_after: Vec<String> = Vec::new();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let mut parts = line.split('\t');
+        let (Some(result), Some(name)) = (parts.next(), parts.next()) else { continue };
+        match result {
+            "opened" => opened += 1,
+            "refused-before" => {
+                refused_before += 1;
+                println!("     . {name}: the published file is refused too, so it is not our writer");
+            }
+            "REFUSED-AFTER" => {
+                println!("     x {name}: refused only after Cella saved it");
+                refused_after.push(name.to_string());
+            }
+            _ => {}
+        }
+    }
+    if !refused_after.is_empty() {
+        return Err(format!("{} saved workbook(s) could not be opened: {}", refused_after.len(), refused_after.join(", ")));
+    }
+    if opened + refused_before == 0 {
+        return Err("the application opened nothing; the check did not run".into());
+    }
+    Ok((opened, refused_before))
+}
+
+/// The shell the `--excel` probe runs in. Windows PowerShell is on every supported Windows install;
+/// `pwsh` is the fallback for one that has replaced it.
+fn powershell() -> Option<String> {
+    for candidate in ["powershell", "pwsh"] {
+        let ok = Command::new(candidate).args(["-NoProfile", "-Command", "exit 0"]).output().map(|o| o.status.success()).unwrap_or(false);
+        if ok {
+            return Some(candidate.to_string());
+        }
+    }
+    None
+}
+
 pub fn run(args: &[&str]) -> Result<(), String> {
     let mut dir: Option<&str> = None;
     let mut recursive = false;
@@ -202,6 +281,7 @@ pub fn run(args: &[&str]) -> Result<(), String> {
     let mut openpyxl = true;
     let mut keep: Option<PathBuf> = None;
     let mut fetch = false;
+    let mut excel = false;
     let mut i = 0;
     while i < args.len() {
         match args.get(i).copied().unwrap_or_default() {
@@ -209,6 +289,7 @@ pub fn run(args: &[&str]) -> Result<(), String> {
             "--all" => all = true,
             "--fetch" => fetch = true,
             "--no-openpyxl" => openpyxl = false,
+            "--excel" => excel = true,
             "--keep" => {
                 i += 1;
                 let dir = args.get(i).ok_or_else(|| {
@@ -238,7 +319,9 @@ pub fn run(args: &[&str]) -> Result<(), String> {
         }
         i += 1;
     }
-    let dir = dir.unwrap_or(if fetch { PINNED_DIR } else { return Err(format!("missing the corpus directory\n{}", main_usage())) });
+    let Some(dir) = corpus_dir(dir, fetch) else {
+        return Err(format!("missing the corpus directory\n{}", main_usage()));
+    };
     if fetch {
         fetch_pinned(Path::new(dir))?;
     }
@@ -334,6 +417,18 @@ pub fn run(args: &[&str]) -> Result<(), String> {
         let _ = std::fs::write(dir.join("saved-copies.tsv"), manifest);
         println!();
         println!("saved copies kept in {} (see saved-copies.tsv)", dir.display());
+    }
+    if excel {
+        let Some(dir) = keep_dir else {
+            return Err(format!("--excel needs --keep <dir>: the application opens the saved copies
+{}", main_usage()));
+        };
+        println!();
+        println!("excel: opening every workbook twice, the published one first");
+        // A file refused only after Cella saved it fails the run inside the check, so reaching this
+        // line means nothing Cella wrote was rejected.
+        let (opened, refused_before) = excel_check(dir)?;
+        println!("excel: {opened} opened; {refused_before} refused as published too, so not our writer's doing");
     }
     let opened = results.iter().filter(|r| r.error.is_none()).count();
     let failed: Vec<&FileResult> = results.iter().filter(|r| !r.ok()).collect();
@@ -532,16 +627,18 @@ fn value_text(v: &Value) -> String {
 }
 
 fn sanitize(name: &str) -> String {
-    name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
+    name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
 }
 
-/// A saved copy's file name: the row's index (unique even when two paths sanitize alike) and the
-/// end of the sanitized name, long enough to recognise it by eye and short enough for a path limit.
+/// A saved copy's file name: the row's index (unique even when two names sanitize alike) and the
+/// workbook's own file name — never the directories above it. Taking the tail of the whole path
+/// turned a corpus kept deep in a tree into files called `0000-cella-target_pinned-corpus_…`.
 fn saved_name(index: usize, name: &str) -> String {
-    let base = sanitize(name);
+    let base = Path::new(name).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| name.to_string());
+    let base = sanitize(&base);
     let base = base.trim_end_matches("_xlsx");
-    let tail: String = base.chars().rev().take(40).collect::<String>().chars().rev().collect();
-    format!("{index:04}-{tail}.xlsx")
+    let stem: String = base.chars().take(60).collect();
+    format!("{index:04}-{stem}.xlsx")
 }
 
 /// The installed python with openpyxl, for the foreign readback.
@@ -638,6 +735,17 @@ fn human(bytes: u64) -> String {
 mod manifest_tests {
     use super::*;
 
+    /// The runner takes its directory from the command line unless `--fetch` asks for the pinned
+    /// one. This was broken by an eager `unwrap_or`: every run without `--fetch` failed with
+    /// "missing the corpus directory", so a local corpus could not be opened at all.
+    #[test]
+    fn a_named_directory_is_the_corpus_even_without_fetch() {
+        assert_eq!(corpus_dir(Some("tests/corpus"), false), Some("tests/corpus"));
+        assert_eq!(corpus_dir(Some("tests/corpus"), true), Some("tests/corpus"), "the named one wins");
+        assert_eq!(corpus_dir(None, true), Some(PINNED_DIR), "--fetch falls back to the pinned list");
+        assert_eq!(corpus_dir(None, false), None, "nothing named and no --fetch is an error");
+    }
+
     /// The committed manifest itself: every entry names a plain file, a real size and a full
     /// sha256, all fetched over https from one pin. Runs without the network.
     #[test]
@@ -722,9 +830,12 @@ mod tests {
     }
 
     #[test]
-    fn saved_names_are_short_and_unique_per_row() {
+    fn a_saved_copy_keeps_the_workbooks_own_name() {
         let a = super::saved_name(0, "D:/数据/佛山/结果.xlsx");
         let b = super::saved_name(1, "D:/数据/佛山/结果.xlsx");
+        assert!(a.starts_with("0000-"), "{a}");
+        assert!(a.contains("结果"), "the file name, not the tail of the path: {a}");
+        assert!(!a.contains("佛山"), "no directory names: {a}");
         assert_ne!(a, b);
         assert!(a.len() < 80, "{a}");
         assert!(a.ends_with(".xlsx"), "{a}");
