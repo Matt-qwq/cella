@@ -58,7 +58,7 @@ fn run() -> Result<(), String> {
         exec(&mut s, "range.setValues", json!({"range": format!("A{}", r + 1), "values": values}))?;
         r += n;
     }
-    exec(&mut s, "cell.set", json!({"cell": "G1", "input": format!("=B1*C1+D1")}))?;
+    exec(&mut s, "cell.set", json!({"cell": "G1", "input": "=B1*C1+D1"}))?;
     exec(&mut s, "edit.autoFill", json!({"source": "G1", "target": format!("G1:G{rows}")}))?;
     let started = Instant::now();
     let budget = Duration::from_secs(seconds);

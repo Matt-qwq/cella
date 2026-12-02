@@ -1,0 +1,9 @@
+# The toolchain the gate runs on. Pinned so a developer's machine and CI agree: a clippy that is
+# newer than the one the release was gated with turns a green local run into a red release, which is
+# exactly what happened when CI floated on stable (clippy 1.100 flagged a `useless_format` in an
+# example that 1.97.1 accepts). Bump deliberately, then run `cargo xtask ci`.
+[toolchain]
+channel = "1.97.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
+targets = ["wasm32-unknown-unknown"]

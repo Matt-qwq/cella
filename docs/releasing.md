@@ -25,7 +25,8 @@ The checklist below is the process that produced 0.13.0, in order. Steps 2–4 a
 none of them "just this once".
 
 1. **Bump the version:** `cargo xtask version set X.Y.Z` (updates `Cargo.toml`,
-   `Cargo.lock` and `xtask/version`). One commit, message `X.Y.Z: release`.
+   `Cargo.lock` and `xtask/version`). One commit, message `X.Y.Z: release`. The toolchain is the
+   one in `rust-toolchain.toml`; bumping it is its own commit, followed by a full `cargo xtask ci`.
 2. **Gate:** `cargo xtask ci` — fmt, `clippy --all-targets -D warnings`, the tests, `assets`
    (every asset file has an `ATTRIBUTION.md` row), `layers`, `wasm`. It takes minutes; a green
    run prints `9/9`.
