@@ -1896,15 +1896,17 @@ pub(crate) fn paint_quadrant(
     for tb in &sh.tables {
         if tb.filter_button && tb.header_row {
             for col in tb.range.start.col..=tb.range.end.col {
-                buttons.push((CellRef::new(tb.range.start.row, col), false));
+                let crit = tb.filter.iter().any(|(o, _)| tb.range.start.col + o == col);
+                buttons.push((CellRef::new(tb.range.start.row, col), crit));
             }
         }
     }
+    let hidden = sh.autofilter.as_ref().is_some_and(|af| (af.range.start.row..=af.range.end.row).any(|row| sh.is_row_hidden(row)));
     for (c, active) in buttons {
         if !range.contains(c) {
             continue;
         }
-        paint_filter_button(p, filter_button_rect(geo, sh, c), active);
+        paint_filter_button(p, filter_button_rect(geo, sh, c), geo.cell_rect(sh, c), active, hidden);
     }
 }
 
@@ -1929,6 +1931,8 @@ pub struct TableHeading {
     pub button: Option<Rect>,
     /// The column is filtered (the button shows the funnel).
     pub filtered: bool,
+    /// Rows of this table are hidden right now: the header says so with a filled button and a rule.
+    pub hidden: bool,
 }
 
 /// The Table whose header names replace the column letters: the one holding the active cell,
@@ -1966,15 +1970,35 @@ pub fn table_headings(geo: &Geo, sh: &Sheet, active: CellRef) -> Vec<TableHeadin
         let s = (rect.height() - 6.0).clamp(10.0, 16.0).min(w - 7.0);
         let button = (tb.filter_button && s > 0.0).then(|| Rect::from_min_size(pos2(rect.right() - s - 5.0, rect.center().y - s / 2.0), vec2(s, s)));
         let filtered = tb.filter.iter().any(|(o, _)| *o == off) || af.is_some_and(|af| af.criteria.iter().any(|(o, _)| *o == off));
-        out.push(TableHeading { col, header_row: tb.range.start.row, name: column.name.clone(), rect, button, filtered });
+        let hidden = (tb.range.start.row..=tb.range.end.row).any(|row| sh.is_row_hidden(row));
+        out.push(TableHeading { col, header_row: tb.range.start.row, name: column.name.clone(), rect, button, filtered, hidden });
     }
     out
 }
 
-fn paint_filter_button(p: &Painter, r: Rect, filtered: bool) {
-    p.rect_filled(r, 2.0, Color32::from_gray(250));
-    p.rect_stroke(r, 2.0, Stroke::new(1.0, Color32::from_gray(170)), StrokeKind::Inside);
-    crate::icons::paint(p, r.shrink(1.5), if filtered { crate::icons::Icon::Filter } else { crate::icons::Icon::Chevron }, Color32::from_gray(70));
+/// A header's filter menu, in three states that read apart at 100 % and without colour: a hollow
+/// funnel on hover (a menu is here), an outline funnel with a dot (a rule is set), and a filled
+/// funnel on the accent wash with a rule under the header (rows are hidden).
+fn paint_filter_button(p: &Painter, button: Rect, cell: Rect, filtered: bool, hidden: bool) {
+    let t = Tokens::get(p.ctx());
+    let hot = p.ctx().pointer_hover_pos().is_some_and(|pos| button.expand(2.0).contains(pos));
+    if hidden {
+        p.rect_filled(button, 2.0, t.accent_soft);
+        crate::icons::paint(p, button.shrink(1.5), crate::icons::Icon::Filter, t.accent);
+        let rule = Rect::from_min_size(pos2(cell.left(), cell.bottom() - 2.0), vec2(cell.width(), 2.0));
+        p.rect_filled(rule, 0.0, t.accent);
+        return;
+    }
+    if hot {
+        p.rect_filled(button, 2.0, t.hover);
+    }
+    if filtered {
+        crate::icons::paint(p, button.shrink(1.5), crate::icons::Icon::Filter, t.text);
+        let dot = Rect::from_min_size(pos2(button.right() - 3.5, button.top() + 0.5), vec2(3.0, 3.0));
+        p.circle_filled(dot.center(), 1.6, t.accent);
+    } else {
+        crate::icons::paint(p, button.shrink(1.5), crate::icons::Icon::Filter, t.text_dim);
+    }
 }
 
 /// The outline segments of merged area `m` drawn at `rect`: the top and left edges come from the
@@ -2367,7 +2391,7 @@ pub(crate) fn paint_headers(
                         let pad = 4.0 * (geo.z / DISPLAY_SCALE).max(0.75);
                         pc.with_clip_rect(room).text(pos2(cr.left() + pad, cr.center().y), Align2::LEFT_CENTER, &h.name, font.clone(), color);
                         if let Some(b) = h.button {
-                            paint_filter_button(&pc, b, h.filtered);
+                            paint_filter_button(&pc, b, cr, h.filtered, h.hidden);
                         }
                     }
                     None => {
