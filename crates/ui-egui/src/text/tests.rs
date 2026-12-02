@@ -596,3 +596,35 @@ fn numbers_need_no_shaping_even_in_a_right_to_left_paragraph() {
     // A plain left-to-right sheet still takes the unshaped fast path for all of them.
     assert!(!needs_shaping("1-2", Direction::Auto));
 }
+/// A CJK line's galley is taller than the Latin one's -- egui takes the box from the fallback face
+/// -- but the baseline it is drawn on comes from the cell's own font, so a Latin and a CJK line of
+/// the same font land on the same baseline. That is what Excel does: 11 pt 宋体 and 11 pt Calibri
+/// autofit to the same 15 pt row (measured in Excel 16 and WPS on 2026-12-02).
+#[test]
+fn a_cjk_line_and_a_latin_line_share_the_baseline_of_the_cell_font() {
+    use cella_engine::model::VAlign;
+    let ctx = egui::Context::default();
+    crate::SheetApp::setup_context_for_language(&ctx, false, crate::i18n::Language::En);
+    // The atlas exists only after a pass, as in the app.
+    let mut first = ctx.run_ui(Default::default(), |_ui| {});
+    first.textures_delta.clear();
+    let family = crate::theme::cell_family("Calibri", false, false);
+    let font = FontId::new(14.67, family);
+    let engine = GridText::new();
+    let latin = engine.line(&ctx, &font, "Query", Direction::Auto, Color32::BLACK);
+    let cjk = engine.line(&ctx, &font, "查询状态", Direction::Auto, Color32::BLACK);
+    if cjk.height() <= latin.height() + 0.5 {
+        eprintln!("skipped: no CJK fallback face on this machine");
+        return;
+    }
+    let (asc, desc) = font_metrics(&ctx, &font);
+    let rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(120.0, 20.0));
+    let place = |line: &Line| {
+        let baseline = galley_baseline(&line.galley);
+        crate::grid::cell_text_y(VAlign::Bottom, rect, baseline, asc, desc, 1.0) + baseline
+    };
+    let (a, b) = (place(&latin), place(&cjk));
+    assert!((a - b).abs() < 0.01, "the same baseline for both scripts: {a} vs {b}");
+    assert!((a - (rect.bottom() - 0.5 - desc)).abs() < 0.01, "and it is the bottom edge minus the descent: {a}");
+    assert!(cjk.galley.size().y > latin.galley.size().y, "the CJK galley is the taller one, which is why its offset differs");
+}

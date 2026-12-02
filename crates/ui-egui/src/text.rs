@@ -283,6 +283,24 @@ pub struct Line {
     pub shaped: Option<std::sync::Arc<ShapedText>>,
 }
 
+/// The baseline's position inside a laid-out galley, in points: the first row's offset plus the
+/// first glyph's baseline. Zero for a galley with no glyph at all.
+pub fn galley_baseline(galley: &Galley) -> f32 {
+    galley.rows.first().map_or(0.0, |row| row.pos.y + row.glyphs.first().map_or(0.0, |g| g.pos.y))
+}
+
+/// The ascent and descent of the face a font id resolves to, in points -- the box the cell's *own*
+/// font asks for, which is what a row is laid out from (Excel: 11 pt 宋体 and 11 pt Calibri both
+/// autofit to a 15 pt row). A one-character probe goes through the same layout cache every cell
+/// already uses, so this is a lookup, not a layout.
+pub fn font_metrics(ctx: &Context, font: &FontId) -> (f32, f32) {
+    let probe = ctx.fonts_mut(|f| f.layout_no_wrap("x".to_owned(), font.clone(), Color32::PLACEHOLDER));
+    match probe.rows.first().and_then(|r| r.glyphs.first()) {
+        Some(g) => (g.font_ascent, (g.font_height - g.font_ascent).max(0.0)),
+        None => (font.size * 0.8, font.size * 0.2),
+    }
+}
+
 impl Line {
     /// The line's height (one row of the font at this size).
     pub fn height(&self) -> f32 {
