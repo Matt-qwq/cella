@@ -1,0 +1,29 @@
+# Cella's pinned real-world corpus (gaps §1).
+#
+# Source: Apache POI's test-data/spreadsheet (https://github.com/apache/poi), Apache-2.0: real-world
+#         authored workbooks, one per feature area (pivots, charts, conditional formats, tables,
+#         comments, validation, dates, hyperlinks, merges, shared formulas, styles, text boxes).
+# Pin:    commit b3f869662906e7a8ba57f5d94c50f32a9f0c89e8 (2026-12-01). Every file is checked against its sha256 before it is
+#         read: a mismatch refuses the corpus instead of quietly testing a different file.
+# Fetch:  cargo xtask corpus --fetch [dir]      (default dir: target/pinned-corpus)
+# Files are fetched at run time and never committed (AGENTS.md: no binary fixtures).
+url https://raw.githubusercontent.com/apache/poi/b3f869662906e7a8ba57f5d94c50f32a9f0c89e8/test-data/spreadsheet/
+name	size	sha256
+123233_charts.xlsx	12957	47e9e8dea87494d17dbacce9aa3a9ec31cb2b26b288de05ca95c0a4622ca7f80
+57893-many-merges.xlsx	848912	f1b0cc07459a2e00f1e930ff54330e45b9d0626f45468b1ffa7eb3dc21d6f46b
+ConditionalFormattingSamples.xlsx	654688	8dfa997a642c00a1da8c0750c371f204553a98c537ca046028b052f9b424a074
+DateFormatTests.xlsx	12394	16445dc0deba00671ee4315015a970d415ce9886da59c974532d946e99276c66
+ExcelPivotTableSample.xlsx	19460	f0ef1d61c9f3d8b27b18a876b8e24676314c6450ed64a725a7bfaa603fdd67e3
+ExcelTables.xlsx	9457	1e43011440eb39000d1751abaf9ded42d37b26f91b4f586a94bf91ce8ecbe9e5
+MatrixFormulaEvalTestData.xlsx	14875	12f1dcef889c20fe54a09857790ba9803a7b061cc9fc5b85d0038cd6c86faa79
+SimpleWithComments.xlsx	10060	d7d337b3436e863487d26439a57ef749950c599862325d7bce7e830acf1df0ba
+WithChartSheet.xlsx	30333	792b9f21afdb6b8b1f82345864ee15d55c17a1b54d71c250e82c87304385d362
+WithTextBox2.xlsx	10129	b06a125aeb8d032a196d2cc8cb221197e6bc53d2be8ad08d29f404108857eb6c
+comments.xlsx	10046	6c0b2e28e42d80115d88ac70bf5a610a61bc325d5886a6689ddeee34eefe7a2d
+dataValidationTableRange.xlsx	116554	2a41971477de7c0af993a6a8bc3082145230ef04d087170797d167e563da84da
+noSharedStringTable.xlsx	7820	2aa358a1ab04cfffca6d13d827e4a5e12aea8376cdefc3a6e93575ce365d8ab6
+reordered_sheets.xlsx	8731	b63047a3727a53a75a8cef399e7ec44caeb8e52b0f95eab6e960343e600d9213
+shared_formulas.xlsx	10137	31612d513b5ea5aaa69764779f87ac52588687770f3ccbf4b420ec21bc70561f
+sharedhyperlink.xlsx	9080	91329edc5d293926c0294b6443449d90b3ac9d53a174c2f5c4d9e59ecea8fc73
+styles.xlsx	9309	4b544c197c391a8eb1711e9c6a962fd6371a96815dded21aa2461d71e27a046c
+unicodeSheetName.xlsx	8924	2d7414dd71e5b3e33602c19ad454f072771ea164d7477a3b3b4cddf6c622dc67

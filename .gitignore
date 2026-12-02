@@ -2,7 +2,10 @@
 plan/
 /target
 /dist
-/corpus
+# The corpus's downloaded workbooks stay out of the tree; its manifest (URLs and sha256, no
+# binaries) is committed, or a fresh clone cannot fetch the corpus at all.
+/corpus/*
+!/corpus/pinned.txt
 /log
 .DS_Store
 /.claude/
