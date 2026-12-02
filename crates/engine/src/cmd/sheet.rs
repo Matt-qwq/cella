@@ -856,24 +856,63 @@ pub(super) fn check_lines_protection(s: &Session, p: &Json, axis: Axis, at: u32,
     Ok(())
 }
 
+/// The sheets a command acts on: every entry of `sheets` when given (index or name), else the one
+/// `sheet` the parameters name, else the active sheet. Duplicates collapse.
+fn target_sheets(s: &Session, p: &Json, cmd: &str) -> Result<Vec<usize>> {
+    let Some(list) = p.get("sheets").and_then(|v| v.as_array()) else {
+        return Ok(vec![target_any_sheet(s, p)?]);
+    };
+    if list.is_empty() {
+        return Err(bad(cmd, "`sheets` names no sheet"));
+    }
+    let wb = &s.doc()?.wb;
+    let mut out: Vec<usize> = Vec::new();
+    for v in list {
+        let i = match (v.as_u64(), v.as_str()) {
+            (Some(n), _) => usize::try_from(n).unwrap_or(usize::MAX),
+            (None, Some(name)) => wb.sheets.iter().position(|sh| sh.name == name).unwrap_or(usize::MAX),
+            (None, None) => usize::MAX,
+        };
+        if i >= wb.sheets.len() {
+            return Err(bad(cmd, "a sheet in `sheets` does not exist"));
+        }
+        if !out.contains(&i) {
+            out.push(i);
+        }
+    }
+    Ok(out)
+}
+
 fn delete_sheet(s: &mut Session, p: &Json) -> Result<Json> {
-    let i = target_any_sheet(s, p)?;
+    let targets = target_sheets(s, p, "home.deleteSheet")?;
     let d = s.doc()?;
     if d.wb.protected_structure {
         return Err(EngineError::Other("The workbook is protected and cannot be changed.".into()));
     }
-    if d.wb.sheets.iter().filter(|s| s.visibility == Visibility::Visible).count() <= 1 {
+    let visible = d.wb.sheets.iter().filter(|s| s.visibility == Visibility::Visible).count();
+    let going = targets.iter().filter(|i| d.wb.sheets.get(**i).is_some_and(|s| s.visibility == Visibility::Visible)).count();
+    if visible <= going {
         return Err(EngineError::Other("A workbook must contain at least one visible worksheet.".into()));
     }
+    // Highest index first: dropping one sheet renumbers the sheets after it.
+    let order: Vec<usize> = {
+        let mut o = targets;
+        o.sort_unstable_by(|a, b| b.cmp(a));
+        o
+    };
     let d = s.doc_mut()?;
     edit_doc(d, |cx| {
-        drop_sheet(cx, i);
+        for i in &order {
+            drop_sheet(cx, *i);
+        }
         *cx.sel = crate::Selection::default();
         cx.structural = true;
         Ok(())
     })?;
-    if i < d.sheet_selections.len() {
-        d.sheet_selections.remove(i);
+    for i in &order {
+        if *i < d.sheet_selections.len() {
+            d.sheet_selections.remove(*i);
+        }
     }
     ok()
 }
@@ -1007,13 +1046,22 @@ fn hide_sheet(s: &mut Session, p: &Json) -> Result<Json> {
     if s.doc()?.wb.protected_structure {
         return Err(EngineError::Other("The workbook is protected and cannot be changed.".into()));
     }
-    let i = target_any_sheet(s, p)?;
-    if s.doc()?.wb.sheets.iter().filter(|s| s.visibility == Visibility::Visible).count() <= 1 {
-        return Err(EngineError::Other("A workbook must contain at least one visible worksheet.".into()));
+    let targets = target_sheets(s, p, "sheet.hide")?;
+    {
+        let d = s.doc()?;
+        let visible = d.wb.sheets.iter().filter(|s| s.visibility == Visibility::Visible).count();
+        let going = targets.iter().filter(|i| d.wb.sheets.get(**i).is_some_and(|s| s.visibility == Visibility::Visible)).count();
+        if visible <= going {
+            return Err(EngineError::Other("A workbook must contain at least one visible worksheet.".into()));
+        }
     }
     edit(s, |cx| {
-        cx.sheet_mut(i)?.visibility = Visibility::Hidden;
-        if cx.wb.active_sheet == i {
+        for i in &targets {
+            if let Ok(sh) = cx.sheet_mut(*i) {
+                sh.visibility = Visibility::Hidden;
+            }
+        }
+        if targets.contains(&cx.wb.active_sheet) {
             cx.wb.active_sheet = cx.wb.sheets.iter().position(|s| s.visibility == Visibility::Visible).unwrap_or(0);
         }
         Ok(Json::Null)
@@ -1224,4 +1272,58 @@ pub(crate) fn check_table_shift(sh: &Sheet, e: &Edit) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod multi_sheet_tests {
+    use super::*;
+
+    fn three() -> Session {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+        s.execute("home.insertSheet", json!({"name": "Three"})).unwrap();
+        s
+    }
+
+    fn names(s: &Session) -> Vec<String> {
+        s.doc().map(|d| d.wb.sheets.iter().map(|sh| sh.name.clone()).collect()).unwrap_or_default()
+    }
+
+    #[test]
+    fn deleting_several_sheets_is_one_undo_step() {
+        let mut s = three();
+        let before = names(&s);
+        s.execute("home.deleteSheet", json!({"sheets": ["Two", "Three"]})).unwrap();
+        assert_eq!(names(&s).len(), before.len() - 2);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(names(&s), before, "one undo brings both sheets back");
+    }
+
+    #[test]
+    fn a_delete_that_would_leave_no_visible_sheet_is_refused() {
+        let mut s = three();
+        let all = names(&s);
+        let err = s.execute("home.deleteSheet", json!({"sheets": all})).unwrap_err();
+        assert!(err.to_string().contains("at least one visible"), "{err}");
+        assert_eq!(names(&s), all, "nothing was deleted");
+    }
+
+    #[test]
+    fn hiding_several_sheets_keeps_one_visible_and_one_undo_brings_them_back() {
+        let mut s = three();
+        s.execute("sheet.hide", json!({"sheets": [1, 2]})).unwrap();
+        let vis = |s: &Session| s.doc().map(|d| d.wb.sheets.iter().filter(|sh| sh.visibility == Visibility::Visible).count()).unwrap_or(0);
+        assert_eq!(vis(&s), 1);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(vis(&s), 3);
+    }
+
+    #[test]
+    fn an_unknown_sheet_in_the_list_is_an_error_and_not_a_partial_delete() {
+        let mut s = three();
+        let before = names(&s);
+        assert!(s.execute("home.deleteSheet", json!({"sheets": ["Two", "Nope"]})).is_err());
+        assert_eq!(names(&s), before);
+    }
 }
