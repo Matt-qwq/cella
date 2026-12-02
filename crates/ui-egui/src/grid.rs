@@ -1332,7 +1332,12 @@ pub(crate) fn wrapped_cell_text_y(valign: VAlign, rect: Rect, gh: f32, z: f32) -
 pub(crate) fn cell_text_y(valign: VAlign, rect: Rect, gh: f32, z: f32) -> f32 {
     let top_inset = 1.0 * z;
     let y_top = rect.top() - top_inset;
-    let y_bottom = (rect.bottom() - gh - 0.5 * z).max(y_top);
+    // Not clamped to `y_top`, like the wrapped line above: a CJK line's galley is taller than a
+    // default-height row (the fallback face's ascent and descent are larger than the Latin face's),
+    // and clamping moved such a line to the *top* edge with the row's spare height below it -- every
+    // Chinese header read as if it had slipped up. Bottom ends the line at the bottom edge and lets
+    // the empty part of the galley overflow; the cell's clip rect trims it.
+    let y_bottom = rect.bottom() - gh - 0.5 * z;
     match valign {
         VAlign::Top => y_top,
         VAlign::Center | VAlign::Justify | VAlign::Distributed => (y_top + y_bottom) / 2.0,
@@ -5162,6 +5167,21 @@ mod tests {
         let gh_overflow = 60.0;
         let y_top_ovf = wrapped_cell_text_y(VAlign::Top, rect, gh_overflow, z);
         assert!(y_top_ovf >= rect.top());
+    }
+
+    /// A line whose galley is taller than the row still ends at the bottom edge when the cell asks
+    /// for Bottom: a CJK fallback face's line is taller than the row a Latin 11 pt line fits in, and
+    /// the clamp that used to guard the top edge put the glyphs at the *top* with a gap below.
+    #[test]
+    fn cell_text_y_keeps_a_line_taller_than_the_row_at_the_bottom() {
+        let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 22.0));
+        let (gh, z) = (25.0, 1.0);
+        let y_top = cell_text_y(VAlign::Top, rect, gh, z);
+        let y_center = cell_text_y(VAlign::Center, rect, gh, z);
+        let y_bottom = cell_text_y(VAlign::Bottom, rect, gh, z);
+        assert!((y_bottom + gh - (rect.bottom() - 0.5)).abs() < 0.01, "Bottom ends at the bottom edge, got {y_bottom}");
+        assert!(y_bottom < y_top, "and starts above the cell, got {y_bottom} vs {y_top}");
+        assert!(y_bottom < y_center && y_center < y_top, "the three stay ordered: {y_bottom} {y_center} {y_top}");
     }
 
     #[test]

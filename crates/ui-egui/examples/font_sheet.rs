@@ -44,6 +44,9 @@ fn main() {
     let mut bold = false;
     // An explicit coverage gamma, for A/B-ing one against the other without a rebuild per value.
     let mut gamma: Option<f32> = None;
+    // The row height the sheet uses: 32 for the contact sheet, the sheet's default (20) to see what
+    // a CJK line does in a row that is only as tall as the grid's own.
+    let mut row_height = 32.0f32;
     let mut out = "font_sheet.png".to_string();
     let mut i = 0;
     while i < args.len() {
@@ -57,6 +60,10 @@ fn main() {
             "--gamma" => {
                 i += 1;
                 gamma = args.get(i).and_then(|s| s.parse().ok());
+            }
+            "--row-height" => {
+                i += 1;
+                row_height = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(32.0);
             }
             a => out = a.to_string(),
         }
@@ -97,7 +104,7 @@ fn main() {
     }
     let rows_total = last + SIZES.len();
     s.execute("home.columnWidth", json!({"cols": "A:M", "width": 150.0})).ok();
-    s.execute("home.rowHeight", json!({"rows": format!("1:{rows_total}"), "height": 32.0})).ok();
+    s.execute("home.rowHeight", json!({"rows": format!("1:{rows_total}"), "height": row_height})).ok();
     cella_ui_egui::fonts::catalog();
     let mut harness =
         egui_kittest::Harness::builder().with_size(egui::vec2(1760.0, 960.0)).with_pixels_per_point(scale).with_max_steps(12).wgpu().build_ui_state(
