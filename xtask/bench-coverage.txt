@@ -3,13 +3,13 @@
 # `cargo xtask bench-coverage --check` (a step of `cargo xtask ci`) fails when a registered
 # command has no line here, when a line names no registered command, when a command has two
 # lines, when a line still says `todo`, or when a line says `bench` but
-# docs/performance-commands.md has no number for it.
+# xtask/bench-commands.md has no number for it.
 #
 # One line per registered command, three choices:
-#   bench           a number in docs/performance-commands.md (or, where a scenario prices it
+#   bench           a number in xtask/bench-commands.md (or, where a scenario prices it
 #                   better, in xtask/perf-budgets.txt)
 #   ui              frame time, not throughput: a row in the "What a view setting costs per
-#                   frame" table of docs/performance-ui.md, which times a still and a scrolling
+#                   frame" table of target/performance/frames.md, which times a still and a scrolling
 #                   frame with the setting on (ui-egui/examples/frame_time.rs)
 #
 # Check with `cargo xtask bench-coverage --check`; regenerate the missing lines as `todo` with

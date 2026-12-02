@@ -37,7 +37,7 @@ Linux 与 BSD，也能通过 WebAssembly 跑在浏览器里。</p>
 
 性能是功能，不是补丁：100 万行 × 6 列的参考工作簿占用 **0.88 GB** 活堆内存，在开发机上保存约
 2 秒、打开约 4 秒——同一份文件 Excel 16 打开要 **7.9 秒**，跑同一次重算要 **0.31 秒**。数字、
-测量工具、横向对比与门禁见 [docs/performance.md](docs/performance.md)。
+测量工具、横向对比与门禁见 [docs/performance.zh-CN.md](docs/performance.zh-CN.md)。
 
 ## 看一眼
 
@@ -66,7 +66,7 @@ cargo run -p cella-ui-egui --example snapshot -- --sample sales out.png   # 离�
 
 - [`docs/roadmap.md`](docs/roadmap.md) —— 产品定位、里程碑、下一步
 - [`ROADMAP.md`](ROADMAP.md) —— 一页纸摘要与进度日志
-- [`docs/performance.md`](docs/performance.md) —— 参考工作簿、测量场景与性能门禁
+- [`docs/performance.zh-CN.md`](docs/performance.zh-CN.md) —— 参考工作簿、测量场景与性能门禁
 - [`docs/architecture.md`](docs/architecture.md) —— 分层、crate 划分与不变量
 - [`docs/gaps.md`](docs/gaps.md) —— 已知差距，按影响排序
 - [`docs/target-app-parity.md`](docs/target-app-parity.md) —— 对标 Excel 的评估

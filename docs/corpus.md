@@ -56,4 +56,4 @@ or comments coverage.
 - `cargo xtask ci` stays offline; the corpus run is its own command (`docs/roadmap.md`'s release
   checklist), and a machine without `curl` is told so instead of testing something else.
 - Eighteen small workbooks prove feature breadth, not scale; the 1M-row and 100M-cell workbooks are
-  built in code by the perf rulers (`cargo xtask perf`, `docs/performance.md`).
+  built in code by the perf rulers (`cargo xtask perf`, `docs/performance.zh-CN.md`).

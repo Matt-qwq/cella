@@ -1,7 +1,7 @@
 # bench — performance measurement infrastructure
 
 The tools that decide whether a change to Cella's hot paths is a real gain. Numbers and
-methodology live in [docs/performance.md](../docs/performance.md); the scripts here produce
+methodology live in [docs/performance.zh-CN.md](../docs/performance.zh-CN.md); the scripts here produce
 them. Run everything from the repository root on an idle machine.
 
 ## The A/B gate (how a gain is certified)
@@ -46,7 +46,7 @@ Raw samples land in `plan/ab-*.csv` — `plan/` is gitignored, so results stay l
 | `cargo run --release -p cella-engine --example sort_roundtrip` | sort/undo/redo over values, embedded and outside formulas | validates stable ties, holes, formula addresses outside the timers |
 
 Names carry the session-round ids that created them (`r14`, `r16`) — kept so the recorded
-measurements in `docs/performance.md` stay resolvable.
+measurements in `docs/performance.zh-CN.md` stay resolvable.
 
 ## Discipline
 

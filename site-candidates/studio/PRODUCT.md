@@ -42,7 +42,7 @@ Cella 是用 Rust 开发的独立开源电子表格。它让用户既能在桌�
 ## Evidence on Hand
 
 - 原创应用截图：[销售样例](../../docs/images/hero-sales.png)、[Insert 功能区](../../docs/images/dark-insert.png)、[数据透视表](../../docs/images/pivot.png)；来源和许可见[资产归属](../../ATTRIBUTION.md)。
-- 可复现的启动命令见 [README 快速开始](../../README.md#quick-start)，性能主张以[测试场景和方法](../../docs/performance.md)为依据。
+- 可复现的启动命令见 [README 快速开始](../../README.md#quick-start)，性能主张以[测试场景和方法](../../docs/performance.zh-CN.md)为依据。
 - [GitHub 仓库](https://github.com/Matt-qwq/cella)是源代码、文档、发布记录及问题反馈的官方入口。
 
 ## Product Principles

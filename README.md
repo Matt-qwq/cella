@@ -45,8 +45,8 @@ Performance is a feature, not an afterthought. Against Excel and WPS on the same
 WPS 11.05 s, **1.06 s to paste 6,000,000 cells** where Excel takes 6.9 s, and **0.95 ms from a
 keystroke to a painted frame** at a million rows. A full recalculation is the one place we lose:
 0.307 s against Excel's 0.073 s. Every number, its date and the command behind it:
-[docs/performance-summary.md](docs/performance-summary.md); the harness and the gate:
-[docs/performance.md](docs/performance.md).
+[docs/performance.zh-CN.md](docs/performance.zh-CN.md); the harness and the gate:
+[docs/performance.zh-CN.md](docs/performance.zh-CN.md).
 
 ## Look around
 
@@ -76,9 +76,9 @@ cargo run -p cella-ui-egui --example snapshot -- --sample sales out.png   # offs
 
 - [`docs/roadmap.md`](docs/roadmap.md) — product position, milestones, what is next
 - [`ROADMAP.md`](ROADMAP.md) — the one-page summary and progress log
-- [`docs/performance-summary.md`](docs/performance-summary.md) — one page of numbers against Excel and
+- [`docs/performance.zh-CN.md`](docs/performance.zh-CN.md) — one page of numbers against Excel and
   WPS, each with its date and its command
-- [`docs/performance.md`](docs/performance.md) — the reference workbook, the scenarios, the gate
+- [`docs/performance.zh-CN.md`](docs/performance.zh-CN.md) — the reference workbook, the scenarios, the gate
 - [`docs/rendering.md`](docs/rendering.md) — the GPU backends, the numbers, how to change one, what a driver crash does
 - [`docs/architecture.md`](docs/architecture.md) — layers, crates, invariants
 - [`docs/gaps.md`](docs/gaps.md) — every known shortfall, ranked

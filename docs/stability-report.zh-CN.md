@@ -319,7 +319,7 @@ assets / layers / wasm32 / parity / keytips / i18n（509 条标签全带中文�
 4. **随手体检**：`cella-cli check 账本.xlsx --json` 一条命令完成"打开→重算→往返"
    自检（本报告 72/72 全过用的就是它）；
 5. **大操作先试副本**：批量命令有 1,200 万格硬上限兜底；百万行级工作簿的性能预算另见
-   [performance-report.zh-CN.md](performance-report.zh-CN.md)。
+   [性能报告](performance.zh-CN.md)。
 
 ## 方法与复现
 

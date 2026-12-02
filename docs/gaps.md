@@ -11,7 +11,7 @@
 > (a compaction appends the page it rewrote and keeps the old bytes, so a file that has lost most of its
 > rows spends more disk on history than on the document; `document.compact` and the save hook now rewrite it
 > when the dead bytes are at least the live ones — a million-row sheet that lost 700,000 rows went
-> **18.5 → 5.5 MiB in 26 ms**, and the old file stays for the snapshots that still point into it). 12-01: **§2 — a whole-sheet Delete replaces the store instead of copying it** (Clear Contents over the used area collected every cell it meant to empty and wrote each back: **5.41 s** and a second copy of the cells on an 8,000 × 1,000 sheet of eight million cells; it now keeps only the blanks a format still needs and drops a plain store whole — **0.8 ms** wide, **10.3 ms** tall, **13.7 ms** under a bold style band — and the checkbox scan only runs when the workbook has a checkbox style). 11-30: **§4 — the date axis is editable** (`c:dateAx` modelled: `AxisOptions.date`, `base_time_unit` and the unit the major interval counts; read, written, renamed in place when a kept part is patched (`catAx` ↔ `dateAx` with every child kept), set from `chart.setAxis {dateAxis, majorTimeUnit}` and the Format pane's Date axis checkbox and Units list; the plot places its points by their dates, with ticks at the major unit and columns sized by the smallest gap, and **chart templates** (`.crtx`) save and apply, verified in Excel 16). 11-27: **§6 — every seed of the 11-27 soaks fixed (ten across the 200 × 200 and 300 × 200 runs), five defects**: a moved column re-bases its formulas, a full pass evicts only the cells an owner claims, a line edit on one sheet no longer moves another sheet's references, a spill reference reads its anchor, and an aggregate keeps reading a range after its first error (so a range that holds its own cell is `#CIRC!` even when an `#N/A` comes first). 11-27: **§6 the nine seeds of the 200 × 200 soak fixed, four defects** (`sheet.moveColumns` re-bases the formulas it moves; a full pass evicts only the cells the owner claims; a line edit on one sheet no longer moves another sheet's references — a `=SUM(J19:N25)` became `=SUM(J17:N23)`; a spill reference reads its anchor, so a chain made of one and its own anchor is circular for every member). Two of the findings recorded on the way were **retracted** by measurement: seed 44's "wrong value" was the foreign-sheet bug feeding it sample data, and the range it reads is empty. 11-27: **§4 — a chart data label carries its own typeface and italic**. 11-26: **§32 re-priced with the file half** — a 4M-cell bold rectangle is 483 ms and costs the file only +0.4 MB (deflate eats the styled blanks), so a range-level style buys latency and live memory, not bytes; the surfaces it touches are listed. 11-26: **§25 fixed — `data.subtotal` rebuilds the body once** (9.77 s → 0.35 s for a hundred groups over a million rows; the batch opens every total row, moves the formulas by one step map and recalculates once, so the command costs its own aggregation) 11-26: **§27 fixed — `FORECAST.ETS` answers any target** (Excel 16 gives 100.57/110.04/123.02/125.75 on the series where Cella said `#NUM!`; a whole column already worked, the target was the defect). 11-26: **§32 priced — the cap was right** — 0.4 s at 4M cells, 0.82 s at 8M, 1.52 s at 16M, and "select all, bold" already takes the line-style path (~20 ms); the refusal now says how many cells, the limit and the way round it, and the remaining fix is the range-level style (6–10 h). 11-26: **§30 — a right-to-left sheet costs what any sheet costs** — the mirror pass is 0.03 ms; the 2.4 ms was the shaped-text path, because an RTL paragraph sent every number through the shaper (5.01 → 1.48 ms), and a number run cannot be reordered. 11-26: **§3's data model survives a save** — Excel relates `xl/model/item.data` from the *workbook*, which the pass-through never looked at, so a Power Pivot model vanished without a warning (Excel 16: 6 model tables → 0; now 6) and the per-part allowance is 256 MiB. Earlier: 11-26: **§69 fixed** — a saved Solver model could not be re-saved over itself because the anchor of its own options row read as another formula's spill (`Sheet::spill_anchor` is `None` for an anchor); `cargo xtask ci` runs end to end again. Earlier: 11-26: **the flashing window was AMD's OpenGL driver** (§74, fixed): a crash dump named `atio6axx.dll`, DirectX 12 is the Windows default again (+213 MB), the backend is a setting with a crash fallback and the adapter is logged — [rendering.md](rendering.md). Earlier: 11-26: **a 112 MB archival workbook is no longer refused by the part-size guard** — the owner's file needed 619 MB in one part and 1.32 GB in all where the caps allowed 512 MB and 1 GB; the caps are 2 GiB and 4 GiB now and the message says what opens the data (§73). Earlier: round 92 (11-26): **a numeric range axis is a bucket SQL groups by** — the last computation on the report path that needed the scan, so for a model source every operation is the engine's now: refresh, value filters, Show Details (§72). Round 91: Show Details asks the engine (§71). Earlier: round 47 (11-24): the measuring round closed its last three holes — **every one of the 517 functions has a number** (the nine that answered with an error were bad calls, not broken functions; the `FORECAST.ETS` family now says on the page that it is fitted at the engine's 200,000-point cap) and **the thirty-one `ui` commands are priced per setting** (**§30**: a right-to-left sheet costs 2.97× the baseline scrolling frame) — and **§28's first knife landed**: `edit.clearAll` 9.13 s → **1.40 s** on a 1000-column sheet, 1.14 s → 311 ms on a million rows, because the store's per-cell removal was quadratic in a row's width. The shape ruler's "1.0 ms tall" row was a params bug (the optional `range` was skipped) and is corrected. Earlier: round 46 (11-23): **the shape ruler** entered three entries — **§28 `edit.clearAll` takes 9.13 s on a 1000-column sheet** (8,859× the same cells as a million rows; `edit.clearFormats` 3.21 s, `range.move` 14.48 s follow it) and **§29 saving a hundred sheets costs 18× the same cells in one** (23.72 s against 1.3 s) — and the per-command memory reading is attributable again (§26 is now the report's `undo` line). Earlier: round 45 (11-23): the round-44 memory reading was withdrawn and the `FORECAST.ETS` limit entered as §27. Earlier: round 27 (11-21): three sign-tested knives landed (§2) — the closure's second-dependent box (−18.4 % on the 2M-dirty edit), band-copy-tag pricing (−7.2 %), and the store's compare-before-write plus one-bit row find (−20.1 %/−21.4 %). Earlier: round 26 (11-20): the evaluator is refuted by measurement (§2) — bytecode built and equivalence-proven, sign-tested a no-win (the per-cell cost is kernel-bound, not traversal-bound); the chain edit's missing time was undo bookkeeping, and an evicted step now releases on later cheap commands (built-case edit −30 %, 8/8, p=0.0039; the gate's aggregate 443 ms). Earlier: round 25 (11-20): the 256 × 200 release soak's three findings are **fixed** with red-first regressions — two incremental-vs-full spill divergences in calc, and §3's suppressed-filter hidden rows, the same root cause as the seed-97 case, closed to its design question; the perf gate is locked at twice the 11-20 quiet pass and grew `mem_drift` and `save.repeat` (22 → 25 scenarios, all green); and the unmeasured workloads have numbers (performance.md). Earlier: round 23 closed the memory and performance line (§2): a 1M × 6 workbook is **0.884 GB** live / 0.683 GB reopened (2.90 GB before the round), the row side tables (144 → 72 MB), the band's number index (66 → 33 MB) and the journal (42 → 15 MB) taking the last steps; **measured against Excel 16 and WPS 12.1** on one 70 MB file (open 3.3 vs 8.0 / 10.7 s, recalc 0.75 vs 0.31 / 15.3 s, idle 246 vs 35 / 288 MB) with **OpenGL the Windows default** (183 MB lighter at the same 144 Hz); two recalculation changes took the 1M chain 0.85 → 0.75 s; and the soak found one reference bug (§6: a formula moved by Remove Duplicates kept its stale shape), fixed with its test. Earlier: the memory round (§2), three waves: byte accounting per part; the dependency graph compacted twice (dependents 478.2 → 142.6 MB, nodes 172 → 104.9, areas 201 → 125); the save build parallelised; formula **shape sharing** (2M formulas → 3 shapes, the per-cell tree deleted, `Formula` 48 B, `Node` 16 B); a **structural edit rewritten once per shape** (insert a row above 2M formulas 8.29 → 3.97 s, delete 8.61 → 3.59 s, rename a sheet 8.58 → 4.86 s); and an **undo that restores a paged store**, gated so it never costs the edit (a sort of a paged store used to take minutes and now takes the sheet back into memory). A 1M × 6 workbook is **2.90 → 0.971 GB** live (reopened 0.77 GB) and no scenario is slower: save 3.7 → 2.05 s, open 5.5 → 4.02 s, fill formulas 2.8 → 1.77 s, recalc 2.3 → 1.80 s, rebuild 1.7 → 1.12 s. Earlier: minor (11-14: the per-cell half of the performance round — `MODE` 2.66 s → 15 ms, `VLOOKUP` 2.9–4.9× and text `MATCH` 7.2×, wildcard `COUNTIF` 2.0×, grid paint 1.60 → 1.07 ms/frame, all in §2; and §3's filtered-sheet save bugs were found by a 150-seed soak. 11-13: the performance round (§2) and three save-fidelity bugs in filtered sheets found by the command-sequence soak (§3), one case left recorded there with a six-step repro; round 18: a real-world corpus run — **3,084 workbooks opened, 635 save/reopen with 0 mismatches, 16 files identical in Excel 16** — so #1 is met for beta; the pinned corpus remains for CI. Round 17: `.xls` **embedded charts, autoshapes and text boxes** are read — group kind and variants, series ranges, cached names, title, legend and the `msosptChart` anchor — and **verified in Excel 16** (five chart kinds; five shapes with their text, fill and line); §7 loses its charts and shapes items and is met for beta, leaving OLE objects and chart sheets as full scope. **RC4 is not an ECMA-376 Standard cipher**: [MS-OFFCRYPTO] 2.3.4.5 requires AES and Excel refuses a hand-made RC4 `.xlsx` at 40 and 128 bits, so "RC4 write" is really encrypted `.xls` output and waits for a `.xls` writer. No score change) · **Target:** Microsoft Excel (Microsoft 365); earlier: the accessibility check names every object without alternative text (WordArt and equations included) |
+> **18.5 → 5.5 MiB in 26 ms**, and the old file stays for the snapshots that still point into it). 12-01: **§2 — a whole-sheet Delete replaces the store instead of copying it** (Clear Contents over the used area collected every cell it meant to empty and wrote each back: **5.41 s** and a second copy of the cells on an 8,000 × 1,000 sheet of eight million cells; it now keeps only the blanks a format still needs and drops a plain store whole — **0.8 ms** wide, **10.3 ms** tall, **13.7 ms** under a bold style band — and the checkbox scan only runs when the workbook has a checkbox style). 11-30: **§4 — the date axis is editable** (`c:dateAx` modelled: `AxisOptions.date`, `base_time_unit` and the unit the major interval counts; read, written, renamed in place when a kept part is patched (`catAx` ↔ `dateAx` with every child kept), set from `chart.setAxis {dateAxis, majorTimeUnit}` and the Format pane's Date axis checkbox and Units list; the plot places its points by their dates, with ticks at the major unit and columns sized by the smallest gap, and **chart templates** (`.crtx`) save and apply, verified in Excel 16). 11-27: **§6 — every seed of the 11-27 soaks fixed (ten across the 200 × 200 and 300 × 200 runs), five defects**: a moved column re-bases its formulas, a full pass evicts only the cells an owner claims, a line edit on one sheet no longer moves another sheet's references, a spill reference reads its anchor, and an aggregate keeps reading a range after its first error (so a range that holds its own cell is `#CIRC!` even when an `#N/A` comes first). 11-27: **§6 the nine seeds of the 200 × 200 soak fixed, four defects** (`sheet.moveColumns` re-bases the formulas it moves; a full pass evicts only the cells the owner claims; a line edit on one sheet no longer moves another sheet's references — a `=SUM(J19:N25)` became `=SUM(J17:N23)`; a spill reference reads its anchor, so a chain made of one and its own anchor is circular for every member). Two of the findings recorded on the way were **retracted** by measurement: seed 44's "wrong value" was the foreign-sheet bug feeding it sample data, and the range it reads is empty. 11-27: **§4 — a chart data label carries its own typeface and italic**. 11-26: **§32 re-priced with the file half** — a 4M-cell bold rectangle is 483 ms and costs the file only +0.4 MB (deflate eats the styled blanks), so a range-level style buys latency and live memory, not bytes; the surfaces it touches are listed. 11-26: **§25 fixed — `data.subtotal` rebuilds the body once** (9.77 s → 0.35 s for a hundred groups over a million rows; the batch opens every total row, moves the formulas by one step map and recalculates once, so the command costs its own aggregation) 11-26: **§27 fixed — `FORECAST.ETS` answers any target** (Excel 16 gives 100.57/110.04/123.02/125.75 on the series where Cella said `#NUM!`; a whole column already worked, the target was the defect). 11-26: **§32 priced — the cap was right** — 0.4 s at 4M cells, 0.82 s at 8M, 1.52 s at 16M, and "select all, bold" already takes the line-style path (~20 ms); the refusal now says how many cells, the limit and the way round it, and the remaining fix is the range-level style (6–10 h). 11-26: **§30 — a right-to-left sheet costs what any sheet costs** — the mirror pass is 0.03 ms; the 2.4 ms was the shaped-text path, because an RTL paragraph sent every number through the shaper (5.01 → 1.48 ms), and a number run cannot be reordered. 11-26: **§3's data model survives a save** — Excel relates `xl/model/item.data` from the *workbook*, which the pass-through never looked at, so a Power Pivot model vanished without a warning (Excel 16: 6 model tables → 0; now 6) and the per-part allowance is 256 MiB. Earlier: 11-26: **§69 fixed** — a saved Solver model could not be re-saved over itself because the anchor of its own options row read as another formula's spill (`Sheet::spill_anchor` is `None` for an anchor); `cargo xtask ci` runs end to end again. Earlier: 11-26: **the flashing window was AMD's OpenGL driver** (§74, fixed): a crash dump named `atio6axx.dll`, DirectX 12 is the Windows default again (+213 MB), the backend is a setting with a crash fallback and the adapter is logged — [rendering.md](rendering.md). Earlier: 11-26: **a 112 MB archival workbook is no longer refused by the part-size guard** — the owner's file needed 619 MB in one part and 1.32 GB in all where the caps allowed 512 MB and 1 GB; the caps are 2 GiB and 4 GiB now and the message says what opens the data (§73). Earlier: round 92 (11-26): **a numeric range axis is a bucket SQL groups by** — the last computation on the report path that needed the scan, so for a model source every operation is the engine's now: refresh, value filters, Show Details (§72). Round 91: Show Details asks the engine (§71). Earlier: round 47 (11-24): the measuring round closed its last three holes — **every one of the 517 functions has a number** (the nine that answered with an error were bad calls, not broken functions; the `FORECAST.ETS` family now says on the page that it is fitted at the engine's 200,000-point cap) and **the thirty-one `ui` commands are priced per setting** (**§30**: a right-to-left sheet costs 2.97× the baseline scrolling frame) — and **§28's first knife landed**: `edit.clearAll` 9.13 s → **1.40 s** on a 1000-column sheet, 1.14 s → 311 ms on a million rows, because the store's per-cell removal was quadratic in a row's width. The shape ruler's "1.0 ms tall" row was a params bug (the optional `range` was skipped) and is corrected. Earlier: round 46 (11-23): **the shape ruler** entered three entries — **§28 `edit.clearAll` takes 9.13 s on a 1000-column sheet** (8,859× the same cells as a million rows; `edit.clearFormats` 3.21 s, `range.move` 14.48 s follow it) and **§29 saving a hundred sheets costs 18× the same cells in one** (23.72 s against 1.3 s) — and the per-command memory reading is attributable again (§26 is now the report's `undo` line). Earlier: round 45 (11-23): the round-44 memory reading was withdrawn and the `FORECAST.ETS` limit entered as §27. Earlier: round 27 (11-21): three sign-tested knives landed (§2) — the closure's second-dependent box (−18.4 % on the 2M-dirty edit), band-copy-tag pricing (−7.2 %), and the store's compare-before-write plus one-bit row find (−20.1 %/−21.4 %). Earlier: round 26 (11-20): the evaluator is refuted by measurement (§2) — bytecode built and equivalence-proven, sign-tested a no-win (the per-cell cost is kernel-bound, not traversal-bound); the chain edit's missing time was undo bookkeeping, and an evicted step now releases on later cheap commands (built-case edit −30 %, 8/8, p=0.0039; the gate's aggregate 443 ms). Earlier: round 25 (11-20): the 256 × 200 release soak's three findings are **fixed** with red-first regressions — two incremental-vs-full spill divergences in calc, and §3's suppressed-filter hidden rows, the same root cause as the seed-97 case, closed to its design question; the perf gate is locked at twice the 11-20 quiet pass and grew `mem_drift` and `save.repeat` (22 → 25 scenarios, all green); and the unmeasured workloads have numbers (performance.zh-CN.md). Earlier: round 23 closed the memory and performance line (§2): a 1M × 6 workbook is **0.884 GB** live / 0.683 GB reopened (2.90 GB before the round), the row side tables (144 → 72 MB), the band's number index (66 → 33 MB) and the journal (42 → 15 MB) taking the last steps; **measured against Excel 16 and WPS 12.1** on one 70 MB file (open 3.3 vs 8.0 / 10.7 s, recalc 0.75 vs 0.31 / 15.3 s, idle 246 vs 35 / 288 MB) with **OpenGL the Windows default** (183 MB lighter at the same 144 Hz); two recalculation changes took the 1M chain 0.85 → 0.75 s; and the soak found one reference bug (§6: a formula moved by Remove Duplicates kept its stale shape), fixed with its test. Earlier: the memory round (§2), three waves: byte accounting per part; the dependency graph compacted twice (dependents 478.2 → 142.6 MB, nodes 172 → 104.9, areas 201 → 125); the save build parallelised; formula **shape sharing** (2M formulas → 3 shapes, the per-cell tree deleted, `Formula` 48 B, `Node` 16 B); a **structural edit rewritten once per shape** (insert a row above 2M formulas 8.29 → 3.97 s, delete 8.61 → 3.59 s, rename a sheet 8.58 → 4.86 s); and an **undo that restores a paged store**, gated so it never costs the edit (a sort of a paged store used to take minutes and now takes the sheet back into memory). A 1M × 6 workbook is **2.90 → 0.971 GB** live (reopened 0.77 GB) and no scenario is slower: save 3.7 → 2.05 s, open 5.5 → 4.02 s, fill formulas 2.8 → 1.77 s, recalc 2.3 → 1.80 s, rebuild 1.7 → 1.12 s. Earlier: minor (11-14: the per-cell half of the performance round — `MODE` 2.66 s → 15 ms, `VLOOKUP` 2.9–4.9× and text `MATCH` 7.2×, wildcard `COUNTIF` 2.0×, grid paint 1.60 → 1.07 ms/frame, all in §2; and §3's filtered-sheet save bugs were found by a 150-seed soak. 11-13: the performance round (§2) and three save-fidelity bugs in filtered sheets found by the command-sequence soak (§3), one case left recorded there with a six-step repro; round 18: a real-world corpus run — **3,084 workbooks opened, 635 save/reopen with 0 mismatches, 16 files identical in Excel 16** — so #1 is met for beta; the pinned corpus remains for CI. Round 17: `.xls` **embedded charts, autoshapes and text boxes** are read — group kind and variants, series ranges, cached names, title, legend and the `msosptChart` anchor — and **verified in Excel 16** (five chart kinds; five shapes with their text, fill and line); §7 loses its charts and shapes items and is met for beta, leaving OLE objects and chart sheets as full scope. **RC4 is not an ECMA-376 Standard cipher**: [MS-OFFCRYPTO] 2.3.4.5 requires AES and Excel refuses a hand-made RC4 `.xlsx` at 40 and 128 bits, so "RC4 write" is really encrypted `.xls` output and waits for a `.xls` writer. No score change) · **Target:** Microsoft Excel (Microsoft 365); earlier: the accessibility check names every object without alternative text (WordArt and equations included) |
 
 Every known shortfall against Excel, one entry each, ranked by user impact (what blocks someone
 using Cella for real work first). This is the work list: pick from the top, check the open
@@ -456,7 +456,7 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   and `f9_ab.ps1`): open **2.69 s** against Excel 8.67 / WPS 10.86; edit **0.270 s** against 0.236 /
   16.36 — the honest "1.1x", not the 4.4x the old documents quoted; memory **WS 879 MB** against
   580 (1.5x) and **private 1,137 MB** against 530 (2.1x), ~110 MB lighter than the 11-21 build
-  (988 / 1,249) thanks to round 34. Details: docs/external-benchmark.md.
+  (988 / 1,249) thanks to round 34. Details: docs/performance.zh-CN.md.
 - **Landed (11-21, round 34): the formula text is no longer stored per cell — −108.1 MB.** A
   filled formula's text is `Shape::print_at(at)`, the invariant the shape work already pins, so
   `Formula` is **48 → 32 bytes** and `text` (`Option<Box<String>>`) exists only for a formula with
@@ -1583,8 +1583,8 @@ such a clear, where before it paid only for the dependents of the cleared cells.
 reading of "this sheet is empty now", and the case it costs is a workbook big enough that its other
 sheets' formulas are the work.
 
-**Evidence:** [performance-shapes.md](performance-shapes.md) and
-[performance.md](performance.md) §"Shape: rows are not the only axis".
+**Evidence:** [性能页](performance.zh-CN.md) and
+[performance.md](performance.zh-CN.md) §"Shape: rows are not the only axis".
 
 ### 29. Saving a hundred sheets — **the ruler measured JSON, not xlsx** (retracted 11-24)
 
@@ -1610,7 +1610,7 @@ same three workbooks and WPS 4.957 / 1.024 / 1.494 s: **Cella is faster than bot
 generator now pins the format, and a future hint whose alternatives change the work — not just a
 detail — has to be pinned the same way.
 
-**Evidence:** [performance-shapes.md](performance-shapes.md).
+**Evidence:** [性能页](performance.zh-CN.md).
 
 ### 30. A right-to-left sheet costs three frames for one — **fixed 11-26** (5.0 → 1.5 ms, 1.02×)
 
@@ -1639,11 +1639,11 @@ and no reversal touches it. Such a line is drawn unshaped even in an RTL paragra
 neutral can move — a space, a leading sign, a currency symbol, a percent, a bracket, Arabic-Indic
 digits — still goes to the shaper, and a left-to-right sheet is unchanged. Measured on the same
 harness (1M rows × 6 columns, 30 frames): scrolling **5.01 → 1.48 ms** against a 1.45 ms baseline
-(1.02×; the regenerated [performance-ui.md](performance-ui.md) reads 0.96×), still frame
+(1.02×; the regenerated [性能页](performance.zh-CN.md) reads 0.96×), still frame
 **1.23 → 0.92 ms**. Test: `numbers_need_no_shaping_even_in_a_right_to_left_paragraph` pins both sides
 (`1-2`, `1,234.56`, `2026-11-26` unshaped; `1 2`, `-1`, `$1`, `50%`, `(1)`, `١٢٣` shaped).
 
-**Evidence:** [performance-ui.md](performance-ui.md) §"What a view setting costs per frame".
+**Evidence:** [性能页](performance.zh-CN.md) §"What a view setting costs per frame".
 
 ### 31. `edit.find` materialises every match — **fixed 11-24** (was 3.5–5.7 s in eight million cells)
 
@@ -1665,7 +1665,7 @@ longer builds a 256,000-cell vector per band.
 **Behaviour change:** the single-hit result no longer carries `count`. That number was the total,
 which is the thing the early stop stops paying for; `all` still returns it.
 
-**Evidence:** [performance-shapes.md](performance-shapes.md).
+**Evidence:** [性能页](performance.zh-CN.md).
 
 ### 32. A rectangle of blanks past four million cells was refused — **fixed 11-27** (one band, 5M cells in ~1 ms)
 
@@ -1787,7 +1787,7 @@ renderer, the writer and `cell.get` expand lazily, instead of one style id per c
 6–10 h, with the surface list above and slices 2–5 left in `plan/STYLE-BANDS.md` (slice 1 and the
 save half of slice 3 are in). The probe prices whatever replaces it.
 
-**Evidence:** [performance-shapes.md](performance-shapes.md); `crates/engine/examples/format_range.rs`.
+**Evidence:** [性能页](performance.zh-CN.md); `crates/engine/examples/format_range.rs`.
 
 ### 33. Sorting a thousand-column sheet takes 1.94 s — **target met 11-24**
 
@@ -1809,7 +1809,7 @@ read 8–20 % slower than round 51's on the rows this change does not touch). Th
 took the sort's wide sheet from **1.81 → 0.83 s** without touching the sort. Excel is 0.146 s; what is
 left is the gather's remaining per-cell cost and the formula relabel for a body that holds formulas.
 
-**Evidence:** [performance-shapes.md](performance-shapes.md).
+**Evidence:** [性能页](performance.zh-CN.md).
 
 ### 34. Moving a block took 16 s — **target met 11-24** (was 15.9 s, now 1.11 s)
 
@@ -1850,7 +1850,7 @@ passes of the same code — nothing in this change touches the tall shape's eigh
 a 2 s target and Excel's 0.507 s. What is left of the wide move is the pasted cells' construction
 (~0.38 s), the store write (~0.32 s) and the changed list — not one read or one write of the block.
 
-**Evidence:** [performance-shapes.md](performance-shapes.md).
+**Evidence:** [性能页](performance.zh-CN.md).
 
 ### 35. `edit.copy` still formats a million cells to make the clipboard text (P, measured 11-24)
 
@@ -1870,7 +1870,7 @@ rows through the cursor that was walking the run stripes per cell. This is the p
 allocation-bound `String` per cell has measured 540, 944 and 557 ms in three passes of the same code,
 so its five-sample value is the one published.
 
-**Evidence:** [performance-shapes.md](performance-shapes.md).
+**Evidence:** [性能页](performance.zh-CN.md).
 
 ### 36. `edit.clearFormats` — **target met 11-24** (was 3.45 s, now 36 ms)
 
@@ -1888,7 +1888,7 @@ and `CELL("protect")` read one — so the run-level path is taken only when **no
 format**. A workbook that holds one keeps the cell-by-cell clear, which is still 1.8 s on a wide
 sheet; a test covers both paths.
 
-**Evidence:** [performance-shapes.md](performance-shapes.md).
+**Evidence:** [性能页](performance.zh-CN.md).
 
 ### 37. The command catalogue could not finish: `formulas.createFromSelection` ran for 20+ minutes — **fixed 11-24**
 
@@ -1912,7 +1912,7 @@ existing list, then the extend. Measured with the catalogue's own params: **698 
 rows (was: no answer), 54 ms at a hundred thousand. The document grows by **126.5 MB**, which is what
 a million defined names cost — that is the command's real price, not a bug.
 
-**The catalogue finishes**: 422 commands × 2 row counts × 2 scales, `docs/performance-commands.md`
+**The catalogue finishes**: 422 commands × 2 row counts × 2 scales, `docs/performance.zh-CN.md`
 redrawn. Test: ten thousand rows beside a label column create ten thousand names, and asking again
 creates none.
 
@@ -1941,7 +1941,7 @@ different cause, found a round later (`gaps` §39). Moving packed rows instead o
 still the guess for the write, and it is a page-format change.
 
 **Evidence:** a probe over `CellStore::set_row` (removed after the measurement) and
-[performance-shapes.md](performance-shapes.md).
+[性能页](performance.zh-CN.md).
 
 ### 39. A row walk asked the run stripes for every cell from the first run (P, found and fixed 11-24)
 
@@ -2037,7 +2037,7 @@ million cells. `LET`/`LAMBDA` over a whole column is not measured at all yet.
 
 **What:** over a million rows, `PIVOTBY` took **5.16 s**, `GROUPBY` **2.48 s**, `UNIQUE` **1.49 s**
 and `BYROW` **1.14 s** — the four dynamic-array functions a person uses to turn a data dump into a
-summary, and the four that `docs/performance-plan.md` ranked as P1's second knife.
+summary, and the four that `docs/performance.zh-CN.md` ranked as P1's second knife.
 
 **Why, for the three that group:** a row's key was a `String`. `row_key` spelled the row's values out
 as text — a length, a colon and the value, with text lowercased — and the map from a key to its rows
@@ -2174,7 +2174,7 @@ for the `*IFS` forms, so each path parses its own criterion.
 
 ### 45. A million-cell dynamic array pays for its **spill**, not its lift (P, measured 11-25; the plan's guess refuted)
 
-**What the plan said** (`performance-plan.md` item 10): "array lifting — `BITAND`/`BITOR`/`BITXOR`
+**What the plan said** (the internal performance plan, item 10): "array lifting — `BITAND`/`BITOR`/`BITXOR`
 243/246/240 ms at a million rows, ≈120 ns an element; the lifting is element-wise boxing; process it
 in blocks (SIMD-friendly) — ≤80 ms". So the next knife was supposed to be a tighter lift.
 
@@ -2410,7 +2410,7 @@ kind is priced before it is built.
 
 **What:** whether the row-major store should become columnar, to take the whole-column formulas under
 their 10.5 ns-a-cell floor. The full evaluation, with every number and the three shapes compared, is
-[performance-columnar.md](performance-columnar.md); this is the summary.
+[性能页](performance.zh-CN.md); this is the summary.
 
 **Measured:** a one-column fold costs **10.5 ns a cell** in the store today, a row-wise block 5.0, a
 contiguous `Vec<f64>` fold **2.2** and a row read out of eight contiguous columns **0.2** (eight
@@ -3671,7 +3671,7 @@ that moves once past the first total row and one that moves three times — the 
 per-group answer), `subtotal_bolds_the_total_rows_and_groups_the_rows_they_total`, the one-row-a-group
 case, and the two the command already had (one undo step, `header: false`).
 
-**Evidence:** [performance.md](performance.md) §"`data.subtotal`: one row insert per group".
+**Evidence:** [performance.md](performance.zh-CN.md) §"`data.subtotal`: one row insert per group".
 
 ### 26. `memory_report`'s undo line is not attributable to a command (P, 11-23)
 
@@ -3694,7 +3694,7 @@ band or page file counted twice, or the snapshot charging the base's bands. The 
 for `memory_report` should assert that two consecutive edits in one session are charged the same
 way. Then the catalogue can publish `undo` per command again. **Estimate:** 2–4 h to diagnose.
 
-**Evidence:** [performance.md](performance.md) §"What each command adds to the document" — the
+**Evidence:** [performance.md](performance.zh-CN.md) §"What each command adds to the document" — the
 parts dump that located the jump, and the table the fixed ruler now produces.
 
 ### 27. `FORECAST.ETS` refused every target inside the timeline — **fixed 11-26**
@@ -3719,8 +3719,8 @@ numbers, because the two optimisers fit the same series differently (that differ
 question, not this gap). Test: `a_target_inside_the_timeline_answers_the_models_value`, plus
 `documented_errors` now pins the in-sample value and the still-refused interval.
 
-**Evidence:** [performance-functions.md](performance-functions.md) and
-[performance.md](performance.md) §"The function catalogue".
+**Evidence:** [性能页](performance.zh-CN.md) and
+[performance.md](performance.zh-CN.md) §"The function catalogue".
 
 ## Revision history
 
@@ -3738,7 +3738,7 @@ question, not this gap). Test: `a_target_inside_the_timeline_answers_the_models_
 | 2026-11-26 | minor | §3 (data model): **kept now, measured in Excel 16.** Excel relates `xl/model/item.data` from the **workbook** (`xl/_rels/workbook.xml.rels`, `powerPivotData`); the pass-through only looked at a report's cache definition, found nothing and dropped the model with no warning — an 8.5 MB Microsoft sample's **6 model tables became 0** after a save. Both shapes are collected now, the per-part allowance is 256 MiB (was 64, which also dropped a 120 MB model: the new path carries it byte-identically in 1.73 s at 373 MB peak), and a model cache is named as one. Excel reads 6 tables and 4 pivot caches back from Cella's copy |
 | 2026-11-25 | minor | §53 (new, measured): the groupers' **own work is 27 ms** at a million rows (`prepare` 2, keys 15) — what costs 0.65–4 s is the evaluator building their arguments: each array argument is copied (24 MB twice a call), a whole-column `MOD` lift is **199 ms** against `BITAND`'s 88, and a text key column costs a second more than a numeric one at the same group count. The next knife is a grouper that streams from the store instead of materialising |
 | 2026-11-25 | minor | §52 (new, fixed): a pivot refresh **formatted every number to decide it had seen it** — `make_item` ran `display::format` and built a `String` key per record per axis field. The key is an enum now and the accumulators key by interned path ids: **`pivot.refresh` 889 → 384 ms at 1M (−57 %)**, 42 ms at 100k; budgets tightened to 600/80 ms. It also records that a sheet holds 1,048,576 rows (like Excel) and a `DataModel` source is carried but never recomputed — the product decision behind "several million rows" |
-| 2026-11-25 | minor | §51 (new, evaluation): column storage measured and sized — a contiguous Vec<f64> fold costs **2.2 ns/cell** against the store's 10.5 (4.8× ceiling; SUM ~6 ms), but a full column-major store is 70 public functions and 380 call sites with a wrong-number failure mode. The only shape worth a pilot is a per-column sidecar cache inside store.rs; recommendation: do not start it. [performance-columnar.md](performance-columnar.md) |
+| 2026-11-25 | minor | §51 (new, evaluation): column storage measured and sized — a contiguous Vec<f64> fold costs **2.2 ns/cell** against the store's 10.5 (4.8× ceiling; SUM ~6 ms), but a full column-major store is 70 public functions and 380 call sites with a wrong-number failure mode. The only shape worth a pilot is a per-column sidecar cache inside store.rs; recommendation: do not start it. [性能页](performance.zh-CN.md) |
 | 2026-11-25 | minor | §50 (new): inline numbers refuted before they were built — 
 ead_probe runs the two chains (payload → number table against the number in the payload slot) and both cost **2.3 ns a cell**: a band's table is a few hundred entries, always in L1, so the load is free. The corrected attribution: of a 10.5 ns column read, 2.3 is the chain, 1.4 the kind run, 1.1 the formula test, and **8–9 is the row walk itself** |
 | 2026-11-25 | minor | §49 (fixed): a spill is **one array at its anchor** now, not a BTreeMap entry a cell — =A2:A (1M, spills) **142 → 77 ms**, BITAND 247 → 173, and on the page DROP 749 → **574**, CHOOSECOLS 267 → **150**, TOCOL 139 → 96, VSTACK 189 → 139, SORT 255 → 207, HSTACK 331 → 284, MAP 423 → 335. Sixty reader sites moved to Sheet::spilled/spilled_in; no function that does not spill moved |

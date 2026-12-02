@@ -1,5 +1,5 @@
 # Cella performance budgets — `cargo xtask perf` fails when a scenario is slower than its
-# budget. What each scenario measures is in docs/performance.md.
+# budget. What each scenario measures is in docs/performance.zh-CN.md.
 #
 # Recorded with `cargo xtask perf --update` (best of three passes × 2, never below 1 ms) on the
 # dev machine, release build: a scenario must be TWICE as slow as this to fail. A slower or shared

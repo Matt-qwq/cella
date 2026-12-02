@@ -28,7 +28,7 @@
 //!   instead of argued about.
 //!
 //! It is deliberately **not** part of `cargo xtask ci`: a release build of the engine is not part
-//! of the per-commit gate. See docs/performance.md.
+//! of the per-commit gate. See docs/performance.zh-CN.md.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -37,7 +37,7 @@ use std::process::Stdio;
 /// not a copy of one noisy sample. 2x: a loaded pass on the dev machine (three agents building at
 /// once) reached 1.5x the quiet number, so this is the smallest round value that keeps the gate
 /// honest about *noise* — it fails on a real regression (2x and worse), and the recorded table in
-/// docs/performance.md is what shows smaller deltas.
+/// docs/performance.zh-CN.md is what shows smaller deltas.
 const HEADROOM: f64 = 2.0;
 /// No recorded budget is tighter than this: scenarios that finish in microseconds are all noise,
 /// and a 0.2 ms budget would flap on a loaded machine.
@@ -91,7 +91,7 @@ pub enum Verdict {
 
 const HEADER: &str = "\
 # Cella performance budgets — `cargo xtask perf` fails when a scenario is slower than its
-# budget. What each scenario measures is in docs/performance.md.
+# budget. What each scenario measures is in docs/performance.zh-CN.md.
 #
 # Recorded with `cargo xtask perf --update` (best of three passes × 2, never below 1 ms) on the
 # dev machine, release build: a scenario must be TWICE as slow as this to fail. A slower or shared

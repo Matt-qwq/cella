@@ -32,8 +32,8 @@ none of them "just this once".
 3. **Performance gate:** `cargo xtask perf` against `xtask/perf-budgets.txt` (release build,
    100k and 1M rows). It is deliberately outside `ci`; a budget is 2× a quiet pass, so a failure
    means a real regression, not noise.
-4. **Performance report:** `cargo xtask perf-report` rewrites `docs/performance-report.md` and
-   `docs/performance-report.zh-CN.md` (it embeds `docs/external-benchmark.md`), then commit them.
+4. **Performance report:** `cargo xtask perf-report` rewrites `docs/performance.zh-CN.md` and
+   `docs/performance.zh-CN.md` (it embeds `docs/performance.zh-CN.md`), then commit them.
    The docs link these pages, so a release with stale numbers ships a wrong comparison.
 5. **Build:** `cargo build --release -p cella -p cella-cli`.
 6. **Package:** the platform script — `packaging/windows/package.ps1 -Arch x64`,
@@ -262,4 +262,4 @@ Everything else is local: macOS, Linux, Flatpak and FreeBSD packaging are the sc
 `packaging/`, run by the distributor.
 - Locally: `cargo xtask ci` (fmt, clippy, tests, assets, layers, wasm, parity check).
 - Before tagging: `cargo xtask perf` — the performance gate against `xtask/perf-budgets.txt`
-  (release build at 100k and 1M rows; it is not part of `ci`; see [performance.md](performance.md)).
+  (release build at 100k and 1M rows; it is not part of `ci`; see [performance.md](performance.zh-CN.md)).

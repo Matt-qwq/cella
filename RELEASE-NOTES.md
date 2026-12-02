@@ -16,9 +16,9 @@ that recalculates two million formulas takes **0.4 s instead of 0.9 s**.
 | Working set | 1.05 GB | **0.59 GB** | 0.99 GB |
 
 Method, the GridCraft v0.19.1 comparison and what is *not* measured:
-[`docs/external-benchmark.md`](docs/external-benchmark.md),
-[`docs/performance-report.md`](docs/performance-report.md)
-([中文](docs/performance-report.zh-CN.md)).
+[`docs/performance.zh-CN.md`](docs/performance.zh-CN.md),
+[`docs/performance.zh-CN.md`](docs/performance.zh-CN.md)
+([中文](docs/performance.zh-CN.md)).
 
 ## Installing
 

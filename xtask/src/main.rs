@@ -57,34 +57,34 @@ commands:
   perf [--update] [--rows=N,N] [--scenario=ID,...] [--repeat=N] [--budgets=PATH] [--scale=F]
   bench-commands [--rows=N,N] [--repeat=N] [--only=ID,...] [--out PATH]
                   time every registered command once, at 100k and 1M rows, with its params near the
-                  cursor and over the whole used area; write docs/performance-commands.md
-                  (release, minutes — NOT part of `ci`; see docs/performance.md)
+                  cursor and over the whole used area; write xtask/bench-commands.md
+                  (release, minutes — NOT part of `ci`; see docs/performance.zh-CN.md)
   bench-coverage [--check] [--write]
                   the ledger xtask/bench-coverage.txt: where each command's cost is observed
                   (--check fails on an unclassified command; a step of `ci`)
   bench-ui [--rows=N] [--frames=N] [--out PATH]
                   the frame-time ruler: one repaint of the whole window at 1M rows, offscreen,
-                  no GPU; writes docs/performance-ui.md and fails over budget
+                  no GPU; writes target/performance/frames.md and fails over budget
                   (release, minutes the first time — NOT part of `ci`)
   bench-functions [--rows=N,N] [--repeat=N] [--only=NAME,...] [--out PATH] [--json-out PATH]
                   [--from PATH] | --check
                   time every registered worksheet function once, at 100k and 1M rows, with its
                   arguments near the cursor and over the whole column; write
-                  docs/performance-functions.md (release, seconds — NOT part of `ci`); `--check`
+                  target/performance/functions.md (release, seconds — NOT part of `ci`); `--check`
                   verifies xtask/bench-functions.txt names every registered function (a step
                   of `ci`)
   bench-shapes [--only=ID,...] [--out PATH] [--json-out PATH] [--from PATH]
                   the shape ruler: the same commands on three eight-million-cell workbooks (a
                   million rows × 8 columns, a thousand columns × 8k rows, a hundred sheets ×
-                  10k rows); writes docs/performance-shapes.md
+                  10k rows); writes target/performance/shapes.md
                   (release, a couple of minutes — NOT part of `ci`)
-  perf-report     write docs/performance-report.md from the scenario gate and the live-heap example
+  perf-report     refresh the gate section of docs/performance.zh-CN.md from the scenario gate
                   the performance gate: run crates/engine/examples/perf.rs in release at 100k and
                   1M rows and compare it with xtask/perf-budgets.txt, plus the mem_drift soak and
                   the save.repeat micro-benchmark as their own release subprocesses
                   (--update records the current
                   numbers; CELLA_PERF_SCALE slackens every budget for a slower machine).
-                  NOT part of `ci` — run it before a release (see docs/performance.md)
+                  NOT part of `ci` — run it before a release (see docs/performance.zh-CN.md)
   version [set X.Y.Z[-pre]]
                   print or set the workspace version ([workspace.package] in Cargo.toml)
   stats [--exact] count tests and lines per crate (--exact: ask the test harness via `-- --list`)

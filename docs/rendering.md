@@ -105,7 +105,7 @@ Measured on 2026-11-26 on one Windows machine (an AMD Radeon RX 9070 GRE, 31 GB 
 The idle window was audited earlier (2026-11-18, 70 MB workbook, on a hidden desktop so nothing was
 put in front of anyone): 317 MB on DirectX 12, 240 on Vulkan and 173 on OpenGL, and DirectX 12 and
 OpenGL paint at the same cost (1.41 against 1.38 ms a frame) — the numbers behind OpenGL having been
-the default for a week (see [performance.md](performance.md) § "The idle window").
+the default for a week (see [performance.md](performance.zh-CN.md) § "The idle window").
 
 ## Why DirectX 12, when OpenGL is faster and lighter here
 

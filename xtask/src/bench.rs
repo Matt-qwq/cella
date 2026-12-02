@@ -1,7 +1,7 @@
 //! The measuring side's two ledgers.
 //!
 //! `cargo xtask bench-commands` runs `crates/engine/examples/bench_commands.rs` in release and
-//! writes `docs/performance-commands.md`: **one row per registered command**, at 100,000 and
+//! writes `xtask/bench-commands.md`: **one row per registered command**, at 100,000 and
 //! 1,000,000 rows, with its parameters pointed both near the cursor and over the whole used area.
 //! `cargo xtask perf` prices fifteen scenarios; this prices the command surface — the point of
 //! "every operation, every feature, should be observable" is that no command is a blank.
@@ -20,7 +20,7 @@ use std::process::{Command, Stdio};
 /// Where a command's cost is observed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
-    /// A number in `docs/performance-commands.md` (or, for a command the gate's scenarios cover
+    /// A number in `xtask/bench-commands.md` (or, for a command the gate's scenarios cover
     /// better, in `xtask/perf-budgets.txt`).
     Bench,
     /// Frame time: scrolling, repainting, a dialog. Not throughput, and not this bench's.
@@ -119,7 +119,7 @@ pub fn render(header: &str, entries: &[Entry]) -> String {
 
 /// Everything wrong with the ledger, as messages that say what to do about it.
 ///
-/// `priced` is the set of ids `docs/performance-commands.md` carries a number for (`None` when the
+/// `priced` is the set of ids `xtask/bench-commands.md` carries a number for (`None` when the
 /// catalogue page has not been generated yet — then the `bench` cross-check is skipped, the way
 /// `parity` skips until its page exists).
 pub fn check(entries: &[Entry], registered: &[&str], priced: Option<&BTreeSet<String>>) -> Vec<String> {
@@ -143,7 +143,7 @@ pub fn check(entries: &[Entry], registered: &[&str], priced: Option<&BTreeSet<St
             // stale and the line belongs in `bench`. (A stale excuse is how a ledger stops being
             // read: it is the one direction the other checks cannot see.)
             Class::Excuse if priced.is_some_and(|priced| priced.contains(&e.id)) => problems.push(format!(
-                "`{}` is excused (\"{}\") but docs/performance-commands.md now has a usable \
+                "`{}` is excused (\"{}\") but xtask/bench-commands.md now has a usable \
                      number for it — change the line to `bench`",
                 e.id, e.reason
             )),
@@ -152,7 +152,7 @@ pub fn check(entries: &[Entry], registered: &[&str], priced: Option<&BTreeSet<St
                     && !priced.contains(&e.id)
                 {
                     problems.push(format!(
-                        "`{}` says `bench` but docs/performance-commands.md has no usable number for \
+                        "`{}` says `bench` but xtask/bench-commands.md has no usable number for \
                          it — price it there (or in `crates/engine/examples/perf.rs`, then regenerate \
                          the page), or say where its cost is observed",
                         e.id
@@ -320,7 +320,7 @@ pub struct Facts<'a> {
     pub machine: String,
 }
 
-/// `docs/performance-commands.md`: the header, the slowest commands, then every command's row.
+/// `xtask/bench-commands.md`: the header, the slowest commands, then every command's row.
 pub fn render_catalogue(f: &Facts, c: &Catalogue) -> String {
     let mut s = String::new();
     s += "# Command timing catalogue\n\n";
@@ -786,7 +786,7 @@ fn git(root: &Path, args: &[&str]) -> Result<String, String> {
 
 /// `cargo xtask bench-commands [--rows=N,N] [--repeat=N] [--only=ID,...] [--out PATH] [--json-out PATH] [--from PATH]`
 pub fn run_commands(root: &Path, args: &[&str]) -> Result<(), String> {
-    let mut out: PathBuf = root.join("docs/performance-commands.md");
+    let mut out: PathBuf = root.join("xtask/bench-commands.md");
     let mut json_out: Option<PathBuf> = None;
     let mut from: Option<PathBuf> = None;
     let mut extra: Vec<String> = Vec::new();
@@ -856,7 +856,7 @@ pub fn run_commands(root: &Path, args: &[&str]) -> Result<(), String> {
 /// `cargo xtask bench-functions [--rows=N,N] [--repeat=N] [--only=NAME,...] [--out PATH]
 /// [--json-out PATH] [--from PATH]`, or `--check` for the call table's completeness.
 pub fn run_functions(root: &Path, args: &[&str]) -> Result<(), String> {
-    let mut out: PathBuf = root.join("docs/performance-functions.md");
+    let mut out: PathBuf = root.join("target/performance/functions.md");
     let mut json_out: Option<PathBuf> = None;
     let mut from: Option<PathBuf> = None;
     let mut extra: Vec<String> = Vec::new();
@@ -1094,7 +1094,7 @@ pub fn render_shapes(f: &Facts, c: &ShapeCatalogue) -> String {
 
 /// `cargo xtask bench-shapes [--only=ID,...] [--out PATH] [--json-out PATH] [--from PATH]`
 pub fn run_shapes(root: &Path, args: &[&str]) -> Result<(), String> {
-    let mut out: PathBuf = root.join("docs/performance-shapes.md");
+    let mut out: PathBuf = root.join("target/performance/shapes.md");
     let mut json_out: Option<PathBuf> = None;
     let mut from: Option<PathBuf> = None;
     let mut extra: Vec<String> = Vec::new();
@@ -1175,10 +1175,10 @@ const HEADER: &str = "\
 # `cargo xtask bench-coverage --check` (a step of `cargo xtask ci`) fails when a registered
 # command has no line here, when a line names no registered command, when a command has two
 # lines, when a line still says `todo`, or when a line says `bench` but
-# docs/performance-commands.md has no number for it.
+# xtask/bench-commands.md has no number for it.
 #
 # One line per registered command, three choices:
-#   bench           a number in docs/performance-commands.md (or, where a scenario prices it
+#   bench           a number in xtask/bench-commands.md (or, where a scenario prices it
 #                   better, in xtask/perf-budgets.txt)
 #   ui              frame time, not throughput — the UI bench is the ruler for it (not built yet)
 #   excuse: <why>   nothing to price, and why
@@ -1189,10 +1189,10 @@ const HEADER: &str = "\
 
 /// `cargo xtask bench-ui [--rows=N] [--frames=N] [--out PATH]`: the frame-time ruler, independent
 /// of the throughput gate. Runs `crates/ui-egui/examples/frame_time.rs` in release (it renders the
-/// whole window offscreen with no GPU) and writes `docs/performance-ui.md`; a phase whose median is
+/// whole window offscreen with no GPU) and writes `target/performance/frames.md`; a phase whose median is
 /// over its budget fails the run, so the page and the check are one artefact.
 pub fn run_ui(root: &Path, args: &[&str]) -> Result<(), String> {
-    let mut out: PathBuf = root.join("docs/performance-ui.md");
+    let mut out: PathBuf = root.join("target/performance/frames.md");
     let mut rows = 1_000_000usize;
     let mut frames = 30usize;
     let mut it = args.iter();
@@ -1281,7 +1281,7 @@ pub fn run_ui(root: &Path, args: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-/// `docs/performance-ui.md` from the example's own numbers.
+/// `target/performance/frames.md` from the example's own numbers.
 fn render_ui(f: &Facts, doc: &serde_json::Value) -> String {
     let rows = doc.get("rows").and_then(serde_json::Value::as_u64).unwrap_or(0);
     let frames = doc.get("frames").and_then(serde_json::Value::as_u64).unwrap_or(0);
@@ -1471,7 +1471,7 @@ pub fn run_coverage(root: &Path, args: &[&str]) -> Result<(), String> {
         if problems.len() > 40 {
             msg += &format!("\n  … and {} more", problems.len() - 40);
         }
-        msg += "\n\nWhere a command's cost is observed: `bench` (docs/performance-commands.md), `ui` \
+        msg += "\n\nWhere a command's cost is observed: `bench` (xtask/bench-commands.md), `ui` \
                 (frame time) or `excuse: why`. `cargo xtask bench-coverage --write` adds the lines \
                 that are missing.";
         return Err(msg);
@@ -1498,13 +1498,13 @@ fn header_of(text: &str) -> String {
     out
 }
 
-/// The ids `docs/performance-commands.md` carries a *usable* number for; empty when the page is
+/// The ids `xtask/bench-commands.md` carries a *usable* number for; empty when the page is
 /// missing. A row whose every configuration was turned down appears in the page twice — once in
 /// the table, once under "No number yet" — and only the second list counts against it.
 fn catalogue_ids(root: &Path) -> BTreeSet<String> {
     let mut every = BTreeSet::new();
     let mut unpriced = BTreeSet::new();
-    let Ok(text) = std::fs::read_to_string(root.join("docs/performance-commands.md")) else {
+    let Ok(text) = std::fs::read_to_string(root.join("xtask/bench-commands.md")) else {
         return every;
     };
     let mut section = String::new();
