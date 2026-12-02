@@ -28,7 +28,13 @@ fn harness() -> Harness {
             app.logic(&ui.ctx().clone());
             app.ui(ui);
         },
-        SheetApp::new(s, Default::default()),
+        {
+            // The tests read what the grid painted from its text shape; the subpixel path paints
+            // quads into its own atlas instead (see `cella_ui_egui::lcd`).
+            let mut app = SheetApp::new(s, Default::default());
+            app.ui.subpixel_text = false;
+            app
+        },
     );
     // The machine's font catalog is scanned in the background (see fonts::start_scan); when it
     // lands, the font set is rebuilt and one pass paints nothing. Give the harness enough passes
@@ -365,7 +371,13 @@ fn the_format_cells_font_tab_shows_the_cells_style_and_applies_what_is_ticked() 
             app.logic(&ui.ctx().clone());
             app.ui(ui);
         },
-        SheetApp::new(s, Default::default()),
+        {
+            // The tests read what the grid painted from its text shape; the subpixel path paints
+            // quads into its own atlas instead (see `cella_ui_egui::lcd`).
+            let mut app = SheetApp::new(s, Default::default());
+            app.ui.subpixel_text = false;
+            app
+        },
     );
     h.run_steps(4);
     open_format_cells(&mut h);

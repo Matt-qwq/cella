@@ -1030,6 +1030,7 @@ dependencies = [
  "skrifa",
  "sys-locale",
  "toml",
+ "vello_cpu",
  "web-sys",
  "zbus",
 ]

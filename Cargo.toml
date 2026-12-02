@@ -70,6 +70,10 @@ sys-locale = "0.3"
 # Font parser egui's epaint uses; the UI validates system font files with it before handing them
 # to egui, which panics on a file it can't parse. Same version as epaint's, so no second copy.
 skrifa = { version = "0.44", default-features = false, features = ["std"] }
+# The CPU path rasterizer epaint draws its own glyph atlases with. Same version and the same
+# features as epaint's, so the subpixel text path costs no second copy of it (and pulls no
+# feature of its own in, e.g. the PNG encoder).
+vello_cpu = { version = "0.1", default-features = false, features = ["std", "u8_pipeline", "f32_pipeline"] }
 # Real font bytes for tests (Ubuntu Light, compiled into epaint).
 epaint_default_fonts = "0.36"
 

@@ -42,6 +42,7 @@ fn main() {
     let mut scale = 1.0f32;
     let mut soft = false;
     let mut bold = false;
+    let mut subpixel = true;
     // An explicit coverage gamma, for A/B-ing one against the other without a rebuild per value.
     let mut gamma: Option<f32> = None;
     // The row height the sheet uses: 32 for the contact sheet, the sheet's default (20) to see what
@@ -56,6 +57,7 @@ fn main() {
                 scale = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(1.0);
             }
             "--soft" => soft = true,
+            "--no-subpixel" => subpixel = false,
             "--bold" => bold = true,
             "--gamma" => {
                 i += 1;
@@ -122,6 +124,7 @@ fn main() {
     // and the context option together keeps the very first frame consistent.
     harness.state_mut().ui.soft_text = soft;
     harness.state_mut().ui.bold_text = bold;
+    harness.state_mut().ui.subpixel_text = subpixel;
     cella_ui_egui::theme::apply_text_transfer(&harness.ctx, scale, soft, bold);
     if let Some(gamma) = gamma {
         use egui::epaint::image::FontColorTransferFunction as Transfer;

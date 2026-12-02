@@ -32,6 +32,7 @@ fn main() {
     let mut language: Option<String> = None;
     let mut hf_edit: Option<String> = None;
     let mut wait_fonts = false;
+    let mut subpixel = true;
     let mut out = "snapshot.png".to_string();
     let mut i = 0;
     while i < args.len() {
@@ -51,6 +52,8 @@ fn main() {
                 }
             }
             "--fonts" => wait_fonts = true,
+            // A/B: the same sheet with epaint's own grayscale glyph atlas.
+            "--no-subpixel" => subpixel = false,
             "--scale" => {
                 i += 1;
                 scale = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(2.0);
@@ -143,6 +146,7 @@ fn main() {
                 let mut app = SheetApp::new(session, Default::default());
                 app.ui.dark = dark;
                 app.ui.high_contrast = high_contrast;
+                app.ui.subpixel_text = subpixel;
                 if let Some(l) = language {
                     app.ui.language = l;
                 }
@@ -191,7 +195,20 @@ fn main() {
     }
     let img = harness.render().expect("render");
     img.save(&out).expect("save png");
-    eprintln!("wrote {out} ({}x{})", img.width(), img.height());
+    let lcd = harness.state().lcd.stats();
+    eprintln!(
+        "wrote {out} ({}x{}) -- subpixel text: {}, atlas {} KiB ({} texels, {} inked), {} patches, {} glyphs rasterized, {} quads this frame, {} fallbacks",
+        img.width(),
+        img.height(),
+        if harness.state().ui.subpixel_text { "on" } else { "off" },
+        lcd.bytes / 1024,
+        lcd.texels,
+        lcd.used,
+        lcd.patches,
+        lcd.rasterized,
+        lcd.drawn,
+        lcd.fallbacks
+    );
 }
 
 /// Presses a selected chart's resize handle and moves the pointer, leaving the drag in progress:

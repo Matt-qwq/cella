@@ -27,6 +27,7 @@ pub mod i18n;
 pub mod icons;
 pub mod keymap;
 pub mod keytips;
+pub mod lcd;
 pub mod outline;
 pub mod panes;
 pub mod paper_view;
@@ -87,6 +88,14 @@ pub struct UiState {
     /// stems read a fraction of a pixel fatter — for people who find the default text thin on a
     /// 100 % display. Off by default.
     pub bold_text: bool,
+    /// Subpixel (LCD / ClearType) cell text: each glyph rasterized on a subpixel grid -- three
+    /// samples per device pixel column, one per colour channel -- and blended per channel over the
+    /// cell's own fill, so a stem lands on whole pixels and a diagonal keeps the fringe ClearType
+    /// has. It needs a flat background behind the text, which the grid always has; a rotated cell,
+    /// a wrapped paragraph, overflowing text or a data bar keeps the grayscale path. On by default
+    /// where it can be used ([crate::lcd]); a preference so it can be compared side by side.
+    #[serde(default = "on_by_default")]
+    pub subpixel_text: bool,
     pub recent: Vec<String>,
     /// One-shot keytip request for a ribbon control: set when a keytip action resolves to
     /// [`keytips::Action::Control`], consumed (and cleared) by the control's render site.
@@ -167,12 +176,18 @@ impl Default for UiState {
             reduce_motion: false,
             soft_text: false,
             bold_text: false,
+            subpixel_text: true,
             recent: vec![],
             keytip_invoke: None,
             language: i18n::Language::En,
             interface_scale: 100,
         }
     }
+}
+
+/// The default for a persisted switch that is on unless it was saved off.
+fn on_by_default() -> bool {
+    true
 }
 
 impl UiState {
@@ -368,6 +383,9 @@ pub struct SheetApp {
     /// reordering) is produced, measured and mapped to caret positions. Shared with the engine's
     /// AutoFit measure, so the width AutoFit fits and the width the grid paints are one number.
     pub text: std::sync::Arc<text::GridText>,
+    /// The subpixel (LCD) text atlas: the grid's one-line cell text is rasterized on a subpixel
+    /// grid and composited per channel over the cell's own fill ([crate::lcd]).
+    pub lcd: lcd::LcdText,
     pub perf: Perf,
     pub fonts_ready: bool,
     fonts_set: bool,
@@ -479,6 +497,7 @@ impl SheetApp {
             },
             perf: Perf::default(),
             text: std::sync::Arc::new(text::GridText::new()),
+            lcd: lcd::LcdText::new(),
             fonts_ready: false,
             fonts_set: false,
             fonts_bound: Vec::new(),
@@ -938,6 +957,11 @@ impl SheetApp {
             "options.boldText" => {
                 self.ui.bold_text = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.bold_text);
                 Ok(json!({"on": self.ui.bold_text}))
+            }
+            // Subpixel cell text: three-phase coverage per channel instead of one grayscale alpha.
+            "options.subpixelText" => {
+                self.ui.subpixel_text = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.subpixel_text);
+                Ok(json!({"on": self.ui.subpixel_text}))
             }
             "view.interfaceScale" => {
                 // `{"percent": 125}` or `{"percent": "auto"}`; out-of-range values are clamped.
@@ -1595,6 +1619,9 @@ impl SheetApp {
 
     /// Per-frame logic (control channel, screenshots). Call before `ui`.
     pub fn logic(&mut self, ctx: &egui::Context) {
+        // A new frame for the subpixel text atlas: forget the last frame's counters, and drop the
+        // atlas if the patches from the last one filled it (nothing it holds has been drawn yet).
+        self.lcd.begin_frame();
         // A display or interface-scale change changes how dense the glyph rasterization is, and
         // the coverage curve follows it; the smooth-text switch changes hinting and the curve
         // outright. Either re-applies the text options, and egui rebuilds its atlas for them.

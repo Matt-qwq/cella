@@ -1,6 +1,6 @@
 # UI parity
 
-> **Last reviewed:** 2026-11-16 · **Last updated:** 2026-11-16 · **Change:** minor (the accessibility check lists every object without alternative text — WordArt and equations included — with the reason and the accessible name a screen reader reads; a WordArt now prints its outline and drop shadow. Earlier: a timeline’s selected range handles drag on the sheet, one undo step)
+> **Last reviewed:** 2026-12-02 · **Last updated:** 2026-12-02 · **Change:** minor (the accessibility check lists every object without alternative text — WordArt and equations included — with the reason and the accessible name a screen reader reads; a WordArt now prints its outline and drop shadow. Earlier: a timeline’s selected range handles drag on the sheet, one undo step)
 
 Interaction, controls and feel, against Excel. Part of [target-app-parity.md](target-app-parity.md).
 **UI/UX fidelity: ~55% ready, 50–80 h** (estimated). Ribbon command coverage is measured
@@ -331,6 +331,29 @@ Pixel comparison against Excel screenshots hasn't been run since M1; fonts depen
 (no Calibri; Carlito would match metrics, #29, #4, #168 for weights); icons are Cella's own
 by rule and will never match Office's, by design.
 
+Grid cell text is drawn in **subpixel (LCD) coverage**, the way ClearType draws: three samples per
+device pixel column -- one per colour channel -- composited over the cell's own fill, with the glyph
+origin snapped to a whole pixel so a hinted stem lands on one column and reads solid at 100 %. The
+quads go through epaint's own painter (no custom shader, no callback), so clip rects, layer order,
+the screenshot tests and the browser build are unaffected. Implementation:
+@@crates/ui-egui/src/lcd.rs@@; the comparison strip is
+@@cargo run -p cella-ui-egui --example lcd_strip -- [--no-subpixel] out.png@@.
+
+Measured 2026-12-02, @@cargo run --release -p cella-ui-egui --example frame_time -- --rows=1000000
+--frames=30 --no-configs@@ (median of 30 frames a phase, 1440x900 pt, one million rows), against the
+same command with @@--no-subpixel@@: a scrolling frame 1.500 -> 1.701 ms, a jump to a new band
+1.465 -> 1.751 ms, idle 0.794 -> 0.952 ms, typing 0.980 -> 1.150 ms -- **+0.16 to +0.29 ms a
+frame**, inside the frame budgets. The atlas is 1 MiB (1024x256 RGBA) and holds 261 patches for the
+sales sample; ink over that sample's grid is **3.6 % heavier** than the grayscale path
+(8.73 M -> 9.04 M on @@sum(255 - min(r,g,b))@@), and the share of inked pixels carrying a colour
+fringe is 95.9 %, against 90.9 % for the same words copied out of WPS 12.1 -- the same ClearType
+signature.
+
+What stays on the grayscale atlas: row and column headers, wrapped and rotated cells, text that
+overflows into a neighbour, a cell with a data bar or a conditional-format icon behind its text, a
+mixed-script cell, and the browser build. @@options.subpixelText: false@@ switches the whole grid
+back.
+
 ## Work (50–80 h)
 
 Key tips done · remaining shortcuts with their features 2–4 · keyboard context menus done, Quick Analysis 5–8 · Page Layout view
@@ -341,6 +364,7 @@ scrollbar bugs 2–4 · pixel/feel pass against observed Excel 7–12.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-02 | minor | **Subpixel (LCD) grid text**: cell text is rasterized on a subpixel grid (three samples per device pixel column, one per colour channel) and composited per channel over the cell's own fill, with the glyph origin snapped to a whole device pixel -- ClearType's edge definition at 100 %, on epaint's own painter (no custom shader, so clip rects, layer order, the screenshot tests and the browser build are untouched). +0.16 to +0.29 ms a frame on a million-row sheet (scrolling 1.500 -> 1.701 ms), a 1 MiB atlas, +3.6 % ink over the sales sample; @@options.subpixelText: false@@ keeps the old path. Headers, wrapped/rotated cells, overflowing text and cells with a data bar behind the text stay grayscale |
 | 2026-11-16 | major | **Upstream-adoption round**: **WordArt** (`insert.wordArt`, `wordArt.set`, ten presets painted in code, `NW` keytip, in-place text edit through the shape text editor, `ShapeFormat::text_shadow`); **form controls** (buttons, sliders, spin buttons painted above every object, a click runs the button's action through the macro policy, a drag follows the slider, the arrows step a spin button; `control.{assign,format,list,press,setValue}` and `insert.{button,slider,spinButton}`); the ribbon's painted icon, toggle and split buttons now carry an accessible name and a pressed state (`WidgetInfo::selected`) instead of an anonymous click rectangle, which also makes them addressable by UI tests; clicking the horizontal alignment a cell already has no longer falls back to General (Excel leaves it). Undo gained grouping, so a script run of N steps is one undo |
 | 2026-11-16 | minor | The accessibility check's object list covers **WordArt and equations** and names every object that carries text by that text (`accessibleName`): a WordArt is "WordArt 5" with its words as its name, an equation is named by its linear source, and each entry carries the reason it is listed and gets a line in the dialog. Test: a WordArt, a shape and an equation without alt text, then with it |
 | 2026-11-02 | minor | Word-wrapped cells shape line by line (`GridText::wrap`: per-paragraph cluster measure, breaks at spaces/hyphens/CJK, then each line shaped; per-line alignment and the RTL General flip) and chart labels are shaped with the shaped measure driving the layout. Printable ASCII wrapped text keeps epaint's wrap bit for bit. Text boxes and rotated wrap jobs remain |

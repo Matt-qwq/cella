@@ -148,13 +148,20 @@ struct ChainFace {
     source: usize,
     bytes: std::sync::Arc<[u8]>,
     index: u32,
+    /// Which printable ASCII characters this face maps: bit `c - 0x20` for `c` in 0x20..=0x7E.
+    /// Picking the face for a line of ASCII is then one `u128` test instead of a `cmap` parse per
+    /// face per cell, which is what the paint path measured.
+    ascii: u128,
 }
 
 /// The faces one role family resolves to, and the font definitions they were read from.
 struct Role {
     /// Hash of the chain's `(key, Arc, index)`, so a font rebuild re-reads the files.
     signature: u64,
-    faces: Vec<ChainFace>,
+    faces: std::sync::Arc<Vec<ChainFace>>,
+    /// The pass this chain was last confirmed in: every cell of one frame shares it, so the font
+    /// definitions are read once a frame instead of once a cell.
+    pass: u64,
     /// Registered faces by chain position: `None` until shaped, `Some(None)` when the engine
     /// refused the bytes (never retried).
     registered: Vec<Option<Option<FaceId>>>,
@@ -168,6 +175,10 @@ struct Inner {
     bytes: HashMap<(String, usize), std::sync::Arc<[u8]>>,
     /// Shaping warnings already printed.
     warned: HashSet<String>,
+    /// Lines laid out for the subpixel rasterizer, oldest first. `None` is a line this face and
+    /// size cannot draw that way, remembered so it is not retried every frame.
+    glyph_lines: HashMap<GlyphLineKey, Option<std::sync::Arc<GlyphLine>>>,
+    glyph_order: std::collections::VecDeque<GlyphLineKey>,
 }
 
 impl Inner {
@@ -350,6 +361,54 @@ impl Line {
             differs
         })
     }
+}
+
+// ------------------------------------------------------------- glyphs for the subpixel rasterizer
+
+/// Distinct lines whose glyph layout is kept for the subpixel rasterizer. A screen holds a few
+/// hundred; the rest is headroom for scrolling and for the cells that overflow into each other.
+const MAX_GLYPH_LINES: usize = 4_096;
+
+/// Longest line (bytes) the subpixel rasterizer takes. A cell holding more than this is one
+/// unreadable line anyway, and it keeps the grayscale path rather than pinning a cache entry.
+const MAX_LCD_BYTES: usize = 1_024;
+
+/// One glyph of a line the subpixel rasterizer draws. The pen is advanced by `advance` points, so
+/// the drawing sits where the shaped galley put the line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PenGlyph {
+    /// Glyph id in the face every character of the line resolved to.
+    pub id: u16,
+    /// Pen advance in points.
+    pub advance: f32,
+    /// Attachment shift before drawing, in points (a mark, an asymmetric form).
+    pub x: f32,
+    /// Vertical attachment shift in points, positive up.
+    pub y: f32,
+}
+
+/// The face and the glyphs of one line, ready for [`crate::lcd`].
+#[derive(Clone, Debug)]
+pub struct GlyphLine {
+    /// Identity of the face: the chain slot and the file behind it. The rasterizer's cache key.
+    pub face: u64,
+    /// The very bytes epaint draws the line with.
+    pub bytes: std::sync::Arc<[u8]>,
+    /// Face index inside the file (a `.ttc` collection holds several).
+    pub index: u32,
+    /// Glyphs in visual order, left to right.
+    pub glyphs: Vec<PenGlyph>,
+    /// The line's width in points, as the engine measured it.
+    pub width: f32,
+}
+
+/// A cached `glyph_line` lookup: everything that can change the answer.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct GlyphLineKey {
+    family: egui::FontFamily,
+    size_bits: u32,
+    direction: Direction,
+    text: Box<str>,
 }
 
 // ------------------------------------------------------------------ faked weight and slant
@@ -656,8 +715,17 @@ impl GridText {
     }
 
     /// The font faces of `font`'s role family, read from egui's live font definitions.
-    fn chain(&self, ctx: &Context, font: &FontId) -> Option<Vec<ChainFace>> {
+    fn chain(&self, ctx: &Context, font: &FontId) -> Option<std::sync::Arc<Vec<ChainFace>>> {
         let key = font.family.to_string();
+        // One read of the font definitions per family per pass: a frame paints hundreds of cells in
+        // one family, and cloning its twelve-face chain for each of them was most of what subpixel
+        // text cost a scrolling frame.
+        let pass = ctx.cumulative_pass_nr();
+        if let Some(role) = self.lock().roles.get(&key)
+            && role.pass == pass
+        {
+            return Some(role.faces.clone());
+        }
         let data: Vec<(String, std::sync::Arc<FontData>)> = ctx.fonts(|f| {
             let defs = f.definitions();
             let keys = defs.families.get(&font.family)?;
@@ -668,9 +736,10 @@ impl GridText {
         }
         let signature = chain_signature(&data);
         let mut inner = self.lock();
-        if let Some(role) = inner.roles.get(&key)
+        if let Some(role) = inner.roles.get_mut(&key)
             && role.signature == signature
         {
+            role.pass = pass;
             return Some(role.faces.clone());
         }
         let mut faces: Vec<ChainFace> = Vec::with_capacity(data.len());
@@ -684,14 +753,16 @@ impl GridText {
                     bytes
                 }
             };
-            faces.push(ChainFace { key, source, bytes, index: fd.index });
+            let ascii = ascii_coverage(&bytes, fd.index);
+            faces.push(ChainFace { key, source, bytes, index: fd.index, ascii });
         }
         // A font rebuild changes every `Arc`, so the byte cache would keep the old files for ever.
         if inner.bytes.len() > 4 * MAX_CHAIN_FACES {
             let live: HashSet<(String, usize)> = faces.iter().map(|f| (f.key.clone(), f.source)).collect();
             inner.bytes.retain(|k, _| live.contains(k));
         }
-        inner.roles.insert(key.clone(), Role { signature, faces: faces.clone(), registered: Vec::new() });
+        let faces = std::sync::Arc::new(faces);
+        inner.roles.insert(key.clone(), Role { signature, faces: faces.clone(), registered: Vec::new(), pass });
         if inner.roles.len() > 8 {
             let keep = key.clone();
             inner.roles.retain(|k, _| k == &keep);
@@ -745,6 +816,61 @@ impl GridText {
         Some(Line { width: shaped.width, size: font.size, galley, shaped: Some(shaped) })
     }
 
+    /// Shape one line for the subpixel rasterizer: the face every character resolves to, and the
+    /// glyphs in visual order with their pen positions.
+    ///
+    /// `None` when the line cannot be drawn this way -- no family bound, no single chain face
+    /// covering every character (a mixed-script cell), a string over [`MAX_LCD_BYTES`], or a face
+    /// the engine refuses. The caller keeps the grayscale path for it.
+    pub fn glyph_line(&self, ctx: &Context, font: &FontId, text: &str, direction: Direction) -> Option<std::sync::Arc<GlyphLine>> {
+        if text.is_empty() || text.len() > MAX_LCD_BYTES {
+            return None;
+        }
+        let key = GlyphLineKey { family: font.family.clone(), size_bits: font.size.to_bits(), direction, text: text.into() };
+        if let Some(hit) = self.lock().glyph_lines.get(&key) {
+            return hit.clone();
+        }
+        let built = self.build_glyph_line(ctx, font, text, direction);
+        let mut inner = self.lock();
+        inner.remember_glyph_line(key, built.clone());
+        built
+    }
+
+    /// The face a line would be drawn with, without shaping it.
+    ///
+    /// The subpixel rasterizer takes the glyph positions from epaint's own galley for a line that
+    /// needs no shaping (printable ASCII: epaint already laid it out, and it is cached), so the
+    /// only thing missing is which face to rasterize glyph ids from. Returns the face's identity,
+    /// its bytes and its index in the file.
+    pub fn line_face(&self, ctx: &Context, font: &FontId, text: &str) -> Option<(u64, std::sync::Arc<[u8]>, u32)> {
+        let chain = self.chain(ctx, font)?;
+        let pick = pick_face(&chain, text)?;
+        let source = chain.get(pick)?;
+        Some((face_identity(source), source.bytes.clone(), source.index))
+    }
+
+    /// The one shape a line needs for [`crate::lcd`]: which face, and where every glyph goes.
+    fn build_glyph_line(&self, ctx: &Context, font: &FontId, text: &str, direction: Direction) -> Option<std::sync::Arc<GlyphLine>> {
+        let chain = self.chain(ctx, font)?;
+        let pick = pick_face(&chain, text)?;
+        let source = chain.get(pick)?;
+        let identity = face_identity(source);
+        let bytes = source.bytes.clone();
+        let index = source.index;
+        let mut inner = self.lock();
+        let face = inner.register(font, &chain, pick)?;
+        let shaped = inner.engine.shape(text, direction, face, FontSize::em(font.size.max(0.0))).ok()?;
+        drop(inner);
+        if shaped.is_empty() {
+            return None;
+        }
+        let mut glyphs = Vec::with_capacity(shaped.glyph_count());
+        for glyph in shaped.glyphs() {
+            glyphs.push(PenGlyph { id: glyph.id, advance: glyph.advance, x: glyph.x_offset, y: glyph.y_offset });
+        }
+        Some(std::sync::Arc::new(GlyphLine { face: identity, bytes, index, glyphs, width: shaped.width }))
+    }
+
     /// The caret geometry of `line` (the shaped one: a plain line needs none).
     pub fn caret_map(&self, text: &str, line: &Line) -> Option<CaretMap> {
         let shaped = line.shaped.clone()?;
@@ -758,6 +884,21 @@ impl GridText {
 }
 
 impl Inner {
+    /// Remember one line's glyph layout, evicting the oldest half when the cache is full.
+    fn remember_glyph_line(&mut self, key: GlyphLineKey, line: Option<std::sync::Arc<GlyphLine>>) {
+        if self.glyph_lines.len() >= MAX_GLYPH_LINES {
+            let keep = MAX_GLYPH_LINES / 2;
+            while self.glyph_lines.len() > keep {
+                let Some(old) = self.glyph_order.pop_front() else { break };
+                self.glyph_lines.remove(&old);
+            }
+        }
+        if !self.glyph_lines.contains_key(&key) {
+            self.glyph_order.push_back(key.clone());
+        }
+        self.glyph_lines.insert(key, line);
+    }
+
     /// The engine's handle for `chain[pick]`, registered on first use.
     fn register(&mut self, font: &FontId, chain: &[ChainFace], pick: usize) -> Option<FaceId> {
         let key = font.family.to_string();
@@ -797,6 +938,17 @@ fn epaint_direction_matches(slice: &str, direction: Direction) -> bool {
     !(direction.is_rtl() && first_strong_is_neutral(slice))
 }
 
+/// Identity of one chain face: its key, the `Arc` its bytes came from, and the face index. The
+/// rasterizer keys glyph coverages by it, so a font rebuild re-rasterizes.
+fn face_identity(face: &ChainFace) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    face.key.hash(&mut hasher);
+    face.source.hash(&mut hasher);
+    face.index.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// Hash of a chain's identity: the same font files in the same order hash the same.
 fn chain_signature(data: &[(String, std::sync::Arc<FontData>)]) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -815,6 +967,11 @@ fn chain_signature(data: &[(String, std::sync::Arc<FontData>)]) -> u64 {
 /// The probe is bounded ([`MAX_COVERAGE_PROBE`] characters spread over the string), so a hostile
 /// 32 767-character cell costs a few dozen `cmap` lookups and not a scan of the whole string.
 fn pick_face(chain: &[ChainFace], text: &str) -> Option<usize> {
+    // Printable ASCII (and tabs): one bitset test per face, and no font has to be parsed. This is
+    // the case the paint path asks for on almost every cell.
+    if let Some(mask) = ascii_mask(text) {
+        return chain.iter().position(|face| face.ascii & mask == mask);
+    }
     let total = text.chars().count();
     let probe: Vec<char> = if total <= MAX_COVERAGE_PROBE {
         text.chars().collect()
@@ -861,6 +1018,35 @@ fn face_segments(chain: &[ChainFace], text: &str) -> Vec<(usize, usize, usize)> 
         segments.push((start, text.len(), k));
     }
     segments
+}
+
+/// The printable-ASCII bits a line of text needs, or `None` when it holds anything else.
+fn ascii_mask(text: &str) -> Option<u128> {
+    let mut mask = 0u128;
+    for b in text.bytes() {
+        if b == b'\t' {
+            continue;
+        }
+        if !(0x20..=0x7E).contains(&b) {
+            return None;
+        }
+        mask |= 1u128 << (b - 0x20);
+    }
+    Some(mask)
+}
+
+/// Which printable ASCII characters a face maps, as a bitset (see `ChainFace::ascii`).
+fn ascii_coverage(bytes: &[u8], index: u32) -> u128 {
+    use skrifa::MetadataProvider;
+    let Ok(font) = skrifa::FontRef::from_index(bytes, index) else { return 0 };
+    let charmap = font.charmap();
+    let mut bits = 0u128;
+    for b in 0x20u8..=0x7E {
+        if charmap.map(char::from(b)).is_some() {
+            bits |= 1u128 << (b - 0x20);
+        }
+    }
+    bits
 }
 
 /// How many of `probe` the face maps to a real glyph. A file that does not parse covers nothing.

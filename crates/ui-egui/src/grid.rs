@@ -731,6 +731,17 @@ fn numfmt_color(c: cella_engine::numfmt::FormatColor) -> Color32 {
 }
 
 /// Last column of a Center Across Selection run starting at `start`: it extends over following columns (up to `limit`) while `continues` holds.
+/// The colour behind a cell's text: its own fill, white on a merge that has none (the merge is
+/// blanked with white above), the sheet background otherwise. What the subpixel path bakes its
+/// glyphs over.
+fn cell_bg(fill: Option<Color32>, merged: bool, sheet_bg: Color32) -> Color32 {
+    match fill {
+        Some(f) => f,
+        None if merged => Color32::WHITE,
+        None => sheet_bg,
+    }
+}
+
 fn center_across_end(start: u32, limit: u32, continues: impl Fn(u32) -> bool) -> u32 {
     let mut end = start;
     while end < limit && end + 1 < MAX_COLS && continues(end + 1) {
@@ -1198,7 +1209,7 @@ fn paint_panes(
             continue;
         }
         let p = painter.with_clip_rect(*clip);
-        paint_quadrant(&p, geo, wb, si, sh, *rows, *cols, cache, t, &app.text);
+        paint_quadrant(&p, geo, wb, si, sh, *rows, *cols, cache, t, &app.text, &app.lcd, app.ui.subpixel_text, t.grid_bg);
         paint_selection(&p, geo, sh, sel, t, app, *rows, *cols);
     }
     // Freeze lines.
@@ -1434,6 +1445,9 @@ pub(crate) fn paint_quadrant(
     cache: &mut PaintCache,
     t: &Tokens,
     engine: &crate::text::GridText,
+    lcd: &crate::lcd::LcdText,
+    subpixel: bool,
+    sheet_bg: Color32,
 ) {
     let z = geo.z;
     let (r0, r1) = rows;
@@ -1694,6 +1708,9 @@ pub(crate) fn paint_quadrant(
             halign = HAlign::Right;
         }
         let mut w = line.width;
+        // The text `line` was laid out from: the cell's own first line, or the #### run or the
+        // fill run that replaced it. The subpixel path redraws exactly those glyphs.
+        let mut line_text: std::borrow::Cow<'_, str> = std::borrow::Cow::Borrowed(first_line.as_ref());
         // Shrink to fit: too-wide content is drawn in a smaller font so it fits the cell (or the
         // merged area): it neither spills, nor is clipped, nor turns into ####.
         let small = (st.align.shrink && !rotated && st.align.h != HAlign::Fill && fill_char.is_none())
@@ -1711,6 +1728,7 @@ pub(crate) fn paint_quadrant(
             let hashes = "#".repeat(n);
             w = engine.measure(p.ctx(), &font, &hashes, direction);
             line = engine.line(p.ctx(), &font, &hashes, direction, color);
+            line_text = std::borrow::Cow::Owned(hashes);
         }
         // Repeat fill (`*` in number formats) / Fill alignment.
         if let Some((ch, pos)) = fill_char
@@ -1725,6 +1743,7 @@ pub(crate) fn paint_quadrant(
             }
             line = engine.line(p.ctx(), &font, &s, direction, color);
             w = line.width;
+            line_text = std::borrow::Cow::Owned(s);
         }
         // Center Across Selection: the text is centred over this cell and the empty cells to its right that also use it.
         let across_end = if halign == HAlign::CenterAcross && !rotated && in_merge(c).is_none() {
@@ -1796,7 +1815,19 @@ pub(crate) fn paint_quadrant(
             let pos = rotated_text_pos(*rect, galley.size(), angle, painted_halign(st.align.h, geo.rtl), st.align.v, pad, indent);
             crate::text::paint_galley_rotated(&cp, pos, &galley, font.size, color, synth, angle);
         } else {
-            line.paint_styled(&cp, pos2(x, y), color, synth);
+            // Subpixel cell text (crate::lcd): only where the background behind the glyphs is one
+            // flat colour this cell painted itself, so the per-channel blend can be baked into the
+            // patch. Overflow (a neighbour's fill under the glyphs), a data bar or a conditional
+            // icon behind the text, and the rotated branch above all keep epaint's text shape.
+            let decorated = cfl.as_ref().is_some_and(|l| l.bar.is_some() || l.icon.is_some());
+            let bg = cell_bg(lk.fill, in_merge(c).is_some(), sheet_bg);
+            let done = subpixel
+                && !decorated
+                && clip == *rect
+                && lcd.paint_line(&cp, engine, &font, line_text.as_ref(), direction, pos2(x, y), baseline_in_galley, color, bg, synth, &line.galley);
+            if !done {
+                line.paint_styled(&cp, pos2(x, y), color, synth);
+            }
         }
         let baseline = y + baseline_in_galley;
         match st.font.underline {

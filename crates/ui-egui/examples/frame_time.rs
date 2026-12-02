@@ -202,10 +202,12 @@ struct Args {
     check: bool,
     /// Price the view settings too (on unless `--no-configs`).
     configs: bool,
+    /// Subpixel (LCD) cell text, on unless `--no-subpixel` (the A/B switch).
+    subpixel: bool,
 }
 
 fn parse_args(args: &[String]) -> Result<Args, String> {
-    let mut out = Args { rows: 1_000_000, frames: DEFAULT_FRAMES, json: false, check: false, configs: true };
+    let mut out = Args { rows: 1_000_000, frames: DEFAULT_FRAMES, json: false, check: false, configs: true, subpixel: true };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let (flag, inline) = match a.split_once('=') {
@@ -227,8 +229,9 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--json" => out.json = true,
             "--check" => out.check = true,
             "--no-configs" => out.configs = false,
+            "--no-subpixel" => out.subpixel = false,
             "-h" | "--help" => {
-                println!("usage: frame_time [--rows=N] [--frames=N] [--json] [--check] [--no-configs]");
+                println!("usage: frame_time [--rows=N] [--frames=N] [--json] [--check] [--no-configs] [--no-subpixel]");
                 return Err(String::new());
             }
             other => return Err(format!("unknown argument `{other}`")),
@@ -257,6 +260,7 @@ fn run() -> Result<(), String> {
     }
     let (session, doc) = workbook(args.rows)?;
     let mut harness = app_harness(session);
+    harness.state_mut().ui.subpixel_text = args.subpixel;
     // Warm-up: the first frames build the layout, the fonts and the caches every later frame
     // reuses. They are not what a session pays per frame.
     harness.run_steps(6);
@@ -270,6 +274,9 @@ fn run() -> Result<(), String> {
             view.scroll.y = y;
         }
     }));
+    if std::env::var_os("CELLA_LCD_STATS").is_some() {
+        eprintln!("lcd after page: {:?}", harness.state().lcd.stats());
+    }
     let rows_wanted = args.rows.max(1);
     let mut jump_at = 0usize;
     phases.push(phase("jump", args.frames, &mut harness, move |h| {

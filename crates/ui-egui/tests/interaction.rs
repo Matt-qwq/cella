@@ -964,7 +964,12 @@ fn general_numbers_fit_by_the_cells_own_font() {
     s.execute("home.fontSize", json!({"range": "A1:B1", "size": 9})).unwrap();
     s.execute("home.columnWidth", json!({"cols": "A:B", "width": 28})).unwrap();
     s.execute("selection.set", json!({"cell": "C3"})).unwrap();
-    let h = harness(s);
+    let mut h = harness(s);
+    // This asserts what the *layout* decides (fits, or ####) by reading the painted text shapes,
+    // so it asks the grayscale painter: the subpixel path draws quads into its own atlas and has
+    // no text shape to read (its own test below covers that path).
+    h.state_mut().ui.subpixel_text = false;
+    h.run_steps(2);
     let texts: Vec<String> = h
         .output()
         .shapes
@@ -977,6 +982,29 @@ fn general_numbers_fit_by_the_cells_own_font() {
     assert!(texts.iter().any(|t| t == "100"), "100 drawn in full: {texts:?}");
     // A number that really doesn't fit still shows #### (once: only B1).
     assert_eq!(texts.iter().filter(|t| t.starts_with('#')).count(), 1, "{texts:?}");
+}
+
+/// Cell text with the subpixel path on (the default) is painted as quads into the app's own LCD
+/// atlas rather than as epaint text shapes: this is the wiring test for `grid` -> `lcd`.
+#[test]
+fn cell_text_paints_through_the_subpixel_atlas() {
+    let mut s = blank();
+    s.execute("range.setValues", json!({"range": "A1:B1", "values": [["North", "$48,200"]]})).unwrap();
+    let h = harness(s);
+    let mut quads = 0;
+    fn collect(shape: &egui::Shape, quads: &mut usize) {
+        match shape {
+            egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::Managed(0) => *quads += m.indices.len() / 6,
+            egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, quads)),
+            _ => {}
+        }
+    }
+    for c in h.output().shapes.iter() {
+        collect(&c.shape, &mut quads);
+    }
+    assert!(quads >= 8, "the cells should paint one quad a glyph into the subpixel atlas, got {quads}");
+    // And the atlas is populated: one patch a (glyph, ink, fill) triple.
+    assert!(h.state().lcd.stats().patches >= 8, "patches {}", h.state().lcd.stats().patches);
 }
 
 fn text_shapes(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(egui::epaint::TextShape, egui::Rect)>) {

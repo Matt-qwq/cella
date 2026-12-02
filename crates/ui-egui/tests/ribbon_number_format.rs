@@ -24,7 +24,13 @@ fn harness(input: &str) -> Harness {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SheetApp::new(s, Default::default()),
+        {
+            // This test reads what the grid painted from its text shape; the subpixel path paints
+            // quads into its own atlas instead (see `cella_ui_egui::lcd`).
+            let mut app = SheetApp::new(s, Default::default());
+            app.ui.subpixel_text = false;
+            app
+        },
     );
     h.run_steps(4);
     h

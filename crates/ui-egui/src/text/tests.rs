@@ -61,7 +61,8 @@ fn face_has(bytes: &[u8], index: u32, c: char) -> bool {
 /// A chain entry for a catalogued face, with the file's bytes read from disk.
 fn chain_face(face: &crate::fonts::Face) -> Option<ChainFace> {
     let bytes: std::sync::Arc<[u8]> = std::fs::read(&face.path).ok()?.into();
-    Some(ChainFace { key: face.family.clone(), source: 0, bytes, index: face.index })
+    let ascii = super::ascii_coverage(&bytes, face.index);
+    Some(ChainFace { key: face.family.clone(), source: 0, bytes, index: face.index, ascii })
 }
 
 /// A line that mixes scripts is split where the covering face changes, so each stretch is shaped

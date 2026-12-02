@@ -38,7 +38,14 @@ fn harness(selection: &str) -> Harness {
             app.logic(ui.ctx());
             app.ui(ui);
         },
-        SheetApp::new(s, Default::default()),
+        {
+            let mut app = SheetApp::new(s, Default::default());
+            // These tests read where the grid *painted* a line from its text shape, so they run the
+            // grayscale painter: the subpixel path draws quads into its own atlas and has no text
+            // shape (see `crate::lcd`).
+            app.ui.subpixel_text = false;
+            app
+        },
     );
     h.run_steps(4);
     h
