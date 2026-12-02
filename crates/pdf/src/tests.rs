@@ -551,8 +551,11 @@ fn a_run_inside_one_item_gets_its_own_face() {
     assert_eq!(count(&pdf, b"/ToUnicode"), 2, "each face maps its glyphs back");
     assert!(find(&pdf, b"<0001> Tj").is_some(), "Ж is a glyph of the synthetic face");
     assert!(find(&pdf, b"<0905>").is_some(), "and अ one of the Devanagari face");
-    // The ASCII around the two scripts is still Helvetica: the document keeps `/F1` for it.
-    assert!(find(&pdf, b"( b)").is_some(), "the ASCII run keeps the standard font");
+    // The ASCII around the two scripts is still Helvetica: the document keeps `/F1` for it. Where
+    // the shaper puts its gap inside the run differs by platform -- Linux produced
+    // "[-0.16 ( back)] TJ" while this machine writes two literals -- so the words are pinned, not
+    // the split between them.
+    assert!(find(&pdf, b"( b").is_some(), "the ASCII run keeps the standard font");
     assert!(find(&pdf, b"ack)").is_some());
 }
 
