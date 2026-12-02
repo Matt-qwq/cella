@@ -252,6 +252,10 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                         Stroke::new(1.0, t.ribbon_border),
                                         StrokeKind::Inside,
                                     );
+                                } else if app.grid.sheet_group.contains(&i) {
+                                    // In the group but not the active sheet: shares the tab's own
+                                    // surface, so the run reads as one block.
+                                    ui.painter().rect_filled(r, 4.0, t.tab_active);
                                 } else if resp.hovered() {
                                     ui.painter().rect_filled(r, 4.0, t.hover);
                                 }
@@ -288,7 +292,14 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                 }
                                 // A right-click activates the tab too, as in Excel, so the menu's sheet commands (Protect
                                 // Sheet, Select All Sheets) act on the sheet that was clicked rather than the one that was active.
-                                if resp.clicked() || (resp.secondary_clicked() && !active) {
+                                // Ctrl+click adds or removes a tab from the group, Shift+click takes
+                                // the run from the active sheet; a plain click is one sheet again.
+                                if resp.clicked() {
+                                    let mods = ui.input(|i| i.modifiers);
+                                    let anchor = app.session.active().map(|d| d.wb.active_sheet).unwrap_or(i);
+                                    group_after_click(&mut app.grid.sheet_group, i, anchor, mods);
+                                    activate_sheet(app, i);
+                                } else if resp.secondary_clicked() && !active {
                                     activate_sheet(app, i);
                                 }
                                 if resp.double_clicked() {
@@ -309,13 +320,27 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                         app.run_or_alert("sheet.move", params);
                                     }
                                 }
+                                // A batch command acts on the whole group when the clicked tab is
+                                // part of one; otherwise on the tab alone.
+                                let batch: Vec<usize> = if app.grid.sheet_group.len() > 1 && app.grid.sheet_group.contains(&i) {
+                                    app.grid.sheet_group.clone()
+                                } else {
+                                    vec![i]
+                                };
+                                let many = batch.len() > 1;
                                 resp.context_menu(|ui| {
                                     ui.set_min_width(180.0);
                                     if ui.button(app.ui.language.tr("Insert Sheet")).clicked() {
                                         app.run_or_alert("home.insertSheet", json!({"before": i}));
                                     }
-                                    if ui.button(app.ui.language.tr("Delete")).clicked() {
-                                        app.run_or_alert("home.deleteSheet", json!({"sheet": i}));
+                                    let delete_label = if many {
+                                        format!("{} ({})", app.ui.language.tr("Delete"), batch.len())
+                                    } else {
+                                        app.ui.language.tr("Delete").to_string()
+                                    };
+                                    if ui.button(delete_label).clicked() {
+                                        app.run_or_alert("home.deleteSheet", json!({"sheets": &batch}));
+                                        app.grid.sheet_group.clear();
                                     }
                                     if ui.button(app.ui.language.tr("Rename")).clicked() {
                                         app.grid.renaming_tab = Some(i);
@@ -335,8 +360,14 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                         }
                                     });
                                     ui.separator();
-                                    if ui.button(app.ui.language.tr("Hide")).clicked() {
-                                        app.run_or_alert("sheet.hide", json!({"sheet": i}));
+                                    let hide_label = if many {
+                                        format!("{} ({})", app.ui.language.tr("Hide"), batch.len())
+                                    } else {
+                                        app.ui.language.tr("Hide").to_string()
+                                    };
+                                    if ui.button(hide_label).clicked() {
+                                        app.run_or_alert("sheet.hide", json!({"sheets": &batch}));
+                                        app.grid.sheet_group.clear();
                                     }
                                     if ui.button(app.ui.language.tr("Unhide…")).clicked() {
                                         app.run_or_alert("sheet.unhide", json!({}));
@@ -804,5 +835,45 @@ mod a11y_status_tests {
         let (label, issues) = accessibility_status(&mut app);
         assert_eq!(issues, 0, "{label}");
         assert_eq!(label, "Accessibility", "nothing to fix: no count");
+    }
+}
+
+/// What a click on tab `i` does to the group: a plain click leaves one sheet (no group), Ctrl
+/// adds or removes the tab, Shift takes the run between the active sheet and the one clicked.
+fn group_after_click(group: &mut Vec<usize>, i: usize, anchor: usize, mods: egui::Modifiers) {
+    if mods.command {
+        match group.iter().position(|x| *x == i) {
+            Some(at) => {
+                group.remove(at);
+            }
+            None => group.push(i),
+        }
+    } else if mods.shift {
+        let (lo, hi) = (anchor.min(i), anchor.max(i));
+        *group = (lo..=hi).collect();
+    } else {
+        group.clear();
+    }
+}
+
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+
+    #[test]
+    fn ctrl_adds_and_removes_shift_takes_the_run_and_a_plain_click_clears() {
+        let mut g = Vec::new();
+        group_after_click(&mut g, 1, 0, egui::Modifiers::COMMAND);
+        assert_eq!(g, vec![1]);
+        group_after_click(&mut g, 2, 1, egui::Modifiers::COMMAND);
+        assert_eq!(g, vec![1, 2]);
+        group_after_click(&mut g, 2, 2, egui::Modifiers::COMMAND);
+        assert_eq!(g, vec![1], "a second ctrl+click takes the tab back out");
+        group_after_click(&mut g, 3, 1, egui::Modifiers::SHIFT);
+        assert_eq!(g, vec![1, 2, 3], "shift+click takes the run from the active sheet");
+        group_after_click(&mut g, 0, 3, egui::Modifiers::SHIFT);
+        assert_eq!(g, vec![0, 1, 2, 3]);
+        group_after_click(&mut g, 2, 2, egui::Modifiers::NONE);
+        assert!(g.is_empty(), "a plain click selects one sheet");
     }
 }

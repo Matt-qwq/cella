@@ -164,6 +164,9 @@ pub fn flash_kind(rect: Rect, viewport: Rect) -> FlashKind {
 #[derive(Default)]
 pub struct GridState {
     pub drag: Drag,
+    /// The sheets the tab strip has selected besides the active one: Ctrl+click adds or removes a
+    /// tab, Shift+click takes the run from the active sheet. Batch commands send it as `sheets`.
+    pub sheet_group: Vec<usize>,
     /// `now_ms()` when the current drag began: the previews (fit handle target, move target,
     /// column insertion line) fade in over the first 90 ms instead of appearing at full weight.
     pub drag_at: f64,
