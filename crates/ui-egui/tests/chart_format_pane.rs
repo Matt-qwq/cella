@@ -45,7 +45,10 @@ fn two_series(kind: &str) -> (Harness, u32) {
 
 /// The app in a harness with the Format pane open on chart `id`.
 fn open(session: Session, id: u32) -> Harness {
-    let mut h = egui_kittest::Harness::builder().with_size(vec2(1300.0, 1000.0)).build_ui_state(
+    // Tall enough for the whole Format pane: its sections are long, and a control below the fold
+    // is a node whose click lands outside the scroll viewport (Linux's text metrics are taller, so
+    // the Error Bars section did not fit at 1000).
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1300.0, 1400.0)).build_ui_state(
         |ui, app: &mut SheetApp| {
             let ctx = ui.ctx().clone();
             app.logic(&ctx);
