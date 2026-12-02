@@ -283,6 +283,23 @@ pub struct Line {
     pub shaped: Option<std::sync::Arc<ShapedText>>,
 }
 
+/// The row height a cell's *own* font asks for, in points: ascent plus descent. A row is laid out
+/// from this in Excel (11 pt 宋体 and 11 pt Calibri both autofit to 15 pt) and in WPS; epaint instead
+/// takes a row's height from the tallest face in it, which for a line holding CJK is the fallback
+/// face's larger box.
+pub fn cell_line_height(ctx: &Context, font: &FontId) -> f32 {
+    let (asc, desc) = font_metrics(ctx, font);
+    (asc + desc).max(1.0)
+}
+
+/// A one-section layout job at a fixed row height, so a galley's rows are spaced by the cell font
+/// and not by whichever face a character happened to resolve to.
+fn cell_job(text: &str, font: &FontId, color: Color32, line_height: f32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(text, 0.0, egui::TextFormat { font_id: font.clone(), color, line_height: Some(line_height), ..Default::default() });
+    job
+}
+
 /// The baseline's position inside a laid-out galley, in points: the first row's offset plus the
 /// first glyph's baseline. Zero for a galley with no glyph at all.
 pub fn galley_baseline(galley: &Galley) -> f32 {
@@ -461,7 +478,8 @@ impl GridText {
         {
             return line;
         }
-        let galley = ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font.clone(), color));
+        let line_height = cell_line_height(ctx, font);
+        let galley = ctx.fonts_mut(|f| f.layout_job(cell_job(text, font, color, line_height)));
         Line { width: galley.size().x, size: font.size, galley, shaped: None }
     }
 
@@ -695,13 +713,17 @@ impl GridText {
             runs.push((x, slice.to_owned(), run.width(), epaint_direction_matches(slice, run.direction())));
             x += run.width();
         }
+        // Every run is laid out at the cell font's row height, so the runs of one line share a box
+        // whatever face their characters resolved to.
+        let (asc, _desc) = font_metrics(ctx, font);
+        let line_height = cell_line_height(ctx, font);
         let mut laid_out: Vec<(f32, std::sync::Arc<Galley>)> = Vec::with_capacity(runs.len());
         for (x, slice, engine_width, same_direction) in runs {
             if !same_direction {
                 self.lock().warn("direction", &format!("epaint would shape {:?} in another direction; drawing it unshaped", clip(&slice)));
                 return None;
             }
-            let galley = ctx.fonts_mut(|f| f.layout_no_wrap(slice.clone(), font.clone(), color));
+            let galley = ctx.fonts_mut(|f| f.layout_job(cell_job(&slice, font, color, line_height)));
             if (galley.size().x - engine_width).abs() > MAX_RUN_WIDTH_DRIFT {
                 self.lock().warn(
                     "width",
@@ -715,8 +737,8 @@ impl GridText {
             }
             laid_out.push((x, galley));
         }
-        let base = ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font.clone(), color));
-        let galley = combine(base, &laid_out, shaped.width).or_else(|| {
+        let base = ctx.fonts_mut(|f| f.layout_job(cell_job(text, font, color, line_height)));
+        let galley = combine(base, &laid_out, shaped.width, asc, line_height).or_else(|| {
             self.lock().warn("combine", "the shaped runs cannot be folded into one galley; drawing the text unshaped");
             None
         })?;
@@ -853,7 +875,13 @@ fn coverage(face: &ChainFace, probe: &[char]) -> usize {
 ///
 /// The runs were laid out as single-direction slices, so their rows are already in visual order
 /// left to right; translating each one's glyphs and mesh by the run's x gives the whole line.
-fn combine(base: std::sync::Arc<Galley>, runs: &[(f32, std::sync::Arc<Galley>)], width: f32) -> Option<std::sync::Arc<Galley>> {
+fn combine(
+    base: std::sync::Arc<Galley>,
+    runs: &[(f32, std::sync::Arc<Galley>)],
+    width: f32,
+    baseline: f32,
+    height: f32,
+) -> Option<std::sync::Arc<Galley>> {
     let mut galley = (*base).clone();
     if galley.rows.len() != 1 {
         return None;
@@ -863,16 +891,20 @@ fn combine(base: std::sync::Arc<Galley>, runs: &[(f32, std::sync::Arc<Galley>)],
     if row.glyphs.is_empty() {
         return None;
     }
-    let height = row.size.y;
     row.glyphs.clear();
     let mut mesh = egui::Mesh::default();
     let mut bounds = egui::Rect::NOTHING;
     let mut glyph_vertices = 0usize;
     for (dx, run) in runs {
         let Some(run_row) = run.rows.first() else { continue };
+        // Each run sits on the cell font's baseline, not on whatever baseline its own row got: the
+        // fallback face of a CJK run has a taller box, and without this its glyphs would ride a
+        // couple of points higher than the Latin ones beside them.
+        let run_baseline = run_row.pos.y + run_row.glyphs.first().map_or(0.0, |g| g.pos.y);
+        let dy = baseline - run_baseline;
         let vert_base = mesh.vertices.len() as u32;
         for v in &run_row.visuals.mesh.vertices {
-            mesh.vertices.push(egui::epaint::Vertex { pos: v.pos + egui::vec2(*dx, 0.0), uv: v.uv, color: v.color });
+            mesh.vertices.push(egui::epaint::Vertex { pos: v.pos + egui::vec2(*dx, dy), uv: v.uv, color: v.color });
         }
         glyph_vertices += run_row.visuals.mesh.vertices.len();
         for i in &run_row.visuals.mesh.indices {
@@ -881,10 +913,11 @@ fn combine(base: std::sync::Arc<Galley>, runs: &[(f32, std::sync::Arc<Galley>)],
         for glyph in &run_row.glyphs {
             let mut shifted = *glyph;
             shifted.pos.x += dx;
+            shifted.pos.y += dy;
             shifted.first_vertex += vert_base;
             row.glyphs.push(shifted);
         }
-        bounds = bounds.union(run_row.visuals.mesh_bounds.translate(egui::vec2(*dx, 0.0)));
+        bounds = bounds.union(run_row.visuals.mesh_bounds.translate(egui::vec2(*dx, dy)));
     }
     let vertices = mesh.vertices.len();
     let indices = mesh.indices.len();

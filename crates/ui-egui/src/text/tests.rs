@@ -603,6 +603,9 @@ fn numbers_need_no_shaping_even_in_a_right_to_left_paragraph() {
 #[test]
 fn a_cjk_line_and_a_latin_line_share_the_baseline_of_the_cell_font() {
     use cella_engine::model::VAlign;
+    // The same two calls the app makes at start: discover the installed faces, then install the
+    // families that chain them.
+    crate::fonts::catalog();
     let ctx = egui::Context::default();
     crate::SheetApp::setup_context_for_language(&ctx, false, crate::i18n::Language::En);
     // The atlas exists only after a pass, as in the app.
@@ -611,12 +614,16 @@ fn a_cjk_line_and_a_latin_line_share_the_baseline_of_the_cell_font() {
     let family = crate::theme::cell_family("Calibri", false, false);
     let font = FontId::new(14.67, family);
     let engine = GridText::new();
-    let latin = engine.line(&ctx, &font, "Query", Direction::Auto, Color32::BLACK);
-    let cjk = engine.line(&ctx, &font, "查询状态", Direction::Auto, Color32::BLACK);
-    if cjk.height() <= latin.height() + 0.5 {
-        eprintln!("skipped: no CJK fallback face on this machine");
+    if cella_engine::core::fonts::resolve_for_char('查').is_err() {
+        eprintln!("skipped: no CJK face on this machine");
         return;
     }
+    let latin = engine.line(&ctx, &font, "Query", Direction::Auto, Color32::BLACK);
+    let cjk = engine.line(&ctx, &font, "查询状态", Direction::Auto, Color32::BLACK);
+    let cell_h = cell_line_height(&ctx, &font);
+    // epaint rounds a row to whole pixels, so the two may differ by a fraction of one.
+    assert!((cjk.height() - latin.height()).abs() < 0.5, "one row height for both scripts: {} vs {}", cjk.height(), latin.height());
+    assert!((cjk.height() - cell_h).abs() < 0.5, "and it is the cell font's box: {} vs {cell_h}", cjk.height());
     let (asc, desc) = font_metrics(&ctx, &font);
     let rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(120.0, 20.0));
     let place = |line: &Line| {
@@ -624,7 +631,30 @@ fn a_cjk_line_and_a_latin_line_share_the_baseline_of_the_cell_font() {
         crate::grid::cell_text_y(VAlign::Bottom, rect, baseline, asc, desc, 1.0) + baseline
     };
     let (a, b) = (place(&latin), place(&cjk));
-    assert!((a - b).abs() < 0.01, "the same baseline for both scripts: {a} vs {b}");
-    assert!((a - (rect.bottom() - 0.5 - desc)).abs() < 0.01, "and it is the bottom edge minus the descent: {a}");
-    assert!(cjk.galley.size().y > latin.galley.size().y, "the CJK galley is the taller one, which is why its offset differs");
+    assert!((a - b).abs() < 0.5, "the same baseline for both scripts: {a} vs {b}");
+    assert!((a - (rect.bottom() - 0.5 - desc)).abs() < 0.5, "and it is the bottom edge minus the descent: {a}");
+}
+/// A wrapped CJK paragraph spaces its lines by the cell font's row height, the same box a Latin
+/// paragraph gets. epaint would otherwise take the row from the fallback face, and a Chinese
+/// paragraph would be ~40 % airier than the same text in Excel.
+#[test]
+fn a_wrapped_cjk_paragraph_uses_the_cell_fonts_line_height() {
+    crate::fonts::catalog();
+    let ctx = egui::Context::default();
+    crate::SheetApp::setup_context_for_language(&ctx, false, crate::i18n::Language::En);
+    let mut first = ctx.run_ui(Default::default(), |_ui| {});
+    first.textures_delta.clear();
+    if cella_engine::core::fonts::resolve_for_char('查').is_err() {
+        eprintln!("skipped: no CJK face on this machine");
+        return;
+    }
+    let font = FontId::new(14.67, crate::theme::cell_family("Calibri", false, false));
+    let engine = GridText::new();
+    let h = cell_line_height(&ctx, &font);
+    let text = "简体中文输入法与字体排版的一段比较长的说明文字，用来检查换行之后的行距是否按单元格字体的行高排。";
+    let lines = engine.wrap(&ctx, &font, text, Direction::Auto, Color32::BLACK, 120.0).expect("a shaped wrap");
+    assert!(lines.len() > 1, "the text wraps: {}", lines.len());
+    for line in &lines {
+        assert!((line.height() - h).abs() < 0.5, "each line is one cell row tall: {} vs {h}", line.height());
+    }
 }
