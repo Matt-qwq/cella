@@ -71,6 +71,22 @@ fn count(names: &[String], prefix: &str) -> usize {
     names.iter().filter(|n| n.starts_with(prefix) && !n.contains("_rels")).count()
 }
 
+/// `xdr:graphicFrame` requires its children in this order: `nvGraphicFramePr`, `xfrm`,
+/// `graphic` (ECMA-376 Part 1, `CT_GraphicalObjectFrame`, all required). The chart sheet's frame
+/// was written without the `xfrm`, and **Excel 16 refuses the whole package for it** — not a repair
+/// prompt: `Workbooks.Open` throws. Found 2026-12-02 by opening Cella's save of a real workbook
+/// (Apache POI's `WithChartSheet.xlsx`) in Excel; the same test opened fine until Cella saved it.
+#[test]
+fn a_chart_sheets_frame_carries_the_transform_excel_requires() {
+    let bytes = write_xlsx(&mixed_workbook()).unwrap();
+    let drawing = part(&bytes, "xl/drawings/drawing1.xml");
+    let frame = drawing.find("<xdr:graphicFrame").expect("a frame");
+    let names = drawing.find("</xdr:nvGraphicFramePr>").expect("the frame's name block");
+    let transform = drawing.find("<xdr:xfrm>").expect("the transform between the name block and the graphic");
+    let graphic = drawing.find("<a:graphic>").expect("the graphic");
+    assert!(frame < names && names < transform && transform < graphic, "schema order: {drawing}");
+}
+
 #[test]
 fn a_chart_sheet_round_trips_with_its_chart_and_position() {
     let bytes = write_xlsx(&mixed_workbook()).unwrap();
