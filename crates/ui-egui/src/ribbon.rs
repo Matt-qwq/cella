@@ -15,6 +15,7 @@ mod band;
 mod contextual;
 mod controls;
 mod data;
+mod draw;
 mod formulas;
 mod galleries;
 mod home;
@@ -30,11 +31,12 @@ pub(crate) use controls::{ComboResult, control_keytip, editable_combo, invoke, p
 
 use controls::{act, keytip};
 use data::data;
+use draw::draw;
 use formulas::formulas;
 pub use home::FONTS;
 
 use home::home;
-use insert::{draw, insert};
+use insert::insert;
 use page_layout::page_layout;
 use review::review;
 pub use shortcuts::shortcut;
@@ -357,7 +359,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
 /// Whether a tab draws the two-row band. Tabs move over one at a time; the rest keep the one-row
 /// controls they had until their turn comes (Home and Data are on it).
 fn flat_band(tab: &str) -> bool {
-    matches!(tab, "Home" | "Data")
+    matches!(tab, "Home" | "Insert" | "Draw" | "Page Layout" | "Formulas" | "Data" | "Review" | "View" | "Automate" | "Table Design" | "Chart Design")
 }
 
 /// The tab strip's height: one row of tabs, no rule under it (it and the band are one surface).
