@@ -80,8 +80,19 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   formulas, inline strings, styles, a text box, unicode sheet names, reordered sheets, matrix
   formulas). Apache-2.0, fetched at run time and never committed. [`docs/corpus.md`](corpus.md); the
   manifest has its own test (a path, a short hash, an http prefix or an empty corpus is refused).
+- **Landed (12-02): Excel opens what Cella saved, and the run says so.** `--keep <dir>` keeps each
+  saved copy under the workbook's own name with a `saved-copies.tsv` of the pairs, and `--excel` opens
+  **both files of every pair** in Excel 16 — the published file first as the control — so a file Excel
+  already refused cannot be blamed on the writer. With `DisplayAlerts` off, a file that needs repair
+  raises a COM error instead of a prompt, so no dialog and no human are involved. Result on the pinned
+  corpus (2026-12-02): **17 opened, and the one refusal (`123233_charts.xlsx`) is a file Excel refuses as
+  published too.** The check immediately paid for itself: it found that a **chart sheet** was saved with
+  a `xdr:graphicFrame` missing its required `xdr:xfrm`, and Excel refused the whole package rather than
+  repairing it (`b319560`); `WithChartSheet.xlsx` now opens with its 7 sheets. Run:
+  `cargo xtask corpus <dir> --all --keep <out> --excel`.
 - **Still missing:** running it in CI. `cargo xtask ci` stays offline — the corpus run is its own
-  command in the release checklist, and the CI environment still has to be given a network for it.
+  command in the release checklist, and the CI environment still has to be given a network for it (and
+  Excel, for the `--excel` half, which stays a local pre-release run).
 - **Landed 11-02 (Excel half):** the owner activated **Excel 16**, and [`cargo xtask oracle`](oracle.md)
   now opens every fixture in Excel as well as WPS: it refreshes every PivotTable, recalculates,
   saves a copy and reads it back, comparing every cell, format, merge, table, CF/DV/chart count

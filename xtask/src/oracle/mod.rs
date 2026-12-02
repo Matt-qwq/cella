@@ -9,8 +9,9 @@
 //! * **app** — an independent spreadsheet application opens the file, recalculates it and saves a
 //!   copy; Cella reads that copy back and the values must survive a foreign write.
 //!
-//! Neither probe proves that Microsoft Excel opens the file without a repair prompt. Only Excel
-//! does, and Excel is not available here (see `docs/gaps.md` §1).
+//! Neither probe proves that Microsoft Excel opens the file without a repair prompt. That half is
+//! `cargo xtask corpus <dir> --keep <out> --excel`, on a machine where Excel is installed
+//! (`docs/corpus.md`, `docs/gaps.md` §1).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

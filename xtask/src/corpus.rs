@@ -420,8 +420,11 @@ pub fn run(args: &[&str]) -> Result<(), String> {
     }
     if excel {
         let Some(dir) = keep_dir else {
-            return Err(format!("--excel needs --keep <dir>: the application opens the saved copies
-{}", main_usage()));
+            return Err(format!(
+                "--excel needs --keep <dir>: the application opens the saved copies
+{}",
+                main_usage()
+            ));
         };
         println!();
         println!("excel: opening every workbook twice, the published one first");

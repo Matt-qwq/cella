@@ -103,7 +103,7 @@ are in `plan/corpus-run-2026-11-03.md` (local).
 - **2026-11-02 — an undeclared `r:` prefix in a PivotTable part.** `slicer::pivot_ext` wrote
   `<x14:slicerCache r:id="rId2"/>` into `xl/pivotTables/pivotTableN.xml` without `xmlns:r` on that
   element, so `lxml` refused the part ("Namespace prefix r for id is not defined") and WPS refused
-  the file. Excel would have answered with a repair prompt. Fixed by declaring the prefix where it
+  the file. Excel answers that class with a repair prompt. Fixed by declaring the prefix where it
   is used; the new validator rule caught 11 saving tests red before the fix, and they are green
   after it. This is the class of defect a self round-trip cannot see: our own reader does not care.
 - **2026-11-02 — openpyxl's own built-in table for number format id 44** is missing the `;`
@@ -112,7 +112,9 @@ are in `plan/corpus-run-2026-11-03.md` (local).
 
 ## What it does not prove
 
-- **Excel does not repair-prompt on our files.** Only Excel does; the gate stays open.
+- **Whether Excel repair-prompts on our files** is answered by `cargo xtask corpus --excel`
+  ([corpus.md](corpus.md)), not here: the oracle's fixtures are built in code, and that check opens
+  the eighteen real workbooks the corpus pins, with each published file as its control.
 - **Charts are counted, not validated.** openpyxl does not model chart parts; it warns and drops
   unsupported extensions (sparklines, for one), so their presence is all that is checked here.
 - **WPS is not Excel.** It may accept a part Excel rejects, and it may reject one Excel accepts. It
