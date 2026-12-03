@@ -26,6 +26,7 @@ mod shortcuts;
 mod view;
 
 use automate::automate;
+pub(crate) use band::{Band, Cell};
 use contextual::{chart_design, table_design};
 pub(crate) use controls::{ComboResult, control_keytip, editable_combo, invoke, popup_command};
 
@@ -356,10 +357,23 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         });
 }
 
-/// Whether a tab draws the two-row band. Tabs move over one at a time; the rest keep the one-row
-/// controls they had until their turn comes (Home and Data are on it).
+/// Whether a tab draws the two-row band. Every tab does now, Header & Footer included.
 fn flat_band(tab: &str) -> bool {
-    matches!(tab, "Home" | "Insert" | "Draw" | "Page Layout" | "Formulas" | "Data" | "Review" | "View" | "Automate" | "Table Design" | "Chart Design")
+    matches!(
+        tab,
+        "Home"
+            | "Insert"
+            | "Draw"
+            | "Page Layout"
+            | "Formulas"
+            | "Data"
+            | "Review"
+            | "View"
+            | "Automate"
+            | "Table Design"
+            | "Chart Design"
+            | crate::paper_view::TAB
+    )
 }
 
 /// The tab strip's height: one row of tabs, no rule under it (it and the band are one surface).

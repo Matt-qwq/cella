@@ -54,7 +54,7 @@ enum Kind {
 }
 
 /// One cell of a band: a command id, the control that shows it, and where it sits.
-pub(super) struct Cell<'a> {
+pub(crate) struct Cell<'a> {
     icon: Icon,
     cmd: &'a str,
     kind: Kind,
@@ -73,7 +73,7 @@ pub(super) struct Cell<'a> {
 
 impl<'a> Cell<'a> {
     /// An icon-only cell that runs `cmd`.
-    pub(super) fn new(icon: Icon, cmd: &'a str) -> Self {
+    pub(crate) fn new(icon: Icon, cmd: &'a str) -> Self {
         Self {
             icon,
             cmd,
@@ -91,13 +91,13 @@ impl<'a> Cell<'a> {
     }
 
     /// Row 0 (the top) or row 1 (the bottom).
-    pub(super) fn row(mut self, row: usize) -> Self {
+    pub(crate) fn row(mut self, row: usize) -> Self {
         self.row = row.min(1);
         self
     }
 
     /// The verb shown beside (or under) the icon. Without one the cell is the bare icon.
-    pub(super) fn label(mut self, label: &'a str) -> Self {
+    pub(crate) fn label(mut self, label: &'a str) -> Self {
         self.label = label;
         if self.kind == Kind::Icon {
             self.kind = Kind::Verb;
@@ -106,20 +106,20 @@ impl<'a> Cell<'a> {
     }
 
     /// Icon over label, spanning both rows: the group's headline action.
-    pub(super) fn primary(mut self) -> Self {
+    pub(crate) fn primary(mut self) -> Self {
         self.kind = Kind::Primary;
         self
     }
 
     /// A caret for the command's variants.
-    pub(super) fn caret(mut self) -> Self {
+    pub(crate) fn caret(mut self) -> Self {
         self.caret = true;
         self
     }
 
     /// A bordered field showing `label`, `width` px wide: the font name box, the format box. A
     /// field has no glyph of its own, so it takes none.
-    pub(super) fn field(label: &'a str, width: f32, cmd: &'a str) -> Self {
+    pub(crate) fn field(label: &'a str, width: f32, cmd: &'a str) -> Self {
         Self {
             icon: Icon::Chevron,
             cmd,
@@ -137,33 +137,33 @@ impl<'a> Cell<'a> {
     }
 
     /// The caret is its own segment: the main half runs the command, the arrow opens a menu.
-    pub(super) fn split(mut self) -> Self {
+    pub(crate) fn split(mut self) -> Self {
         self.split = true;
         self.caret = true;
         self
     }
 
     /// The pressed state of a toggle.
-    pub(super) fn on(mut self, on: bool) -> Self {
+    pub(crate) fn on(mut self, on: bool) -> Self {
         self.on = Some(on);
         self
     }
 
     /// The tooltip, when it says more than the label does.
-    pub(super) fn tip(mut self, tip: &'a str) -> Self {
+    pub(crate) fn tip(mut self, tip: &'a str) -> Self {
         self.tip = Some(tip);
         self
     }
 
     /// The name of the caret half, when it opens something other than the button's own command
     /// (a menu of border presets is not "Borders").
-    pub(super) fn arrow(mut self, label: &'a str) -> Self {
+    pub(crate) fn arrow(mut self, label: &'a str) -> Self {
         self.arrow = Some(label);
         self
     }
 
     /// A colour rule under the icon, for a fill or font-colour button.
-    pub(super) fn swatch(mut self, colour: Option<Color32>) -> Self {
+    pub(crate) fn swatch(mut self, colour: Option<Color32>) -> Self {
         self.swatch = colour;
         self
     }
@@ -183,7 +183,7 @@ impl<'a> Cell<'a> {
 }
 
 /// The band being laid out. Place groups in order, then `Band::finish` reserves the space.
-pub(super) struct Band<'a> {
+pub(crate) struct Band<'a> {
     ui: &'a mut Ui,
     prefix: String,
     origin: Pos2,
@@ -193,13 +193,13 @@ pub(super) struct Band<'a> {
 
 impl<'a> Band<'a> {
     /// Starts a band at the cursor. `prefix` is the armed keytip prefix ("" when none).
-    pub(super) fn new(ui: &'a mut Ui, prefix: &str) -> Self {
+    pub(crate) fn new(ui: &'a mut Ui, prefix: &str) -> Self {
         let origin = pos2(ui.cursor().min.x + EDGE, ui.cursor().min.y);
         Self { ui, prefix: prefix.to_string(), origin, x: origin.x, groups: 0 }
     }
 
     /// One group: `f` fills its rows left to right, then the hairline after it is drawn.
-    pub(super) fn group(&mut self, f: impl FnOnce(&mut Group)) {
+    pub(crate) fn group(&mut self, f: impl FnOnce(&mut Group)) {
         let mut x = self.x;
         if self.groups > 0 {
             let t = Tokens::get(self.ui.ctx());
@@ -216,14 +216,14 @@ impl<'a> Band<'a> {
     }
 
     /// Reserve the band in the parent layout, so a scroll area knows how wide it is.
-    pub(super) fn finish(self) -> Rect {
+    pub(crate) fn finish(self) -> Rect {
         let w = self.x - self.origin.x + EDGE;
         self.ui.allocate_space(vec2(w, BAND_H)).1
     }
 }
 
 /// One group's two rows.
-pub(super) struct Group<'u, 'p> {
+pub(crate) struct Group<'u, 'p> {
     ui: &'u mut Ui,
     prefix: &'p str,
     origin: Pos2,
@@ -301,12 +301,12 @@ impl Group<'_, '_> {
     }
 
     /// Place one cell: paint it, name it for assistive tech, badge it, and return the response.
-    pub(super) fn cell(&mut self, c: Cell<'_>) -> Response {
+    pub(crate) fn cell(&mut self, c: Cell<'_>) -> Response {
         self.place(c).0
     }
 
     /// A cell whose caret is a separate segment: the main half runs the command, the arrow a menu.
-    pub(super) fn split(&mut self, c: Cell<'_>) -> (Response, Response) {
+    pub(crate) fn split(&mut self, c: Cell<'_>) -> (Response, Response) {
         let (main, arrow) = self.place(c);
         match arrow {
             Some(a) => (main, a),
@@ -403,7 +403,7 @@ impl Group<'_, '_> {
     }
 
     /// Put a real widget in a cell (the font-size field, which edits text in its own `Ui`).
-    pub(super) fn widget(&mut self, row: usize, w: f32, f: impl FnOnce(&mut Ui, Rect)) -> Rect {
+    pub(crate) fn widget(&mut self, row: usize, w: f32, f: impl FnOnce(&mut Ui, Rect)) -> Rect {
         let r = self.take(row, w, false);
         let mut child = self.ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)));
         f(&mut child, r);
@@ -411,7 +411,7 @@ impl Group<'_, '_> {
     }
 
     /// The `Ui` under the band, for a caller that draws something of its own.
-    pub(super) fn ui(&mut self) -> &mut Ui {
+    pub(crate) fn ui(&mut self) -> &mut Ui {
         self.ui
     }
 }

@@ -869,79 +869,89 @@ fn hf_presets(language: crate::i18n::Language, sheet_name: &str, file: &str) -> 
 
 /// The Header & Footer contextual ribbon tab.
 pub fn ribbon_tab(app: &mut SheetApp, ui: &mut egui::Ui) {
-    use crate::widgets::big_button;
+    use crate::ribbon::{Band, Cell};
     let Some(e) = app.grid.hf_edit.as_ref() else { return };
     let (footer, kind) = (e.footer, e.kind);
     let (sheet_name, file) =
         app.session.active().map(|d| (d.wb.sheet(e.sheet).map(|s| s.name.clone()).unwrap_or_default(), d.display_title())).unwrap_or_default();
-    // Header & Footer presets (shown with sample values, as the result will read).
-    for (label, part, key) in [("Header", false, "hf.headerMenu"), ("Footer", true, "hf.footerMenu")] {
-        let r = big_button(ui, if part { Icon::Footer } else { Icon::Header }, label, label, true);
-        crate::ribbon::control_keytip(app, ui, &r, key);
-        let forced = crate::ribbon::invoke(app, key);
-        egui::Popup::menu(&r).open_memory(crate::ribbon::popup_command(forced, r.clicked())).show(|ui| {
-            for (text, spec) in hf_presets(app.ui.language, &sheet_name, &file) {
-                if ui.button(text).clicked() {
-                    let sheet = app.grid.hf_edit.as_ref().map(|e| e.sheet).unwrap_or(0);
-                    cancel(app);
-                    app.run_or_alert("pageLayout.headerFooter", json!({"sheet": sheet, hf_key(kind, part): spec}));
-                    ui.close();
+    let lang = app.ui.language;
+    let prefix = app.keytips.prefix().unwrap_or_default().to_string();
+    let mut band = Band::new(ui, &prefix);
+
+    // The two preset menus, each entry shown with the sample values the result will read.
+    band.group(|g| {
+        for (row, icon, label, part, key) in [(0, Icon::Header, "Header", false, "hf.headerMenu"), (1, Icon::Footer, "Footer", true, "hf.footerMenu")]
+        {
+            let text = lang.tr(label);
+            let cell = g.cell(Cell::new(icon, key).row(row).label(text).primary().caret().tip(label));
+            let forced = crate::ribbon::invoke(app, key);
+            egui::Popup::menu(&cell).open_memory(crate::ribbon::popup_command(forced, cell.clicked())).show(|ui| {
+                for (text, spec) in hf_presets(app.ui.language, &sheet_name, &file) {
+                    if ui.button(text).clicked() {
+                        let sheet = app.grid.hf_edit.as_ref().map(|e| e.sheet).unwrap_or(0);
+                        cancel(app);
+                        app.run_or_alert("pageLayout.headerFooter", json!({"sheet": sheet, hf_key(kind, part): spec}));
+                        ui.close();
+                    }
                 }
-            }
-        });
-    }
-    sep(ui);
-    for (icon, label, tip, field, key) in [
-        (Icon::PageNumber, "Page\nNumber", "Page Number", "&[Page]", "hf.pageNumber"),
-        (Icon::PageCount, "Number\nof Pages", "Number of Pages", "&[Pages]", "hf.pageCount"),
-        (Icon::Calendar, "Current\nDate", "Current Date", "&[Date]", "hf.date"),
-        (Icon::Clock, "Current\nTime", "Current Time", "&[Time]", "hf.time"),
-        (Icon::Folder, "File\nPath", "File Path", "&[Path]&[File]", "hf.path"),
-        (Icon::FileName, "File\nName", "File Name", "&[File]", "hf.fileName"),
-        (Icon::Sheet, "Sheet\nName", "Sheet Name", "&[Tab]", "hf.sheetName"),
-    ] {
-        let r = big_button(ui, icon, label, tip, false);
-        crate::ribbon::control_keytip(app, ui, &r, key);
-        if r.clicked() || crate::ribbon::invoke(app, key) {
-            insert_field(app, field);
-        }
-    }
-    sep(ui);
-    let gh = big_button(ui, Icon::Header, "Go to\nHeader", "Go to Header", false);
-    crate::ribbon::control_keytip(app, ui, &gh, "hf.goHeader");
-    if (gh.clicked() || crate::ribbon::invoke(app, "hf.goHeader")) && footer {
-        go_to(app, false);
-    }
-    let gf = big_button(ui, Icon::Footer, "Go to\nFooter", "Go to Footer", false);
-    crate::ribbon::control_keytip(app, ui, &gf, "hf.goFooter");
-    if (gf.clicked() || crate::ribbon::invoke(app, "hf.goFooter")) && !footer {
-        go_to(app, true);
-    }
-    sep(ui);
-    let (first, odd_even) = app
-        .session
-        .active()
-        .and_then(|d| d.wb.sheet(app.grid.hf_edit.as_ref().map_or(0, |e| e.sheet)).map(|s| (s.print.different_first, s.print.different_odd_even)))
-        .unwrap_or_default();
-    ui.vertical(|ui| {
-        let (mut f, mut o) = (first, odd_even);
-        let df = ui.checkbox(&mut f, tr(app, "Different First Page"));
-        crate::ribbon::control_keytip(app, ui, &df, "hf.differentFirst");
-        if df.changed() || crate::ribbon::invoke(app, "hf.differentFirst") {
-            set_option(app, "differentFirst", if df.changed() { f } else { !f });
-        }
-        let de = ui.checkbox(&mut o, tr(app, "Different Odd & Even Pages"));
-        crate::ribbon::control_keytip(app, ui, &de, "hf.differentOddEven");
-        if de.changed() || crate::ribbon::invoke(app, "hf.differentOddEven") {
-            set_option(app, "differentOddEven", if de.changed() { o } else { !o });
+            });
         }
     });
-}
 
-fn sep(ui: &mut egui::Ui) {
-    let t = Tokens::get(ui.ctx());
-    let (r, _) = ui.allocate_exact_size(vec2(13.0, 72.0), egui::Sense::hover());
-    ui.painter().line_segment([pos2(r.center().x, r.top() + 6.0), pos2(r.center().x, r.bottom() - 6.0)], Stroke::new(1.0, t.separator));
+    // The fields a header or footer can carry, one click each.
+    band.group(|g| {
+        for (row, icon, tip, field, key) in [
+            (0, Icon::PageNumber, "Page Number", "&[Page]", "hf.pageNumber"),
+            (0, Icon::PageCount, "Number of Pages", "&[Pages]", "hf.pageCount"),
+            (0, Icon::Calendar, "Current Date", "&[Date]", "hf.date"),
+            (0, Icon::Clock, "Current Time", "&[Time]", "hf.time"),
+            (1, Icon::Folder, "File Path", "&[Path]&[File]", "hf.path"),
+            (1, Icon::FileName, "File Name", "&[File]", "hf.fileName"),
+            (1, Icon::Sheet, "Sheet Name", "&[Tab]", "hf.sheetName"),
+        ] {
+            let cell = g.cell(Cell::new(icon, key).row(row).tip(tip));
+            if cell.clicked() || crate::ribbon::invoke(app, key) {
+                insert_field(app, field);
+            }
+        }
+    });
+
+    // Moving between the header and the footer of the page being edited.
+    band.group(|g| {
+        let header = g.cell(Cell::new(Icon::Header, "hf.goHeader").tip("Go to Header"));
+        if (header.clicked() || crate::ribbon::invoke(app, "hf.goHeader")) && footer {
+            go_to(app, false);
+        }
+        let foot = g.cell(Cell::new(Icon::Footer, "hf.goFooter").tip("Go to Footer"));
+        if (foot.clicked() || crate::ribbon::invoke(app, "hf.goFooter")) && !footer {
+            go_to(app, true);
+        }
+    });
+
+    // The two page setups that change which header or footer a page shows.
+    band.group(|g| {
+        let (first, odd_even) = app
+            .session
+            .active()
+            .and_then(|d| d.wb.sheet(app.grid.hf_edit.as_ref().map_or(0, |e| e.sheet)).map(|s| (s.print.different_first, s.print.different_odd_even)))
+            .unwrap_or_default();
+        let df = g.cell(Cell::new(Icon::PageBreak, "hf.differentFirst").label(lang.tr("Different First Page")).on(first).tip("Different First Page"));
+        if df.clicked() || crate::ribbon::invoke(app, "hf.differentFirst") {
+            set_option(app, "differentFirst", !first);
+        }
+        let de = g.cell(
+            Cell::new(Icon::PageBreak, "hf.differentOddEven")
+                .row(1)
+                .label(lang.tr("Different Odd & Even Pages"))
+                .on(odd_even)
+                .tip("Different Odd & Even Pages"),
+        );
+        if de.clicked() || crate::ribbon::invoke(app, "hf.differentOddEven") {
+            set_option(app, "differentOddEven", !odd_even);
+        }
+    });
+
+    band.finish();
 }
 
 #[cfg(test)]
