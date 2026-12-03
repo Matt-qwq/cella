@@ -516,15 +516,32 @@ fn transfer_of(bits: u32) -> FontColorTransferFunction {
     }
 }
 
+/// How much of a texel's per-channel coverage survives the blend toward its own mean: 1.0 is full
+/// subpixel (ClearType), 0.0 is the grayscale coverage. ~CELLA_LCD_STRENGTH~ sets it before the first
+/// glyph is composited; the preference that will own it lands with the slider.
+fn strength() -> f32 {
+    static STRENGTH: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *STRENGTH.get_or_init(|| std::env::var("CELLA_LCD_STRENGTH").ok().and_then(|v| v.parse::<f32>().ok()).map(|v| v.clamp(0.0, 1.0)).unwrap_or(1.0))
+}
+
 /// One glyph's premultiplied patch, blended in gamma space against the background it will sit on.
 fn composite(cov: &[[u8; PHASES]], fg: [u8; 3], bg: [u8; 3], transfer: FontColorTransferFunction) -> Vec<Color32> {
+    let strength = strength();
     let mut out = Vec::with_capacity(cov.len());
     for texel in cov {
-        let cc = [
+        let mut cc = [
             transfer.alpha_from_coverage(f32::from(texel[0]) / 255.0),
             transfer.alpha_from_coverage(f32::from(texel[1]) / 255.0),
             transfer.alpha_from_coverage(f32::from(texel[2]) / 255.0),
         ];
+        // Blending each channel toward the mean keeps the glyph's weight exactly and only takes
+        // colour out of its edges: at 0 the three channels are the grayscale coverage.
+        if strength < 1.0 {
+            let mean = (cc[0] + cc[1] + cc[2]) / 3.0;
+            for c in &mut cc {
+                *c = (mean + (*c - mean) * strength).clamp(0.0, 1.0);
+            }
+        }
         let a = cc[0].max(cc[1]).max(cc[2]).clamp(0.0, 1.0);
         if a <= 0.0 {
             out.push(Color32::TRANSPARENT);
