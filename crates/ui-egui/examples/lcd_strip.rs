@@ -29,6 +29,7 @@ fn main() {
     let mut scale = 1.0f32;
     let mut subpixel = true;
     let mut dark = false;
+    let mut strength: Option<f32> = None;
     let mut out = "lcd_strip.png".to_string();
     let mut i = 0;
     while i < args.len() {
@@ -39,9 +40,16 @@ fn main() {
             }
             "--no-subpixel" => subpixel = false,
             "--dark" => dark = true,
+            "--lcd-strength" => {
+                i += 1;
+                strength = args.get(i).and_then(|s| s.parse().ok());
+            }
             a => out = a.to_string(),
         }
         i += 1;
+    }
+    if let Some(v) = strength {
+        cella_ui_egui::lcd::set_strength(v);
     }
     let mut s = Session::new();
     s.new_workbook();

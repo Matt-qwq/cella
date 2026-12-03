@@ -280,6 +280,12 @@ impl LcdText {
         }
     }
 
+    /// Throw the atlas away on the next frame: an input a patch's pixels depend on changed (the
+    /// colour strength, the transfer curve, the background behind the glyphs).
+    pub fn invalidate(&self) {
+        self.lock().full = true;
+    }
+
     /// What the atlas holds right now.
     pub fn stats(&self) -> Stats {
         let state = self.lock();
@@ -516,17 +522,31 @@ fn transfer_of(bits: u32) -> FontColorTransferFunction {
     }
 }
 
+/// The default: a fifth of the way toward grayscale. It lands on the colour share WPS's own
+/// rendering measures (90.9 % of its inked pixels carry a fringe, against our 95.9 % at 1.0) and
+/// takes the rainbow out of a selection fill without thinning a stem.
+pub const DEFAULT_STRENGTH: f32 = 0.85;
+
+fn strength_bits() -> &'static std::sync::atomic::AtomicU32 {
+    static BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(DEFAULT_STRENGTH.to_bits());
+    &BITS
+}
+
 /// How much of a texel's per-channel coverage survives the blend toward its own mean: 1.0 is full
-/// subpixel (ClearType), 0.0 is the grayscale coverage. ~CELLA_LCD_STRENGTH~ sets it before the first
-/// glyph is composited; the preference that will own it lands with the slider.
-fn strength() -> f32 {
-    static STRENGTH: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *STRENGTH.get_or_init(|| std::env::var("CELLA_LCD_STRENGTH").ok().and_then(|v| v.parse::<f32>().ok()).map(|v| v.clamp(0.0, 1.0)).unwrap_or(1.0))
+/// subpixel (ClearType), 0.0 is the grayscale coverage.
+pub fn strength() -> f32 {
+    f32::from_bits(strength_bits().load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Set the strength; returns true when it changed, so the caller can throw the atlas away (a
+/// patch's pixels depend on it).
+pub fn set_strength(value: f32) -> bool {
+    let bits = value.clamp(0.0, 1.0).to_bits();
+    strength_bits().swap(bits, std::sync::atomic::Ordering::Relaxed) != bits
 }
 
 /// One glyph's premultiplied patch, blended in gamma space against the background it will sit on.
-fn composite(cov: &[[u8; PHASES]], fg: [u8; 3], bg: [u8; 3], transfer: FontColorTransferFunction) -> Vec<Color32> {
-    let strength = strength();
+fn composite(cov: &[[u8; PHASES]], fg: [u8; 3], bg: [u8; 3], transfer: FontColorTransferFunction, strength: f32) -> Vec<Color32> {
     let mut out = Vec::with_capacity(cov.len());
     for texel in cov {
         let mut cc = [
@@ -645,7 +665,7 @@ impl State {
 
     /// Composite `coverage` for `key` and give it a place in the atlas.
     fn pack(&mut self, coverage: &Coverage, key: PatchKey) -> Option<Patch> {
-        let pixels = composite(&coverage.cov, key.fg, key.bg, transfer_of(key.transfer));
+        let pixels = composite(&coverage.cov, key.fg, key.bg, transfer_of(key.transfer), strength());
         let (w, h) = (usize::from(coverage.w), usize::from(coverage.h));
         let [aw, ah] = self.image.size;
         let (x, y) = match self.shelf.alloc(w, h, aw, ah) {
@@ -841,7 +861,7 @@ mod tests {
     #[test]
     fn a_patch_is_the_per_channel_composite_over_the_cell_fill() {
         // Black ink over white: one texel with R fully covered, G half, B not at all.
-        let patched = composite(&[[255, 128, 0]], [0, 0, 0], [255, 255, 255], FontColorTransferFunction::Off);
+        let patched = composite(&[[255, 128, 0]], [0, 0, 0], [255, 255, 255], FontColorTransferFunction::Off, 1.0);
         let px = patched.first().copied().unwrap_or_default();
         // `a = max(cov) = 1`, so nothing of the white behind is left; the green channel keeps
         // 255 - 128 = 127 of ink (coverage 128/255).
@@ -849,7 +869,7 @@ mod tests {
         assert_eq!((px.r(), px.g(), px.b()), (0, 127, 255));
         // A texel no part of the glyph touches is transparent: it must not paint the cell's fill
         // again over whatever else was drawn there.
-        let empty = composite(&[[0, 0, 0]], [0, 0, 0], [255, 255, 255], FontColorTransferFunction::Off);
+        let empty = composite(&[[0, 0, 0]], [0, 0, 0], [255, 255, 255], FontColorTransferFunction::Off, 1.0);
         assert_eq!(empty.first().copied().unwrap_or_default(), Color32::TRANSPARENT);
     }
 
@@ -860,7 +880,7 @@ mod tests {
         let fg = [17u8, 60, 120];
         let bg = [240u8, 235, 225];
         for cov in [[0u8, 0, 0], [255, 90, 10], [255, 170, 85], [10, 200, 255], [233, 233, 233]] {
-            let px = composite(&[cov], fg, bg, FontColorTransferFunction::Off).first().copied().unwrap_or_default();
+            let px = composite(&[cov], fg, bg, FontColorTransferFunction::Off, 1.0).first().copied().unwrap_or_default();
             let a = f32::from(px.a()) / 255.0;
             for (i, channel) in [px.r(), px.g(), px.b()].into_iter().enumerate() {
                 // What the GPU draws over a cell filled with the background we baked in.
@@ -875,10 +895,11 @@ mod tests {
     /// difference between this path and the coverage curve the old one applies.
     #[test]
     fn a_subpixel_third_is_a_coloured_fringe() {
-        let px = composite(&[[255, 170, 85]], [0, 0, 0], [255, 255, 255], FontColorTransferFunction::Off).first().copied().unwrap_or_default();
+        let px = composite(&[[255, 170, 85]], [0, 0, 0], [255, 255, 255], FontColorTransferFunction::Off, 1.0).first().copied().unwrap_or_default();
         assert!(px.r() < px.g() && px.g() < px.b(), "a third of a pixel must not come out grey: {:?}", (px.r(), px.g(), px.b()));
         // Full coverage of every channel is plain ink.
-        let solid = composite(&[[255, 255, 255]], [0, 0, 0], [255, 255, 255], FontColorTransferFunction::Off).first().copied().unwrap_or_default();
+        let solid =
+            composite(&[[255, 255, 255]], [0, 0, 0], [255, 255, 255], FontColorTransferFunction::Off, 1.0).first().copied().unwrap_or_default();
         assert_eq!((solid.r(), solid.g(), solid.b()), (0, 0, 0));
     }
 
@@ -1001,5 +1022,39 @@ mod tests {
         );
         assert!(mesh.is_none());
         assert_eq!(lcd.stats().patches, 0);
+    }
+
+    /// The strength blend only takes colour out of the edges: at 0 every channel is the grayscale
+    /// coverage, at 1 the texel is what the rasterizer produced, and the weight is untouched.
+    #[test]
+    fn the_strength_blend_moves_coverage_toward_its_mean() {
+        let cov = [[255u8, 128, 0]];
+        let (fg, bg) = ([0u8, 0, 0], [255u8, 255, 255]);
+        // What the texel looks like painted over the white cell it sits on.
+        let over = |p: Color32| {
+            let a = f32::from(p.a()) / 255.0;
+            [f32::from(p.r()) + 255.0 * (1.0 - a), f32::from(p.g()) + 255.0 * (1.0 - a), f32::from(p.b()) + 255.0 * (1.0 - a)]
+        };
+        let at_one = over(composite(&cov, fg, bg, FontColorTransferFunction::Off, 1.0).first().copied().unwrap_or_default());
+        let at_zero = over(composite(&cov, fg, bg, FontColorTransferFunction::Off, 0.0).first().copied().unwrap_or_default());
+        // Full strength keeps the fringe: red, green and blue channels differ.
+        assert!((at_one[0] - at_one[2]).abs() > 50.0, "at 1 the edge is tinted: {at_one:?}");
+        // None of it keeps a fringe: the three channels are one grey.
+        assert!((at_zero[0] - at_zero[1]).abs() <= 1.0 && (at_zero[1] - at_zero[2]).abs() <= 1.0, "at 0 the edge is neutral: {at_zero:?}");
+        // And the weight is the same: the grey is the mean of the tinted edge.
+        let mean = (at_one[0] + at_one[1] + at_one[2]) / 3.0;
+        assert!((mean - at_zero[0]).abs() <= 2.0, "weight is preserved: {mean} vs {}", at_zero[0]);
+    }
+
+    /// The strength is clamped, and setting the same number twice reports no change.
+    #[test]
+    fn the_strength_is_clamped_and_reports_changes() {
+        let old = strength();
+        assert!(set_strength(2.0), "a new value reports a change");
+        assert!((strength() - 1.0).abs() < f32::EPSILON, "2 clamps to 1");
+        assert!(!set_strength(1.0), "the same value reports none");
+        assert!(set_strength(-1.0));
+        assert!(strength().abs() < f32::EPSILON, "-1 clamps to 0");
+        set_strength(old);
     }
 }

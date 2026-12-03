@@ -264,6 +264,8 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, mut p: Json
                 ("options.autoComplete", "Enable AutoComplete for cell values", "{on?: bool} (toggles without it) → {on}"),
                 ("options.softText", "Smooth text rendering (no hinting)", "{on?: bool} (toggles without it) → {on}"),
                 ("options.boldText", "Heavier text", "{on?: bool} (toggles without it) → {on}"),
+                ("options.subpixelText", "Subpixel cell text", "{on?: bool} (toggles without it) → {on}"),
+                ("options.subpixelStrength", "Subpixel colour strength", "{value: 0.0–1.0} (clamped) → {value}"),
                 ("options.reduceMotion", "Reduce motion", "{on?: bool} (toggles without it) → {on}"),
                 ("view.interfaceScale", "Interface Size", "{percent: 75–200 | \"auto\"} (100 = auto; clamped)"),
                 ("ui.dialog", "Open Dialog", ""),

@@ -519,6 +519,10 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Draws text from its outlines, as macOS and Linux do: rounder at 100 %, softer at 200 %. Takes effect immediately." => {
             "按字形轮廓绘制（与 macOS、Linux 相同）：100% 下更圆润，200% 下更柔和。立即生效。"
         }
+        "Subpixel text colour" => "次像素文字色边",
+        "How much colour a subpixel edge keeps: 1 is ClearType's full fringe, 0 is the grayscale coverage. Weight does not change." => {
+            "次像素边缘保留多少颜色：1 是 ClearType 的完整色边，0 是灰度覆盖率。笔画粗细不变。"
+        }
         "Heavier text" => "更粗的文字",
         "Reduce motion" => "减少动态效果",
         "Saving" => "正在保存",

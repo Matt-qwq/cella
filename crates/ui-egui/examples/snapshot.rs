@@ -32,6 +32,7 @@ fn main() {
     let mut language: Option<String> = None;
     let mut hf_edit: Option<String> = None;
     let mut wait_fonts = false;
+    let mut lcd_strength: Option<f32> = None;
     let mut subpixel = true;
     let mut out = "snapshot.png".to_string();
     let mut i = 0;
@@ -69,6 +70,10 @@ fn main() {
                 tab = args.get(i).cloned();
             }
             "--dark" => dark = true,
+            "--lcd-strength" => {
+                i += 1;
+                lcd_strength = args.get(i).and_then(|s| s.parse().ok());
+            }
             "--high-contrast" => high_contrast = true,
             "--pane" => {
                 i += 1;
@@ -129,6 +134,9 @@ fn main() {
     // before the first frame instead of the snapshot falling back to a generic face.
     if wait_fonts {
         cella_ui_egui::fonts::catalog();
+        if let Some(v) = lcd_strength {
+            cella_ui_egui::lcd::set_strength(v);
+        }
     }
     // The desktop shell sets the font context up before the first frame. Without it the grid paints
     // with egui's built-in fonts and every non-Latin script shows as boxes (`--fonts` only waits for

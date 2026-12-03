@@ -96,6 +96,10 @@ pub struct UiState {
     /// where it can be used ([crate::lcd]); a preference so it can be compared side by side.
     #[serde(default = "on_by_default")]
     pub subpixel_text: bool,
+    /// How much colour a subpixel edge keeps, 0..=1: 1 is full ClearType, 0 is the grayscale
+    /// coverage. The default (0.85) matches the colour share WPS's own rendering measures.
+    #[serde(default = "default_lcd_strength")]
+    pub lcd_strength: f32,
     pub recent: Vec<String>,
     /// One-shot keytip request for a ribbon control: set when a keytip action resolves to
     /// [`keytips::Action::Control`], consumed (and cleared) by the control's render site.
@@ -177,6 +181,7 @@ impl Default for UiState {
             soft_text: false,
             bold_text: false,
             subpixel_text: true,
+            lcd_strength: lcd::DEFAULT_STRENGTH,
             recent: vec![],
             keytip_invoke: None,
             language: i18n::Language::En,
@@ -188,6 +193,11 @@ impl Default for UiState {
 /// The default for a persisted switch that is on unless it was saved off.
 fn on_by_default() -> bool {
     true
+}
+
+/// The default subpixel colour strength, from the module that owns the number.
+fn default_lcd_strength() -> f32 {
+    lcd::DEFAULT_STRENGTH
 }
 
 impl UiState {
@@ -963,6 +973,16 @@ impl SheetApp {
                 self.ui.subpixel_text = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.subpixel_text);
                 Ok(json!({"on": self.ui.subpixel_text}))
             }
+            // How much colour a subpixel edge keeps, 0..=1. The atlas is rebuilt for it, so the
+            // change is visible on the next frame.
+            "options.subpixelStrength" => {
+                let value = p.get("value").and_then(Json::as_f64).map(|v| v as f32).unwrap_or(lcd::DEFAULT_STRENGTH).clamp(0.0, 1.0);
+                self.ui.lcd_strength = value;
+                if lcd::set_strength(value) {
+                    self.lcd.invalidate();
+                }
+                Ok(json!({"value": value}))
+            }
             "view.interfaceScale" => {
                 // `{"percent": 125}` or `{"percent": "auto"}`; out-of-range values are clamped.
                 let percent = match p.get("percent") {
@@ -1622,6 +1642,11 @@ impl SheetApp {
         // A new frame for the subpixel text atlas: forget the last frame's counters, and drop the
         // atlas if the patches from the last one filled it (nothing it holds has been drawn yet).
         self.lcd.begin_frame();
+        // The subpixel colour strength: a stored preference, applied once per frame (the setter
+        // compares, so the atlas is only thrown away when the number actually changed).
+        if lcd::set_strength(self.ui.lcd_strength) {
+            self.lcd.invalidate();
+        }
         // A display or interface-scale change changes how dense the glyph rasterization is, and
         // the coverage curve follows it; the smooth-text switch changes hinting and the curve
         // outright. Either re-applies the text options, and egui rebuilds its atlas for them.

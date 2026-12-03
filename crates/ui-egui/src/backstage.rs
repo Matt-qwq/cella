@@ -997,6 +997,12 @@ fn options(app: &mut SheetApp, ui: &mut Ui) {
         app.run_or_alert("options.boldText", json!({"on": bold}));
     }
     dim(ui, lang.tr("Thickens the strokes by a fraction of a pixel, for text that reads thin at 100 %. Takes effect immediately."));
+    // Subpixel colour: how much of the ClearType colour an edge keeps, under the switch below.
+    let mut strength = app.ui.lcd_strength;
+    if ui.add(egui::Slider::new(&mut strength, 0.0..=1.0).text(lang.tr("Subpixel text colour"))).changed() {
+        app.run_or_alert("options.subpixelStrength", json!({"value": strength}));
+    }
+    dim(ui, lang.tr("How much colour a subpixel edge keeps: 1 is ClearType's full fringe, 0 is the grayscale coverage. Weight does not change."));
     ui.add_space(6.0);
     // Movement is decoration: reduced motion keeps the information and drops the animation.
     let mut calm = app.ui.reduce_motion;
