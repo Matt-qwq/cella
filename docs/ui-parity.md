@@ -25,7 +25,7 @@ Sources: `crates/ui-egui/src` (ribbon, grid, editor, formula bar, dialogs, panes
 | Backstage (File) view: Info, New with templates, Open recent, Export, Options | yes | yes (#174, 10-11): the File tab opens a full-window view (Esc or the back arrow return) with Home, New (blank + the three samples), Open (recent + Browse; the recent list tells when each workbook was last changed, 10-12), Info (location, properties, Protect Workbook), Save, Save As, Print (page preview, active sheet or workbook, fit to page, Page Setup), Export (PDF, CSV, web page), Close and Options (`file.options`: theme, language, formula bar, AutoSave, calculation) | no Account, Share or template gallery beyond the samples; Options applies at once (no OK/Cancel dialog) and holds only the settings Cella has |
 | Dark mode, system appearance | yes | yes | done (10-09); follows the system on first run, title-bar switch and File › Display theme (#194, #239) |
 | Page Layout view (paper view with rulers and header editing) | yes | yes (#329, 10-11): per-sheet view saved in XLSX, pages with margins and gaps on the print pagination, "Click to add data" pages, rulers (inches or centimetres), headers and footers drawn and edited in place with a Header & Footer tab | margins and print areas drag on the rulers (#792, headers and footers too); page order, black and white and draft quality print (11-14); Different First Page and Odd & Even pages are model, dialog and print; header/footer pictures missing (1–3 h) |
-| Multiple windows per workbook | yes | yes (11-14): View ▸ New Window opens a real second OS window on the same document; the window list, Switch Windows, Hide/Unhide and Close Window all name windows (desktop-verified; the browser build has one window by design) | see [hardware-parity.md](hardware-parity.md) |
+| Multiple windows per workbook | yes | yes (11-14): View ▸ New Window opens a real second OS window on the same document; the window list, Switch Windows, Hide/Unhide and Close Window all name windows (desktop-verified) | see [hardware-parity.md](hardware-parity.md) |
 
 ## Grid interaction
 
@@ -335,7 +335,7 @@ Grid cell text is drawn in **subpixel (LCD) coverage**, the way ClearType draws:
 device pixel column -- one per colour channel -- composited over the cell's own fill, with the glyph
 origin snapped to a whole pixel so a hinted stem lands on one column and reads solid at 100 %. The
 quads go through epaint's own painter (no custom shader, no callback), so clip rects, layer order,
-the screenshot tests and the browser build are unaffected. Implementation:
+the screenshot tests are unaffected. Implementation:
 @@crates/ui-egui/src/lcd.rs@@; the comparison strip is
 @@cargo run -p cella-ui-egui --example lcd_strip -- [--no-subpixel] out.png@@.
 
@@ -351,7 +351,7 @@ signature.
 
 What stays on the grayscale atlas: row and column headers, wrapped and rotated cells, text that
 overflows into a neighbour, a cell with a data bar or a conditional-format icon behind its text, a
-mixed-script cell, and the browser build. @@options.subpixelText: false@@ switches the whole grid
+mixed-script cell. @@options.subpixelText: false@@ switches the whole grid
 back.
 
 ## Work (50–80 h)

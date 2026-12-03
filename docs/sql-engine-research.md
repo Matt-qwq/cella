@@ -46,9 +46,9 @@ process), and anything GPL/AGPL.
 ## What the trade really is
 
 **DuckDB is the best engine for the job and the worst fit for one rule.** It reads Parquet directly,
-has `PIVOT`/window/CTE, and is the fastest of these on a group-by at this size. The moment the data
-model is DuckDB, the browser build loses the feature — unless we accept "the data model is
-desktop-only", which is a product statement, not a technical detail.
+has `PIVOT`/window/CTE, and is the fastest of these on a group-by at this size. The rule it failed
+was "no C toolchain": a browser target was on the table then, and DuckDB does not build for it. That
+target is gone (12-04), so the cost that remains is the bundled C++ build behind a feature.
 
 **DataFusion is the best fit for the rules.** Pure Rust, Apache-2.0, in-process, wasm-proven by a
 third party, and it can read the Parquet files we already write. The costs: the Arrow dependency tree
@@ -120,8 +120,8 @@ how a pivot's cells map onto the query result — that is the integration work, 
 
 The engine landed as `crates/sql` (L2): `Engine::in_memory`, `load_rows` (rows Cella already
 holds), `load_file` (a Parquet/CSV file the engine reads itself), `query` (a bounded `Table` back)
-and `execute`, with DuckDB behind a `duckdb` feature the desktop build turns on and the browser
-build leaves off (every call there returns `Unavailable`; `available()` says so). The questions the
+and `execute`, with DuckDB behind a `duckdb` feature the desktop build turns on and the gate leaves
+off (every call there returns `Unavailable`; `available()` says so). The questions the
 spike could not answer are answered now, by
 `cargo run -p cella-sql --example sql_probe --release --features duckdb`:
 
@@ -152,7 +152,7 @@ What that means for the next round:
 
 ## The engine now holds the model (11-25)
 
-`crates/engine` gained a `sql-engine` feature (on in the desktop and CLI apps, off in the browser,
+`crates/engine` gained a `sql-engine` feature (on in the desktop and CLI apps, off in the gate,
 where the command says so) and **`data.model.query {sql} → {columns, rows}`**: read-only SQL over
 the model's tables, from the command set, the control channel and MCP. The engine keeps a copy of
 every model table, filled once on first use and rebuilt whenever the model changes (a load, a

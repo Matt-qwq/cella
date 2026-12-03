@@ -19,7 +19,6 @@ window holds and whether a driver bug can take the process down.
 | **OpenGL** | Windows fallback; Linux default | The oldest of the three. Works on chips whose driver has no DirectX 12 (and in virtual machines), saves memory, and has the weakest driver quality control — AMD's Windows OpenGL driver is the one that crashed (§ "Why DirectX 12") |
 | **Vulkan** | Linux, Android; selectable on Windows | The cross-platform modern API. Never chosen automatically on Windows: Intel's Vulkan driver has crashed here (`igvk64.dll`, #120) and a screenshot readback hung in an older build |
 | **Metal** | macOS (the only one) | Not a choice; eframe uses it |
-| **WebGPU / WebGL2** | The browser build | The browser decides; there is no setting |
 
 `WARP` — DirectX 12's software rasterizer — is kept in the candidate list for machines whose DirectX
 12 offers nothing but a software adapter, so the window still appears without an OpenGL driver
@@ -51,7 +50,6 @@ under the row.
   自动 rather than breaking the start.
 - `WGPU_BACKEND=dx12|gl|vulkan` (and `WGPU_ADAPTER_NAME`) still override everything for a single run:
   an environment override is a debugging decision and nothing moves it, not even the crash rule below.
-- The choice only exists in the desktop build; the browser's renderer is the browser's.
 
 ## When a driver crashes
 

@@ -64,12 +64,13 @@ Two things still read the records one by one, and say so when a table is too big
 field SQL cannot compose (**product**, **standard deviation**, **variance**) and a **text column
 summed**.
 
-## The browser build has no engine
+## A build without the engine
 
-The engine is a bundled C++ database, so it is **desktop only**. The web build keeps the workbook,
-the queries, the model's *definition* and the reports' cached values, and every command that needs
-the engine answers "the data model's SQL engine needs the desktop app" rather than pretending. The
-grid, the formulas, the file formats and everything else are unaffected.
+The engine is a bundled C++ database behind the `duckdb` feature, so a default build leaves it
+off — the gate and any build without the feature. Such a build keeps the workbook, the queries, the
+model's *definition* and the reports' cached values, and every command that needs the engine answers
+"this build has no SQL engine" rather than pretending. The grid, the formulas, the file formats and
+everything else are unaffected.
 
 ## Seeing it
 

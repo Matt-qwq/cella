@@ -2707,7 +2707,7 @@ left of `PIVOTBY`'s second is the same unexplained block `GROUPBY` has.
 
 **What the owner decided:** use an existing SQL engine rather than a hand-written executor — hidden bugs in a hand-rolled query engine are the risk to avoid. The survey, the candidates, Cella's constraints and the spike that decides between them are in [sql-engine-research.md](sql-engine-research.md); this is the summary.
 
-**The one number that matters:** DuckDB is the best engine for a 5M-row group-by and the **only candidate that fails a Cella rule** — its Rust crate does not build for `wasm32` (the browser build would lose the feature). DataFusion is pure Rust, Apache-2.0 and wasm-proven by a third party; SQLite is the risk-free floor (public domain, everywhere, ~1–2 MB) that trades speed for certainty; Polars' SQL layer is a transpiler with partial coverage and no upstream wasm; GlareDB is young; chDB needs an external library, which fails "no installs".
+**The one number that matters:** DuckDB is the best engine for a 5M-row group-by and the **only candidate that costs a Cella rule** — its Rust crate compiles C++ (a C toolchain on every platform we ship and minutes of build). DataFusion is pure Rust, Apache-2.0 and wasm-proven by a third party; SQLite is the risk-free floor (public domain, everywhere, ~1–2 MB) that trades speed for certainty; Polars' SQL layer is a transpiler with partial coverage and no upstream wasm; GlareDB is young; chDB needs an external library, which fails "no installs".
 
 **Recommendation:** put the engine behind one internal interface (`open`/`query`) so the choice is replaceable, then **spike DataFusion and DuckDB on the same 5M-row Parquet and the same SQL** — five passes each, recording query ms, load ms, memory, build time and the wasm build's size or failure — and pick with numbers. Within ~2× of DuckDB with wasm green → DataFusion; a large gap with a desktop-only data model acceptable as a product statement → DuckDB; both unacceptable on build time or size → SQLite behind the same interface.
 
@@ -3577,7 +3577,7 @@ dialog running inside the paint pass.
 - **Decided 11-14: there will be no in-app plugin host.** An installable extension that adds
   *code* to the app existed to give people who cannot program a button; that job is now done by an
   agent, which costs nothing to ship, reads the user's files and is not limited to what we thought
-  to expose. A host would add 10–30 MB per platform, a C toolchain on every one we ship, a browser
+  to expose. A host would add 10–30 MB per platform and a C toolchain on every one we ship,
   build that cannot have the feature, a key-and-permission model, and an interface we could never
   break — for a distribution convenience nobody in this product's life has asked for. So: the
   **outside-in surface is the extension model** — a program that speaks the control channel (with the
@@ -3593,8 +3593,8 @@ dialog running inside the paint pass.
 
 ### 22. AI features (F)
 - **Decision 11-14: no in-app assistant, ever — the agent surface is CLI and MCP.** A model inside
-  the window would need a network client (a TLS stack, and only on native targets, so the web build
-  would silently lose a feature), a key store, and a second way to run a command next to the
+  the window would need a network client (a TLS stack), a key store, and a second way to run a
+  command next to the
   registry; and the thing it buys — "ask in English, get edits" — an external agent already does
   better, because it can read the files, the docs and the user's own subscription. Building it would
   also invite the one thing the roadmap refuses: **AI features that cannot be verified against
