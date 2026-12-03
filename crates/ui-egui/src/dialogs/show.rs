@@ -5,7 +5,7 @@ use super::analysis::{analysis_toolpak, comments_view, error_checking_view, eval
 use super::charts::{move_chart, recommended_charts, select_data};
 use super::command_search::command_search;
 use super::cond_format_rules::manage_rules;
-use super::data::{advanced_filter_form, data_validation_form, sort};
+use super::data::{advanced_filter_form, data_validation_form, edit_links, sort};
 use super::external_data::{from_database, from_web};
 use super::find::{find, go_to};
 use super::format_cells::format_cells;
@@ -176,6 +176,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
             "fromDatabase" => from_database(app, ui, &mut d, &mut confirm),
             "sort" => sort(app, ui, &mut d, &mut confirm),
             "nameManager" => name_manager(app, ui, &mut d, &mut open),
+            "editLinks" => edit_links(app, ui, &mut d, &mut open),
             "manageRules" => manage_rules(app, ui),
             "recommendedCharts" => recommended_charts(app, ui, &mut d, &mut confirm, &mut open),
             "selectData" => select_data(app, ui, &mut d, &mut confirm, &mut open),

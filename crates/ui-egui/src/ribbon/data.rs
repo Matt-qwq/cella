@@ -33,6 +33,11 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
         if refresh.clicked() {
             act(app, "data.refreshAll", json!({}));
         }
+        // The workbook's links to other files: listed, not edited (Cella keeps them as written).
+        let links = g.cell(Cell::new(Icon::Link, "links.list").row(1).tip("Edit Links"));
+        if links.clicked() {
+            app.open_dialog("editLinks", json!({}));
+        }
     });
 
     // Where the data comes from: one click opens the file dialog, which is the only source

@@ -274,3 +274,51 @@ pub(super) fn sort(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confir
         *confirm = true;
     }
 }
+
+/// Links to other workbooks: what the file carries, in the order a formula's `[n]` names them.
+/// Read-only for now — Cella keeps a link exactly as the file wrote it.
+pub(super) fn edit_links(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, open: &mut bool) {
+    if !d.values.contains_key("links") {
+        let listed = app.run("links.list", json!({})).unwrap_or(Json::Null);
+        d.values.insert("links".into(), listed);
+    }
+    let links = d.values.get("links").and_then(|v| v.get("links")).and_then(Json::as_array).cloned().unwrap_or_default();
+    if links.is_empty() {
+        ui.label(crate::widgets::tr(ui, "This workbook has no links to other workbooks."));
+    } else {
+        ui.label(crate::widgets::tr(ui, "Sources:"));
+        egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+            egui::Grid::new("edit_links_grid").num_columns(3).striped(true).show(ui, |ui| {
+                for l in &links {
+                    let index = l.get("index").and_then(Json::as_u64).unwrap_or(0);
+                    let file = l.get("file").and_then(Json::as_str).unwrap_or_default();
+                    let path = l.get("path").and_then(Json::as_str).unwrap_or_default();
+                    let sheets: Vec<String> = l
+                        .get("sheets")
+                        .and_then(Json::as_array)
+                        .map(|a| a.iter().filter_map(Json::as_str).map(str::to_string).collect())
+                        .unwrap_or_default();
+                    ui.label(format!("[{index}] {file}"));
+                    ui.label(path).on_hover_text(sheets.join(", "));
+                    ui.label(sheets.join(", "));
+                    ui.end_row();
+                }
+            });
+        });
+    }
+    ui.add_space(6.0);
+    ui.label(
+        egui::RichText::new(crate::widgets::tr(
+            ui,
+            "Cella keeps a link exactly as the file wrote it: the source cannot be changed and the link cannot be broken yet.",
+        ))
+        .small()
+        .weak(),
+    );
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        if ui.button(crate::widgets::tr(ui, "Close")).clicked() {
+            *open = false;
+        }
+    });
+}

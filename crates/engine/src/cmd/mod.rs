@@ -15,6 +15,7 @@ pub mod format;
 pub mod formulas;
 pub mod insert;
 pub mod inspect;
+pub mod links;
 pub mod macros;
 pub mod model;
 pub mod pivot;
@@ -187,6 +188,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(review::specs());
         v.extend(view::specs());
         v.extend(inspect::specs());
+        v.extend(links::specs());
         v.extend(extra::specs());
         v.extend(self::macros::specs());
         v.extend(ext::specs());

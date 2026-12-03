@@ -233,6 +233,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Remove\nDuplicates" => "删除\n重复项",
         "Data\nValidation" => "数据\n验证",
         "Dropdown" => "下拉列表",
+        "Edit Links" => "编辑链接",
+        "This workbook has no links to other workbooks." => "此工作簿没有指向其他工作簿的链接。",
+        "Sources:" => "来源：",
+        "Cella keeps a link exactly as the file wrote it: the source cannot be changed and the link cannot be broken yet." => {
+            "Cella 完全按文件写入的样子保留链接：目前还不能更改来源，也不能断开链接。"
+        }
         "Dropdown List…" => "下拉列表…",
         "Data Validation" => "数据验证",
         "Data Validation…" => "数据验证…",
