@@ -1036,23 +1036,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cella-web"
-version = "0.13.0"
-dependencies = [
- "cella-engine",
- "cella-ui-egui",
- "eframe",
- "egui",
- "js-sys",
- "log",
- "rfd",
- "serde_json",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
 name = "cella-xlsx"
 version = "0.13.0"
 dependencies = [

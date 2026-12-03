@@ -112,6 +112,7 @@ data.refreshAll                              bench
 data.relationship.add                        bench
 data.relationship.list                       bench
 data.relationship.remove                     bench
+data.dropdownList                            excuse: a thin wrapper over data.validation, which is priced in the bench
 data.removeDuplicates                        bench
 data.scenarioAdd                             bench
 data.scenarioDelete                          bench
@@ -185,6 +186,7 @@ file.properties                              bench
 file.save                                    excuse: writes files
 file.saveAs                                  excuse: writes files
 file.saveBytes                               bench
+links.list                                   excuse: walks the kept package parts; a few links at most, no data
 formulas.autoSum                             bench
 formulas.calculateNow                        bench
 formulas.calculateSheet                      bench

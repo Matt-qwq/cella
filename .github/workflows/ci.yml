@@ -1,5 +1,5 @@
 # The AGENTS.md quality gate (`cargo xtask ci`: fmt, clippy -D warnings, tests, assets, layers,
-# wasm, parity --check) on every pull request and every push to main, so a merge burst can't land
+# parity --check) on every pull request and every push to main, so a merge burst can't land
 # a red tree that only the next agent session discovers.
 name: CI
 
@@ -39,7 +39,7 @@ jobs:
       - name: Install Rust (the pinned toolchain)
         run: |
           rustup toolchain install 1.97.1 --profile minimal --component clippy,rustfmt \
-            --target wasm32-unknown-unknown
+           
           rustup default 1.97.1
           rustc --version
 

@@ -6,7 +6,7 @@
 
 <p align="center"><b>An independent, high-performance spreadsheet built in Rust.</b><br>
 For data sets, for agents, and for the files people actually send — native on macOS, Windows, Linux
-and BSD, and in the browser via WebAssembly.</p>
+and BSD.</p>
 
 <p align="center">
   <b>English</b> · <a href="README.zh-CN.md">简体中文</a> ·

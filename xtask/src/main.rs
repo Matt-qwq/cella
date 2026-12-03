@@ -32,13 +32,12 @@ const USAGE: &str = "\
 usage: cargo xtask <command>
 
 commands:
-  ci              fmt --check, clippy -D warnings, test, assets, layers, wasm, parity --check,
+  ci              fmt --check, clippy -D warnings, test, assets, layers, parity --check,
                   keytips --check, i18n --check, docs, bench-coverage --check (stops at the first
                   failure; the parity check runs only if docs/parity-checklist.md exists)
   assets          check that every icon/image/font/sample file is attributed in ATTRIBUTION.md
   layers          enforce the crate dependency layering (AGENTS.md \"Layering\")
-  wasm            cargo check --target wasm32-unknown-unknown for the L0-L5 crates (+ cella-web)
-  docs            every relative link and anchor in docs/**, README, ROADMAP and the other root
+    docs            every relative link and anchor in docs/**, README, ROADMAP and the other root
                   pages resolves (the files this repository owns; the web is not checked)
   parity [--check] [--out PATH]
                   write docs/parity-checklist.md from cella_engine::catalog (implemented vs missing ids)
@@ -99,7 +98,6 @@ fn main() -> ExitCode {
         Some("assets") => assets::run(&root()),
         Some("layers") => cmd_layers(),
         Some("docs") => docs::run(&root()),
-        Some("wasm") => cmd_wasm(),
         Some("ci") => cmd_ci(),
         Some("stats") => stats::run(&root(), rest.contains(&"--exact")),
         Some("parity") => parity::run(&root(), &rest),
@@ -212,38 +210,6 @@ fn cmd_layers() -> Result<(), String> {
     }
 }
 
-/// Workspace packages that must build for wasm32: every L0–L5 crate, plus the web app once it
-/// exists (`apps/cella-web`).
-fn wasm_set() -> Result<Vec<String>, String> {
-    let crates = layers::from_metadata(&metadata()?)?;
-    Ok(crates
-        .into_iter()
-        .filter(|c| match layers::classify(&c.name) {
-            Some(layers::Class::Layer(l)) => l <= 5 || c.name == "cella-web",
-            _ => false,
-        })
-        .map(|c| c.name)
-        .collect())
-}
-
-fn cmd_wasm() -> Result<(), String> {
-    let set = wasm_set()?;
-    if set.is_empty() {
-        return Err("no wasm crates found in the workspace".into());
-    }
-    let mut c = cargo();
-    c.args(["check", "--target", "wasm32-unknown-unknown"]);
-    for p in &set {
-        c.args(["-p", p]);
-    }
-    let r = run(c, &format!("cargo check --target wasm32-unknown-unknown -p {}", set.join(" -p ")));
-    println!("\nwasm32-unknown-unknown check ({}): {}", set.join(", "), if r.is_ok() { "ok" } else { "FAIL" });
-    if r.is_err() {
-        println!("(if the target is missing: rustup target add wasm32-unknown-unknown)");
-    }
-    r
-}
-
 fn cmd_ci() -> Result<(), String> {
     type Step = (&'static str, Box<dyn Fn() -> Result<(), String>>);
     let steps: Vec<Step> = vec![
@@ -279,7 +245,6 @@ fn cmd_ci() -> Result<(), String> {
         ),
         ("assets", Box::new(|| assets::run(&root()))),
         ("layers", Box::new(cmd_layers)),
-        ("wasm", Box::new(cmd_wasm)),
         (
             "parity",
             Box::new(|| {

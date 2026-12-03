@@ -16,7 +16,6 @@ Everything below is Cella's own identity. Change these values together if the pr
 | Publisher `Matt-qwq` | WiX `Manufacturer` (`packaging/windows/cella.wxs`), `CompanyName` in `apps/cella/build.rs`, AppStream `<developer>`, nfpm `vendor` and `maintainer` |
 | WiX UpgradeCode `5410AC94-288D-44C6-BE25-D154F47331B6` (Cella's own, set 2026-11-18) | `packaging/windows/cella.wxs` |
 | File types `.xlsx` `.xlsm` `.xlsb` `.ods` `.csv` `.tsv` | Info.plist (`CFBundleDocumentTypes`), WiX (ProgIds/OpenWithProgids), `.desktop` `MimeType=`, `io.github.matt-qwq.cella.mime.xml`, metainfo |
-| Web app dir `apps/cella-web` | `packaging/web/package.sh` |
 | App colour `#1f9d55` (ink `#147a40`), **proposed** | `assets/app-icon/README.md`, metainfo `<branding>` |
 
 ## Cutting a release
@@ -28,7 +27,7 @@ none of them "just this once".
    `Cargo.lock` and `xtask/version`). One commit, message `X.Y.Z: release`. The toolchain is the
    one in `rust-toolchain.toml`; bumping it is its own commit, followed by a full `cargo xtask ci`.
 2. **Gate:** `cargo xtask ci` — fmt, `clippy --all-targets -D warnings`, the tests, `assets`
-   (every asset file has an `ATTRIBUTION.md` row), `layers`, `wasm`. It takes minutes; a green
+   (every asset file has an `ATTRIBUTION.md` row), `layers`. It takes minutes; a green
    run prints `9/9`.
 3. **Performance gate:** `cargo xtask perf` against `xtask/perf-budgets.txt` (release build,
    100k and 1M rows). It is deliberately outside `ci`; a budget is 2× a quiet pass, so a failure
@@ -104,7 +103,6 @@ none of them "just this once".
 | Linux riscv64 | `cella-<v>-linux-riscv64.tar.gz` (cross-compiled, glibc >= 2.39; CLI smoke-tested under QEMU) | `ubuntu-24.04` |
 | Flatpak x86_64, aarch64 | `cella-<v>-linux-<arch>.flatpak` (repackages the Linux tarball) | `ubuntu-24.04`, `ubuntu-24.04-arm` |
 | FreeBSD 14 x86_64 | `cella-<v>-freebsd-x86_64.tar.gz` | FreeBSD 14.3 VM (`freebsd.yml`, called by `release.yml`) |
-| Web | `cella-web-<v>.zip` (static site; see [`packaging/web/README.md`](../packaging/web/README.md)) | `ubuntu-latest` |
 
 ### macOS
 
@@ -228,13 +226,6 @@ release binaries and writes `cella-<v>-freebsd-x86_64.tar.gz` (`bin/` + `share/`
 under `/usr/local`). The target dir lives outside the synced checkout so only `dist/release`
 comes back from the VM. No signing (checksums are in `SHA256SUMS.txt`).
 
-### Web
-
-`packaging/web/package.sh` runs `trunk build --release --dist dist/web --public-url ./` in
-`apps/cella-web` and zips the site with sample `_headers` / `.htaccess` and the hosting guide
-([`packaging/web/README.md`](../packaging/web/README.md)). Relative URLs only, so it works under
-any path and in an iframe; the script fails on root-absolute URLs.
-
 ## Signing material
 
 The repository holds no secrets. Notarization (macOS) and Authenticode (Windows) use the
@@ -255,17 +246,16 @@ row in `ATTRIBUTION.md` (`cargo xtask assets`).
 This tree has three workflows, and no release pipeline beyond them:
 
 - `.github/workflows/ci.yml` — `cargo xtask ci` on every push to `main` and every pull request
-  (fmt, clippy, tests, assets, layers, wasm, parity, keytips, i18n, docs, both bench ledgers).
+  (fmt, clippy, tests, assets, layers, parity, keytips, i18n, docs, both bench ledgers).
 - `.github/workflows/windows-package.yml` — the Windows artifacts, run by hand
   (`workflow_dispatch`, with `arch`, `msi` and `tag` inputs) or from a `v*` tag push. It builds
   with `packaging/windows/package.ps1`, verifies that `cella.exe` carries its `FileVersion` and
   `CompanyName`, uploads the artifacts and attaches them to the release (creating a draft when
   the release does not exist yet). It carries no secrets of its own: the signing variables come
   from repository secrets when the distributor has them.
-- `.github/workflows/pages.yml` — the web build.
 
 Everything else is local: macOS, Linux, Flatpak and FreeBSD packaging are the scripts under
 `packaging/`, run by the distributor.
-- Locally: `cargo xtask ci` (fmt, clippy, tests, assets, layers, wasm, parity check).
+- Locally: `cargo xtask ci` (fmt, clippy, tests, assets, layers, parity check).
 - Before tagging: `cargo xtask perf` — the performance gate against `xtask/perf-budgets.txt`
   (release build at 100k and 1M rows; it is not part of `ci`; see [performance.md](performance.zh-CN.md)).
