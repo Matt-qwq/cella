@@ -74,6 +74,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             validation
         ),
+        cmd!(
+            "data.dropdownList",
+            "Dropdown List…",
+            ["Data", "Data Tools"],
+            None,
+            "{range?, source?: \"A1:A3\" | \"a,b,c\"}: makes the selection a list; with no source it opens Data Validation on the list type",
+            has_doc,
+            dropdown_list
+        ),
         cmd!(query "data.validate", "Check Value Against Validation", [], None, "{cell?, input} → {ok, message?}", has_doc, validate_cmd),
         cmd!(noundo "data.circleInvalid", "Circle Invalid Data", ["Data", "Data Tools", "Data Validation"], None, "{} → invalid cells", has_doc, circle_invalid),
         cmd!(
@@ -1755,6 +1764,54 @@ pub(super) fn remove_validation_cells(validations: &mut Vec<Validation>, cuts: &
         }
     }
     validations.retain(|d| !d.ranges.is_empty());
+}
+
+/// The one-click list: with a `source` the selection becomes a list of those values, without one the
+/// validation dialog opens already set to the list type. WPS calls this 下拉列表.
+fn dropdown_list(s: &mut Session, p: &Json) -> Result<Json> {
+    let Some(source) = str_param(p, "source").map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) else {
+        s.ui_requests.push(crate::UiRequest::Dialog("dataValidation".into(), json!({"type": "list"})));
+        return ok();
+    };
+    let mut params = p.clone();
+    if let Some(obj) = params.as_object_mut() {
+        obj.insert("type".into(), json!("list"));
+        obj.insert("formula1".into(), json!(source));
+    }
+    validation(s, &params)
+}
+
+#[cfg(test)]
+mod dropdown_tests {
+    use super::*;
+
+    fn fruits() -> Session {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "D1:D3", "values": [["Red"], ["Green"], ["Blue"]]})).unwrap();
+        s.execute("selection.set", json!({"range": "A1:A3"})).unwrap();
+        s
+    }
+
+    #[test]
+    fn a_source_makes_the_selection_a_list() {
+        let mut s = fruits();
+        s.execute("data.dropdownList", json!({"range": "A1:A3", "source": "D1:D3"})).unwrap();
+        // The list is in force: a value on it passes, one that is not fails.
+        assert_eq!(s.execute("data.validate", json!({"cell": "A1", "input": "Green"})).unwrap()["ok"], json!(true));
+        assert_eq!(s.execute("data.validate", json!({"cell": "A1", "input": "Purple"})).unwrap()["ok"], json!(false));
+    }
+
+    #[test]
+    fn without_a_source_the_dialog_opens_on_the_list_type() {
+        let mut s = fruits();
+        s.execute("data.dropdownList", json!({})).unwrap();
+        let asked = s.ui_requests.iter().any(|r| match r {
+            crate::UiRequest::Dialog(name, params) => name == "dataValidation" && params["type"] == "list",
+            _ => false,
+        });
+        assert!(asked, "the validation dialog is asked for, already set to a list");
+    }
 }
 
 fn validation(s: &mut Session, p: &Json) -> Result<Json> {

@@ -4,7 +4,7 @@
 
 Each entry is an Excel ribbon or menu command (feature names only). It counts as implemented when Cella registers a command with the same id. This measures breadth only; the overall assessment (depth, fidelity, effort) is in [target-app-parity.md](target-app-parity.md).
 
-**Overall: 287 / 299 commands implemented (96.0%).**
+**Overall: 288 / 300 commands implemented (96.0%).**
 
 | Tab | Implemented | Total | Parity |
 |---|---|---|---|
@@ -14,7 +14,7 @@ Each entry is an Excel ribbon or menu command (feature names only). It counts as
 | Draw | 4 | 4 | 100% |
 | Page Layout | 23 | 23 | 100% |
 | Formulas | 23 | 23 | 100% |
-| Data | 25 | 29 | 86% |
+| Data | 26 | 30 | 87% |
 | Review | 15 | 18 | 83% |
 | View | 20 | 20 | 100% |
 | Automate | 4 | 4 | 100% |
@@ -236,7 +236,7 @@ Implemented:
 - `formulas.calculateNow` Calculate Now (Calculation)
 - `formulas.calculateSheet` Calculate Sheet (Calculation)
 
-## Data (25 / 29, 86%)
+## Data (26 / 30, 87%)
 
 Implemented:
 
@@ -252,6 +252,7 @@ Implemented:
 - `data.flashFill` Flash Fill (Data Tools)
 - `data.removeDuplicates` Remove Duplicates (Data Tools)
 - `data.validation` Data Validation (Data Tools)
+- `data.dropdownList` Dropdown List (Data Tools)
 - `data.circleInvalid` Circle Invalid Data (Data Tools)
 - `data.consolidate` Consolidate (Data Tools)
 - `data.scenarioManager` Scenario Manager (Forecast)

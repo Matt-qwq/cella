@@ -232,6 +232,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Get Data\n(Text/CSV)" => "获取数据\n(文本/CSV)",
         "Remove\nDuplicates" => "删除\n重复项",
         "Data\nValidation" => "数据\n验证",
+        "Dropdown" => "下拉列表",
+        "Dropdown List…" => "下拉列表…",
         "Data Validation" => "数据验证",
         "Data Validation…" => "数据验证…",
         "Circle Invalid Data" => "圈出无效数据",

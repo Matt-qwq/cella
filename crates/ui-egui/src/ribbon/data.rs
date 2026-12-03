@@ -112,6 +112,11 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
                 ],
             );
         });
+        // One click makes the selection a dropdown: the source is asked for in the dialog.
+        let dropdown = g.cell(Cell::new(Icon::Filter, "data.dropdownList").row(1).label(lang.tr("Dropdown")).tip("Dropdown List…"));
+        if dropdown.clicked() {
+            act(app, "data.dropdownList", json!({}));
+        }
         let what_if = g.cell(Cell::new(Icon::Calc, "data.goalSeek").row(1).label(lang.tr("What-If")).caret().tip("What-If Analysis"));
         egui::Popup::menu(&what_if).show(|ui| {
             menu_items(
