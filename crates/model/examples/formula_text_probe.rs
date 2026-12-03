@@ -6,8 +6,6 @@
 //!
 //! `cargo run --release -p cella-model --example formula_text_probe`
 
-#![allow(clippy::disallowed_methods)] // a native-only probe: the clock is the measurement
-
 use std::time::Instant;
 
 use cella_core::CellRef;

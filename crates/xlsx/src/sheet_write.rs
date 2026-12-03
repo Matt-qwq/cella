@@ -465,9 +465,8 @@ pub fn write_sheet(
         let head = std::mem::take(&mut s);
         out.begin_stream(name, head.into_bytes())?;
     }
-    // `CELLA_PROFILE` timing, read only when profiling and never on wasm (as `cmd::commit`).
-    #[allow(clippy::disallowed_methods)]
-    let profile = if cfg!(target_arch = "wasm32") { None } else { std::env::var_os("CELLA_PROFILE").map(|_| std::time::Instant::now()) };
+    // `CELLA_PROFILE` timing, read only when profiling (as `cmd::commit`).
+    let profile = { std::env::var_os("CELLA_PROFILE").map(|_| std::time::Instant::now()) };
     // A text cell is a reference into the workbook's shared string table, and that table's order is
     // the file's first-use order: sheet by sheet, row by row, cell by cell. Only a walk in that
     // order can establish it, so the sheet's strings are counted and given their ids first (a
@@ -1112,7 +1111,6 @@ struct SstBatch {
 impl SstBatch {
     /// Appends `other`'s strings after this batch's, keeping first-use order across the windows,
     /// and adds up the references they stand for.
-    #[cfg(not(target_arch = "wasm32"))]
     fn append(&mut self, other: SstBatch) {
         self.refs = self.refs.saturating_add(other.refs);
         self.strings.extend(other.strings);
@@ -1480,27 +1478,18 @@ impl RowVisitor for RowBuilder<'_> {
 
 /// Rows a window holds at least: below this the fixed cost of a window (its own walk, its own
 /// buffers) costs more than another thread saves.
-#[cfg(not(target_arch = "wasm32"))]
 const MIN_WINDOW_ROWS: u32 = 4096;
 /// Cells a sheet needs before its rows are built on more than one thread: below this one walk is
 /// shorter than starting the threads.
-#[cfg(not(target_arch = "wasm32"))]
 const PARALLEL_MIN_CELLS: usize = 20_000;
 /// Threads a sheet's rows are split over at most: past this a save contends for memory bandwidth
 /// more than it gains.
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_WORKERS: usize = 8;
 
-/// How many threads to build a save's rows on: the machine's parallelism, capped. wasm has no OS
+/// How many threads to build a save's rows on: the machine's parallelism, capped.
 /// threads, so its rows are always built on the calling thread.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn default_workers() -> usize {
     std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, MAX_WORKERS)
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn default_workers() -> usize {
-    1
 }
 
 /// The last row a sheet writes: its last cell in the store, an addition (a spilled value, a table
@@ -1517,7 +1506,6 @@ fn last_written_row(sheet: &Sheet, additions: &BTreeMap<u32, Vec<(u32, Additions
 
 /// The row windows a sheet is built in, in order: one per worker, never smaller than
 /// [`MIN_WINDOW_ROWS`] rows, and one window for a sheet too small to pay for the threads.
-#[cfg(not(target_arch = "wasm32"))]
 fn row_windows(last_row: u32, cells: usize, workers: usize) -> Vec<(u32, u32)> {
     let workers = workers.clamp(1, MAX_WORKERS);
     if workers < 2 || cells < PARALLEL_MIN_CELLS {
@@ -1546,22 +1534,15 @@ fn sole_window(sheet: &Sheet, additions: &BTreeMap<u32, Vec<(u32, Additions<'_>)
     (0, last_written_row(sheet, additions))
 }
 
-/// The windows a sheet is built in (see [`row_windows`]). wasm has no OS threads: one window,
+/// The windows a sheet is built in (see [`row_windows`]).
 /// built on the calling thread.
-#[cfg(not(target_arch = "wasm32"))]
 fn window_plan(sheet: &Sheet, additions: &BTreeMap<u32, Vec<(u32, Additions<'_>)>>, workers: usize) -> Vec<(u32, u32)> {
     row_windows(last_written_row(sheet, additions), sheet.cells.len(), workers)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn window_plan(sheet: &Sheet, additions: &BTreeMap<u32, Vec<(u32, Additions<'_>)>>, _workers: usize) -> Vec<(u32, u32)> {
-    vec![sole_window(sheet, additions)]
 }
 
 /// Runs `each` over the windows on worker threads and returns their results in window order. A
 /// worker that panicked is a failed save, not a part with a hole in it: the join reports it and the
 /// panic payload is dropped inside the scope, so nothing unwinds out of it.
-#[cfg(not(target_arch = "wasm32"))]
 fn in_windows<T, F>(windows: &[(u32, u32)], what: &str, each: F) -> Vec<Result<T, IoError>>
 where
     T: Send,
@@ -1577,7 +1558,6 @@ where
 /// The texts a sheet writes, window by window and merged in row order: the shared string table's
 /// order is the file's first-use order, so the windows have to be put back in that order before
 /// their strings are interned.
-#[cfg(not(target_arch = "wasm32"))]
 fn collect_strings(sheet: &Sheet, additions: &BTreeMap<u32, Vec<(u32, Additions<'_>)>>, windows: &[(u32, u32)]) -> Result<SstBatch, IoError> {
     if windows.len() < 2 {
         return collect_window(sheet, additions, windows.first().copied().unwrap_or_else(|| sole_window(sheet, additions)));
@@ -1587,11 +1567,6 @@ fn collect_strings(sheet: &Sheet, additions: &BTreeMap<u32, Vec<(u32, Additions<
         merged.append(batch?);
     }
     Ok(merged)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn collect_strings(sheet: &Sheet, additions: &BTreeMap<u32, Vec<(u32, Additions<'_>)>>, windows: &[(u32, u32)]) -> Result<SstBatch, IoError> {
-    collect_window(sheet, additions, windows.first().copied().unwrap_or_else(|| sole_window(sheet, additions)))
 }
 
 /// One window of a sheet's rows, built on this thread.
@@ -1613,7 +1588,6 @@ fn build_window(
 /// workbook assembly reads back. A sheet big enough is built in row windows, one per thread; the
 /// caller either streams the windows to the compression thread as it joins them or concatenates
 /// them, and either way the bytes are the one walk a single thread would have produced.
-#[cfg(not(target_arch = "wasm32"))]
 fn build_rows(
     wb: &Workbook,
     si: usize,
@@ -1638,22 +1612,6 @@ fn build_rows(
         xml.push(part);
     }
     Ok((xml, flags))
-}
-
-/// [`build_rows`] for wasm: no OS threads, so the rows are built on the calling thread.
-#[cfg(target_arch = "wasm32")]
-fn build_rows(
-    wb: &Workbook,
-    si: usize,
-    sheet: &Sheet,
-    additions: &BTreeMap<u32, Vec<(u32, Additions<'_>)>>,
-    sst: &Sst,
-    styles: StyleIds,
-    windows: &[(u32, u32)],
-) -> Result<(Vec<String>, RowFlags), IoError> {
-    let (xml, flags) =
-        build_window(wb, si, sheet, additions, sst, styles, windows.first().copied().unwrap_or_else(|| sole_window(sheet, additions)))?;
-    Ok((vec![xml], flags))
 }
 
 /// The formula a cell writes: an override (a table header's text, a spilled value) replaces the
@@ -1911,8 +1869,8 @@ pub(crate) const DEFAULT_NOTE_BOX: NoteBox = NoteBox {
     size_pt: Some(DEFAULT_NOTE_SIZE_PT),
 };
 const DEFAULT_NOTE_SIZE_PT: (f64, f64) = (108.0, 59.25);
-// The window plan is native-only: wasm builds a sheet's rows in one window on the calling thread.
-#[cfg(all(test, not(target_arch = "wasm32")))]
+// The window plan: a sheet's rows are built on this thread.
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2064,12 +2022,11 @@ mod perf {
     /// Where a save's time goes: the worksheet XML build (one `write_sheet` per sheet) against the
     /// whole write, which also deflates every sheet. A synthetic workbook of CELLA_PERF_ROWS
     /// rows (default 1,000,000) unless CELLA_PERF_FILE points at a real file (the clock is read
-    /// here, which the crate bans on wasm):
+    /// here, so it only runs when asked):
     ///   cargo test --release -p cella-xlsx --lib -- --ignored --nocapture saving_a_big_file
     ///   CELLA_PERF_FILE=big.xlsx ... saving_a_big_file
     #[test]
     #[ignore = "timing, not a check"]
-    #[cfg_attr(not(target_arch = "wasm32"), allow(clippy::disallowed_methods))]
     fn saving_a_big_file() {
         let wb = match std::env::var("CELLA_PERF_FILE") {
             Ok(path) => crate::read_xlsx_file(std::path::Path::new(&path)).expect("read").0,
@@ -2158,7 +2115,6 @@ mod perf {
     ///   cargo test --release -p cella-xlsx --lib -- --ignored --nocapture number_formatting
     #[test]
     #[ignore = "timing, not a check"]
-    #[cfg_attr(not(target_arch = "wasm32"), allow(clippy::disallowed_methods))]
     fn number_formatting() {
         // The mix a report has: whole counts and two-decimal money.
         let sample: Vec<f64> = (0..1_000_000).map(|i| if i % 3 == 0 { i as f64 } else { i as f64 * 0.0188 + 0.5 }).collect();

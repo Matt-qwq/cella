@@ -305,16 +305,12 @@ struct SortProfile {
 }
 
 impl SortProfile {
-    #[allow(clippy::disallowed_methods)]
     fn start() -> Option<Self> {
-        // Instant::now can trap on wasm, as in cmd::commit.
-        if cfg!(target_arch = "wasm32") || std::env::var_os("CELLA_PROFILE").is_none() {
-            return None;
-        }
+        // As in cmd::commit: the clock is read only when profiling.
+        std::env::var_os("CELLA_PROFILE")?;
         Some(Self { last: std::time::Instant::now(), phases: Vec::with_capacity(12) })
     }
 
-    #[allow(clippy::disallowed_methods)]
     fn mark(profile: &mut Option<Self>, phase: &'static str) {
         if let Some(p) = profile {
             let now = std::time::Instant::now();
@@ -1278,7 +1274,7 @@ fn evaluate(wb: &Workbook, sh: &Sheet, af: &AutoFilter, stats: &std::collections
         return Vec::new();
     }
     let plan = CriterionPlan::new(af);
-    #[cfg(not(target_arch = "wasm32"))]
+
     {
         // A filter over a big range is a scan of read-only data: split it across threads.
         const PAR_MIN_ROWS: u32 = 100_000;

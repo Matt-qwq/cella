@@ -3257,9 +3257,8 @@ fn ods_import_keeps_cached_values_and_reports_limits() {
 }
 
 #[test]
-#[cfg(not(target_arch = "wasm32"))]
+
 fn ods_import_never_reuses_source_as_save_target() {
-    #[allow(clippy::disallowed_methods)] // native-only test: a unique temp dir name
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let dir = std::env::temp_dir().join(format!("cella-ods-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
@@ -3288,9 +3287,8 @@ fn ods_import_never_reuses_source_as_save_target() {
 
 /// Open a `;` CSV by path (a double-click), edit, Save: the file keeps its `;` separator.
 #[test]
-#[cfg(not(target_arch = "wasm32"))]
+
 fn saving_an_opened_semicolon_csv_keeps_semicolons() {
-    #[allow(clippy::disallowed_methods)] // native-only test: a unique temp dir name
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let dir = std::env::temp_dir().join(format!("cella-csv-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
@@ -3316,9 +3314,8 @@ fn saving_an_opened_semicolon_csv_keeps_semicolons() {
 /// `file.exportParquet` writes a typed columnar file for the active sheet, and `saveAs` with a
 /// `.parquet` name goes through the same writer.
 #[test]
-#[cfg(not(target_arch = "wasm32"))]
+
 fn exporting_a_sheet_as_parquet_types_its_columns() {
-    #[allow(clippy::disallowed_methods)] // native-only test: a unique temp dir name
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let dir = std::env::temp_dir().join(format!("cella-parquet-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
@@ -3398,9 +3395,8 @@ fn link_target(path: &std::path::Path) -> String {
 /// Save As into another folder keeps the link on the same file, as Excel does: the relative path
 /// is rewritten from the new folder (#801).
 #[test]
-#[cfg(not(target_arch = "wasm32"))]
+
 fn save_as_into_another_folder_keeps_linked_workbooks_on_the_same_file() {
-    #[allow(clippy::disallowed_methods)] // native-only test: a unique temp dir name
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let a = std::env::temp_dir().join(format!("cella-links-{}-{nonce}", std::process::id()));
     let b = a.join("b");
@@ -3427,9 +3423,8 @@ fn save_as_into_another_folder_keeps_linked_workbooks_on_the_same_file() {
 /// A typo like `report.cvs` must not quietly write an XLSX under that name and adopt it as the
 /// document's file.
 #[test]
-#[cfg(not(target_arch = "wasm32"))]
+
 fn saving_to_an_unknown_extension_is_refused() {
-    #[allow(clippy::disallowed_methods)] // native-only test: a unique temp dir name
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let dir = std::env::temp_dir().join(format!("cella-unknown-ext-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
@@ -3452,9 +3447,8 @@ fn saving_to_an_unknown_extension_is_refused() {
 /// An XLSX opened by its content under an unknown extension (`budget.dat`) saves back to its own
 /// file as XLSX; a Save As to another unknown extension is still refused.
 #[test]
-#[cfg(not(target_arch = "wasm32"))]
+
 fn an_xlsx_opened_under_an_unknown_extension_saves_back_as_xlsx() {
-    #[allow(clippy::disallowed_methods)] // native-only test: a unique temp dir name
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let dir = std::env::temp_dir().join(format!("cella-dat-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
@@ -3485,7 +3479,6 @@ fn an_xlsx_opened_under_an_unknown_extension_saves_back_as_xlsx() {
 
 /// The spill files `stem` leaves in `dir`. On Unix the name is removed as soon as the page file is
 /// open, so a listing only ever sees one on Windows and on platforms that keep the name.
-#[cfg(not(target_arch = "wasm32"))]
 fn spill_files(dir: &std::path::Path, stem: &str) -> Vec<std::path::PathBuf> {
     let prefix = format!(".cella-spill-{stem}-");
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
@@ -3499,9 +3492,8 @@ fn spill_files(dir: &std::path::Path, stem: &str) -> Vec<std::path::PathBuf> {
 /// A workbook that pages is spilled beside the document, not into the temp directory (which may be
 /// a tmpfs, silently negating paging), and the spill is gone when the document closes.
 #[test]
-#[cfg(not(target_arch = "wasm32"))]
+
 fn opening_a_paged_workbook_spills_beside_it_and_not_in_temp() {
-    #[allow(clippy::disallowed_methods)] // native-only test: a unique temp dir name
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let dir = std::env::temp_dir().join(format!("cella-spill-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
@@ -3556,7 +3548,6 @@ fn opening_a_paged_workbook_spills_beside_it_and_not_in_temp() {
 #[cfg(unix)]
 fn a_read_only_document_folder_falls_back_to_temp() {
     use std::os::unix::fs::PermissionsExt;
-    #[allow(clippy::disallowed_methods)] // native-only test: a unique temp dir name
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let dir = std::env::temp_dir().join(format!("cella-spill-ro-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
@@ -4244,9 +4235,8 @@ fn xlsb_import_keeps_cached_values_and_reports_limits() {
 }
 
 #[test]
-#[cfg(not(target_arch = "wasm32"))]
+
 fn xlsb_import_never_reuses_source_as_save_target() {
-    #[allow(clippy::disallowed_methods)] // native-only test: a unique temp dir name
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let dir = std::env::temp_dir().join(format!("cella-xlsb-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
@@ -5375,12 +5365,11 @@ fn encrypted_workbooks_open_with_their_password() {
 }
 
 #[test]
-#[cfg(not(target_arch = "wasm32"))]
+
 fn an_opened_encrypted_workbook_saves_back_encrypted() {
     // The old behaviour — Save asked for a new file and would have written an unprotected copy —
     // is the bug: opening with a password and saving must re-encrypt with that password.
     const PW: &str = "synthetic-pw-5522";
-    #[allow(clippy::disallowed_methods)] // native-only test: a unique temp dir name
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let dir = std::env::temp_dir().join(format!("cella-encrypted-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
@@ -5423,9 +5412,8 @@ fn an_opened_encrypted_workbook_saves_back_encrypted() {
 }
 
 #[test]
-#[cfg(not(target_arch = "wasm32"))]
+
 fn save_with_a_password_round_trips_and_picks_the_right_format() {
-    #[allow(clippy::disallowed_methods)] // native-only test: a unique temp dir name
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let dir = std::env::temp_dir().join(format!("cella-save-pw-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
@@ -5470,12 +5458,11 @@ fn save_with_a_password_round_trips_and_picks_the_right_format() {
 }
 
 #[test]
-#[cfg(not(target_arch = "wasm32"))]
+
 fn the_standard_scheme_is_written_on_request_and_kept_on_save() {
     // Standard (AES-128/SHA-1, [MS-OFFCRYPTO] 2.3.2) is written only when asked for; Agile stays
     // the default, and a file written in either scheme opens with its password.
     const PW: &str = "synthetic-pw-5526";
-    #[allow(clippy::disallowed_methods)] // native-only test: a unique temp dir name
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let dir = std::env::temp_dir().join(format!("cella-save-standard-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
@@ -5757,9 +5744,8 @@ fn csv_as_text_keeps_identifier_columns_as_written() {
 /// Open a workbook by path, and `CELL("filename")` names the file it came from, as Excel does;
 /// Save As makes the new file the one it names. The sheet-name formula of #1489 depends on it.
 #[test]
-#[cfg(not(target_arch = "wasm32"))]
+
 fn cell_filename_follows_the_file_the_workbook_lives_in() {
-    #[allow(clippy::disallowed_methods)] // native-only test: a unique temp dir name
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let dir = std::env::temp_dir().join(format!("cella-cellname-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
@@ -6428,9 +6414,8 @@ fn document_compact_preserves_content() {
 /// Saving folds away an orphan before the file becomes the document's baseline, and the bytes do
 /// not change: a save, a reopen and a second save produce the same file.
 #[test]
-#[cfg(not(target_arch = "wasm32"))]
+
 fn file_save_compacts_without_changing_the_bytes() {
-    #[allow(clippy::disallowed_methods)] // native-only test: a unique temp dir name
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let dir = std::env::temp_dir().join(format!("cella-compact-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();

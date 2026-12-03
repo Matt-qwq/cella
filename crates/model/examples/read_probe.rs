@@ -10,8 +10,6 @@
 //! gate a whole-column aggregate pays before it folds anything) — so "the formula costs 25 ms a
 //! million cells" can be read as a per-cell price of the walk rather than of the formula.
 
-#![allow(clippy::disallowed_methods)] // native-only probe; the clock is the measurement
-
 use std::process::ExitCode;
 use std::time::Instant;
 

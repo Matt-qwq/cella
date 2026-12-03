@@ -46,7 +46,7 @@
 //!
 //! # What is not subpixel
 //! Rotated text, wrapped paragraphs, mixed-face runs, any line whose background is not a flat
-//! colour known at paint time (a data bar, a gradient fill, a picture), and wasm (the atlas is a
+//! colour known at paint time (a data bar, a gradient fill, a picture) (the atlas is a
 //! plain texture, but the platform keeps the grayscale path until it has been measured there).
 //! Those keep epaint's own text shape, which is why [`LcdText::paint_line`] answers `false`
 //! instead of drawing a half-covered line.
@@ -393,7 +393,7 @@ impl LcdText {
         synth: Synthesis,
         galley: &std::sync::Arc<Galley>,
     ) -> Option<Mesh> {
-        if cfg!(target_arch = "wasm32") || text.is_empty() || bg.a() != 255 || !pos.is_finite() || !baseline.is_finite() {
+        if text.is_empty() || bg.a() != 255 || !pos.is_finite() || !baseline.is_finite() {
             return None;
         }
         if !ppp.is_finite() || ppp <= 0.0 {

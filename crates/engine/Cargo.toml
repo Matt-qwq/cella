@@ -8,10 +8,8 @@ description = "Cella engine: sessions, commands, history, clipboard, fill, sort,
 [lints]
 workspace = true
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-rayon = { workspace = true }
-
 [dependencies]
+rayon = { workspace = true }
 cella-core = { workspace = true }
 cella-numfmt = { workspace = true }
 cella-formula = { workspace = true }

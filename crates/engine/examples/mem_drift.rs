@@ -7,8 +7,6 @@
 //! cargo run --release -p cella-engine --example mem_drift -- --rows=100000 --seconds=240
 //! ```
 
-#![allow(clippy::disallowed_methods)] // native-only soak; the clock is the budget
-
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 

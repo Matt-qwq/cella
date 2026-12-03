@@ -404,30 +404,25 @@ fn is_scalar_function(name: &str) -> bool {
 
 /// Independent formulas a pass needs before splitting across threads: below this, starting
 /// threads and building one expression map per thread costs more than the pass.
-#[cfg(not(target_arch = "wasm32"))]
 const PARALLEL_MAX_THREADS: usize = 8;
 
 /// Independent formulas per thread a wave needs before splitting: below this, starting the threads
 /// and building one slot table per thread costs more than the pass (measured on a 1M-row sheet: some
 /// two thousand formulas a thread pay for themselves).
-#[cfg(not(target_arch = "wasm32"))]
 const PARALLEL_MIN_PER_THREAD: usize = 2_048;
 
 /// The machine's threads, capped. Native only, like the parallel pass that is its one caller
-/// (`try_parallel` lives in a `not(wasm32)` impl): there is no wasm branch to keep alive.
-#[cfg(not(target_arch = "wasm32"))]
+/// (`try_parallel` is the parallel entry point): every target runs the same code.
 fn parallel_threads() -> usize {
     std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(PARALLEL_MAX_THREADS)
 }
 
 /// Independent formulas a pass needs before splitting across `threads` threads.
-#[cfg(not(target_arch = "wasm32"))]
 fn parallel_min(threads: usize) -> usize {
     PARALLEL_MIN_PER_THREAD.saturating_mul(threads.max(1))
 }
 
 /// Most cells the dense map below will index; past this a hash set is smaller than the box.
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_DIRTY_BITS: usize = 1 << 27;
 
 /// Where a pass's dirty formulas are: the leaf scan asks it whether a precedent cell is one the pass
@@ -439,13 +434,11 @@ const MAX_DIRTY_BITS: usize = 1 << 27;
 /// gathering the set cost a third of the scan it fed. A sheet whose dirty cells are spread wider
 /// than `MAX_DIRTY_BITS` cells (a paste over a whole sheet) falls back to a hash set, where a probe
 /// costs what it used to.
-#[cfg(not(target_arch = "wasm32"))]
 struct DirtyCells {
     boxes: HashMap<usize, DirtyBox>,
     fallback: Option<HashSet<Key>>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 struct DirtyBox {
     row: u32,
     col: u32,
@@ -454,7 +447,6 @@ struct DirtyBox {
     bits: Vec<u64>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl DirtyCells {
     fn build(dirty: &[Key]) -> Self {
         // The bounding box of each sheet's dirty cells first, so the map is sized once.
@@ -498,7 +490,6 @@ impl DirtyCells {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl DirtyBox {
     fn set(&mut self, c: CellRef) {
         let (dr, dc) = (c.row - self.row, c.col - self.col);
@@ -607,20 +598,17 @@ struct SeenCells {
     keys: Vec<Key>,
     /// Each sheet's box, or that its cells went to `loose` once a box would have grown past
     /// `MAX_DIRTY_BITS` (a paste over a whole sheet).
-    #[cfg(not(target_arch = "wasm32"))]
     sheets: HashMap<usize, SheetSeen>,
-    /// The visited cells no box covers — every cell of them where a box is not built at all (wasm).
+    /// The visited cells no box covers — every cell of them where a box is not built at all.
     loose: HashSet<Key>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 enum SheetSeen {
     Boxed(DirtyBox),
     Loose,
 }
 
 /// What a box did with a cell.
-#[cfg(not(target_arch = "wasm32"))]
 enum Marked {
     /// The box did not hold it and does now.
     New,
@@ -633,7 +621,6 @@ enum Marked {
 impl SeenCells {
     /// Marks `k` visited, answering whether it was new.
     fn mark(&mut self, k: Key) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
         match self.mark_boxed(k) {
             Marked::New => {
                 self.keys.push(k);
@@ -650,7 +637,6 @@ impl SeenCells {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn mark_boxed(&mut self, k: Key) -> Marked {
         // Where the cell stands is answered before anything is written, because the table it asks
         // is borrowed either way; a sheet the walk has not seen yet starts a box of its own cell.
@@ -711,7 +697,6 @@ impl SeenCells {
 }
 
 /// Where a cell stands with the box of its sheet.
-#[cfg(not(target_arch = "wasm32"))]
 enum Place {
     First,
     Seen,
@@ -723,10 +708,8 @@ enum Place {
 /// Largest precedent block a leaf may read and still be a parallel candidate. A formula reading a
 /// whole column is left to the sequential pass rather than checking a million cells for a dirty
 /// precedent.
-#[cfg(not(target_arch = "wasm32"))]
 const PARALLEL_LEAF_CELLS: u64 = 256;
 
-#[cfg(not(target_arch = "wasm32"))]
 struct Shard {
     values: Vec<(Key, Value)>,
     clean: bool,
@@ -782,7 +765,6 @@ fn flush_values(wb: &mut Workbook, si: usize, batch: &mut Vec<(CellRef, Value)>)
     batch.clear();
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Calc {
     /// Evaluates the independent leaf formulas of `dirty` on the machine's threads and writes their
     /// values, removing them from `dirty`. Returns false, changing nothing, when the pass is not
@@ -948,13 +930,6 @@ impl Calc {
             eprintln!("  parallel {total} formulas on {threads} threads: eval {eval_ms:.1} ms, write {write_ms:.1} ms");
         }
         true
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-impl Calc {
-    fn try_parallel(&mut self, _wb: &mut Workbook, _dirty: &mut Vec<Key>, _batch: &mut Vec<(CellRef, Value)>) -> bool {
-        false
     }
 }
 
@@ -2029,7 +2004,7 @@ impl Calc {
     }
 }
 
-/// Current date-time as a serial (1900 system), from the system clock (browser clock on wasm).
+/// Current date-time as a serial (1900 system), from the system clock.
 /// UTC; the local offset isn't available without platform calls. Falls back to a fixed date only
 /// when no clock is available.
 pub fn now_serial() -> f64 {
@@ -2056,16 +2031,8 @@ pub fn evaluate_expr(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr) -> V
     ev.value(expr)
 }
 
-#[allow(clippy::disallowed_methods)] // the clock is read only off wasm
 fn prof_now() -> f64 {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        0.0
-    }
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0)
 }
 
 #[cfg(test)]
@@ -2186,7 +2153,6 @@ pub(crate) mod tests {
     }
 
     /// Opening (full recalc), changing every value of a column, and re-entering every formula.
-    #[allow(clippy::disallowed_methods)] // a native-only timing test: the clock is read off wasm
     fn open_and_bulk_edit(rows: u32) -> Duration {
         let mut wb = sum_rows(rows);
         let mut calc = Calc::new();
@@ -2216,7 +2182,6 @@ pub(crate) mod tests {
 
     #[test]
     #[ignore = "timing-sensitive; run with --ignored in release"]
-    #[allow(clippy::disallowed_methods)]
     fn recalc_with_range_formulas_scales_linearly() {
         // Each row's SUM reads a range in the same columns. Recalculating on open used to walk
         // every row per range read (the used range), and finding a cell's dependents scanned

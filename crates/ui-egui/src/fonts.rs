@@ -7,7 +7,7 @@
 //! and bind the files a workbook actually uses into the families
 //! [`theme::font_definitions`](crate::theme::font_definitions) assembles.
 //!
-//! Native only: on wasm there are no system fonts, every function here reports "nothing", and the
+//! Every function here reports "nothing" where the platform has no system fonts, and the
 //! font list is the standard [`crate::ribbon::FONTS`] set.
 
 use std::collections::HashSet;
@@ -16,11 +16,9 @@ use std::sync::OnceLock;
 
 /// A font file is skipped by the scan past this size: a catalog only needs each face's name, and a
 /// damaged or enormous file must not turn startup into a long read.
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_FONT_FILE: u64 = 64 << 20;
 
 /// A face keeps at most this many family names, so a hostile `name` table can't grow the catalog.
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_FAMILY_NAMES: usize = 16;
 
 /// One face of one installed font file.
@@ -43,13 +41,8 @@ pub struct Face {
     pub italic: bool,
 }
 
-/// The font folders of the platform (the system's and the user's). Empty on wasm.
+/// The font folders of the platform (the system's and the user's).
 pub fn system_font_dirs() -> Vec<PathBuf> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        Vec::new()
-    }
-    #[cfg(not(target_arch = "wasm32"))]
     {
         let mut dirs: Vec<PathBuf> = Vec::new();
         let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
@@ -76,7 +69,6 @@ pub fn system_font_dirs() -> Vec<PathBuf> {
 }
 
 /// Weight implied by a style name (`"Bold"` → 700, `"Light"` → 300).
-#[cfg(not(target_arch = "wasm32"))]
 fn style_weight(style: &str) -> f32 {
     let s: String = style.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect();
     const TABLE: &[(&str, f32)] = &[
@@ -105,7 +97,6 @@ impl Face {
 }
 
 /// Whether a style name reads as italic or oblique.
-#[cfg(not(target_arch = "wasm32"))]
 fn style_italic(style: &str) -> bool {
     let s: String = style.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect();
     s.contains("italic") || s.contains("oblique")
@@ -113,7 +104,6 @@ fn style_italic(style: &str) -> bool {
 
 /// Every face in `data` as `(index, family, names, style)`, where `names` holds every family name
 /// (see [`Face::names`]). Damaged data yields nothing, never a panic.
-#[cfg(not(target_arch = "wasm32"))]
 fn file_faces(data: &[u8]) -> Vec<(u32, String, Vec<String>, String)> {
     use skrifa::raw::FileRef;
     use skrifa::{MetadataProvider, string::StringId};
@@ -148,7 +138,6 @@ fn file_faces(data: &[u8]) -> Vec<(u32, String, Vec<String>, String)> {
 
 /// Catalog every face under `dirs`, recursing into subfolders. A folder reached twice (through a
 /// symlink) is read once, so a link back to a parent ends the walk.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn scan_dirs(dirs: &[PathBuf]) -> Vec<Face> {
     let mut out: Vec<Face> = Vec::new();
     let mut stack: Vec<PathBuf> = dirs.to_vec();
@@ -179,11 +168,6 @@ pub fn scan_dirs(dirs: &[PathBuf]) -> Vec<Face> {
     out
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn scan_dirs(_dirs: &[PathBuf]) -> Vec<Face> {
-    Vec::new()
-}
-
 static CATALOG: OnceLock<Vec<Face>> = OnceLock::new();
 
 /// The catalog of installed faces, scanned on first use. Blocks until the scan finishes.
@@ -197,11 +181,10 @@ fn catalog_now() -> Option<&'static [Face]> {
 }
 
 /// Start cataloging the installed fonts on a background thread, so the first frame doesn't wait for
-/// it. A no-op on wasm and after the scan has started.
+/// it. A no-op after the scan has started.
 pub fn start_scan() {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
-        #[cfg(not(target_arch = "wasm32"))]
         if CATALOG.get().is_none() {
             // A failed spawn leaves the scan to the first blocking lookup.
             let _ = std::thread::Builder::new().name("font-scan".into()).spawn(|| {
@@ -517,7 +500,6 @@ mod tests {
         assert!(file_faces(&[]).is_empty());
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn the_scan_catalogs_fonts_and_reads_each_folder_once() {
         let dir = std::env::temp_dir().join(format!("cella-fonts-scan-{}", std::process::id()));
@@ -547,7 +529,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn binding_a_family_binds_all_four_roles_and_never_stores_missing_data() {
         let dir = std::env::temp_dir().join(format!("cella-fonts-bind-{}", std::process::id()));
@@ -578,7 +559,6 @@ mod tests {
 
     /// A font that is just a table directory and a `name` table holding `records` as
     /// `(Windows language id, name id, text)`: all [`file_faces`] reads.
-    #[cfg(not(target_arch = "wasm32"))]
     fn font_with_names(records: &[(u16, u16, &str)]) -> Vec<u8> {
         fn be(v: &mut Vec<u8>, x: u16) {
             v.extend_from_slice(&x.to_be_bytes());
@@ -616,7 +596,6 @@ mod tests {
         Face { family: family.into(), names: names.iter().map(|s| s.to_string()).collect(), path: path.into(), index: 0, weight, italic: false }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_face_keeps_its_family_names_in_every_language() {
         // Korean Excel saves `맑은 고딕`, so the Korean name has to be kept next to the English one (#1898).
@@ -635,7 +614,6 @@ mod tests {
         assert_eq!(names, &["Noto Sans KR", "Noto Sans KR Medium"]);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_name_table_full_of_names_is_capped() {
         let texts: Vec<String> = (0..100).map(|i| format!("Family {i}")).collect();
@@ -735,7 +713,6 @@ mod tests {
         assert!(installed_in(&[], &used).is_empty());
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_family_bound_under_two_names_shares_its_font_data() {
         let dir = std::env::temp_dir().join(format!("cella-fonts-alias-{}", std::process::id()));
@@ -757,7 +734,7 @@ mod tests {
 
     /// The workbook's East Asian face (the theme's 宋体) sits right behind the cell font: Latin in
     /// the cell font, Chinese in 宋体, as Excel and WPS draw a Calibri cell.
-    #[cfg(not(target_arch = "wasm32"))]
+
     #[test]
     fn a_workbook_east_asian_face_sits_behind_the_cell_font() {
         let dir = std::env::temp_dir().join(format!("cella-fonts-script-{}", std::process::id()));

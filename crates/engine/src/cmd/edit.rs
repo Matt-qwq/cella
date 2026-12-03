@@ -347,7 +347,7 @@ pub(crate) fn json_to_input(v: &Json) -> String {
 /// Coarse attribution for `CELLA_PROFILE` on a bulk write path: what it spends building cells
 /// (dispatch, per-cell style reads, typed-input parsing, formula rewriting) against what it spends
 /// writing them to the store. The clock is read at row boundaries only — never per cell — and
-/// never on wasm, where it would trap. Attribution stays coarse on purpose: a row that mixes
+/// only when profiling. Attribution stays coarse on purpose: a row that mixes
 /// stored cells with a blank writes its tail through `set_cell` inside the build segment.
 struct WriteProfile {
     /// How the line the profile prints is labelled (`setValues`, `paste`).
@@ -358,22 +358,17 @@ struct WriteProfile {
 }
 
 impl WriteProfile {
-    #[allow(clippy::disallowed_methods)]
     fn start(label: &'static str) -> Option<Self> {
-        if cfg!(target_arch = "wasm32") || std::env::var_os("CELLA_PROFILE").is_none() {
-            return None;
-        }
+        std::env::var_os("CELLA_PROFILE")?;
         Some(Self { label, build_ms: 0.0, write_ms: 0.0, last: std::time::Instant::now() })
     }
 
     /// A row begins; the next segment is building its cells.
-    #[allow(clippy::disallowed_methods)]
     fn row_started(&mut self) {
         self.last = std::time::Instant::now();
     }
 
     /// The row's cells are built; the next segment is the store write.
-    #[allow(clippy::disallowed_methods)]
     fn built(&mut self) {
         let now = std::time::Instant::now();
         self.build_ms += now.duration_since(self.last).as_secs_f64() * 1000.0;
@@ -381,7 +376,6 @@ impl WriteProfile {
     }
 
     /// The row's cells are written.
-    #[allow(clippy::disallowed_methods)]
     fn written(&mut self) {
         let now = std::time::Instant::now();
         self.write_ms += now.duration_since(self.last).as_secs_f64() * 1000.0;
@@ -950,10 +944,9 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
 /// one command, so the text it would put on the system clipboard is never read — and building it
 /// formats every cell of the block: seconds on a thousand-column sheet.
 fn copy_impl_with(s: &mut Session, p: &Json, cut: bool, with_text: bool) -> Result<Json> {
-    // The clock is read only off wasm, where `Instant::now` traps (the `cfg!` is a constant, so the
+    // The clock is read only when profiling (the `cfg!` is a constant, so the
     // branch does not survive compilation there), and only when `CELLA_PROFILE` asks for it.
-    let probe = !cfg!(target_arch = "wasm32") && std::env::var_os("CELLA_PROFILE").is_some();
-    #[allow(clippy::disallowed_methods)]
+    let probe = std::env::var_os("CELLA_PROFILE").is_some();
     let t_copy_start = probe.then(std::time::Instant::now);
     let multiple = || EngineError::Other("This action won't work on multiple selections.".into());
     let sheet = target_sheet(s, p)?;
@@ -980,11 +973,9 @@ fn copy_impl_with(s: &mut Session, p: &Json, cut: bool, with_text: bool) -> Resu
     } else {
         (d.wb.clone(), trim(ranges.first().copied().unwrap_or_default()), Vec::new())
     };
-    #[allow(clippy::disallowed_methods)]
     let t_probe = probe.then(std::time::Instant::now);
     let text = if with_text { crate::display::range_text(&wb, sheet, range) } else { String::new() };
     if let (Some(t_probe), Some(t_copy_start)) = (t_probe, t_copy_start) {
-        #[allow(clippy::disallowed_methods)]
         let (text_ms, all_ms) = (t_probe.elapsed().as_secs_f64() * 1000.0, t_copy_start.elapsed().as_secs_f64() * 1000.0);
         eprintln!("copy: text {text_ms:.0} ms, whole {all_ms:.0} ms, {} cells", range.count());
     }
@@ -1266,8 +1257,7 @@ fn range_move(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let to = cell_param_on(s, p, "to", sheet)?.ok_or_else(|| bad("range.move", "missing `to`: the cell the range is dropped on"))?;
     let kept = s.clipboard.take();
-    let probe = !cfg!(target_arch = "wasm32") && std::env::var_os("CELLA_PROFILE").is_some();
-    #[allow(clippy::disallowed_methods)]
+    let probe = std::env::var_os("CELLA_PROFILE").is_some();
     let started = probe.then(std::time::Instant::now);
     let moved = copy_impl_with(s, p, true, false).and_then(|_| {
         let now = |at: Option<std::time::Instant>| at.map(|t| t.elapsed().as_secs_f64());
@@ -1302,7 +1292,7 @@ fn range_move(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
-    let probe = !cfg!(target_arch = "wasm32") && std::env::var_os("CELLA_PROFILE").is_some();
+    let probe = std::env::var_os("CELLA_PROFILE").is_some();
     let Some(clip) = s.clipboard.clone() else { return Err(EngineError::Other("Nothing to paste.".into())) };
     let what = match str_param(p, "what").unwrap_or("all") {
         "all" => What::All,
@@ -1375,11 +1365,9 @@ fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             // Remove the source first (contents and formats), and fix references to it.
             let source = cx.sheet_mut(clip.sheet)?;
             moved_pictures = source.cell_pictures.iter().filter(|(c, _)| src.contains(**c)).map(|(c, p)| (*c, p.clone())).collect();
-            #[allow(clippy::disallowed_methods)]
             let cut_started = probe.then(std::time::Instant::now);
             let taken = source.take_cells(src);
             if let Some(started) = cut_started {
-                #[allow(clippy::disallowed_methods)]
                 let ms = started.elapsed().as_secs_f64() * 1000.0;
                 eprintln!("cut: take {ms:.0} ms, {} cells", taken.len());
             }

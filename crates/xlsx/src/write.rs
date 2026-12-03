@@ -7,7 +7,6 @@ use cella_core::RangeRef;
 use cella_formula::quote_sheet;
 use cella_model::{CalcMode, CalcSettings, PhoneticString, ShowObjects, Style, Visibility, Workbook, WorkbookView};
 
-#[cfg(not(target_arch = "wasm32"))]
 use crate::package::Packed;
 use crate::package::{Part, ZipOut};
 use crate::xml::{esc, esc_attr};
@@ -131,7 +130,6 @@ impl Sst {
 /// A job for the compression thread. A whole part arrives in one message (a chart sheet); a
 /// worksheet's XML arrives as the stream [`Out::begin_stream`] opens, one chunk per finished row
 /// window, closed by the message that names the part slot it belongs in.
-#[cfg(not(target_arch = "wasm32"))]
 enum PackJob {
     /// A part that arrives whole, deflated in one call.
     Whole { index: usize, name: String, data: Vec<u8> },
@@ -146,15 +144,12 @@ enum PackJob {
 /// The thread that deflates worksheet XML while the rest of the workbook is written. One worker
 /// and a one-job queue are enough because a save produces bytes no faster than one thread packs
 /// them; if the writer does fall behind, `send` blocks it instead of letting raw XML pile up.
-/// Native only: wasm has no OS threads and deflates each sheet inline instead.
-#[cfg(not(target_arch = "wasm32"))]
 struct SheetPacker {
     jobs: std::sync::mpsc::SyncSender<PackJob>,
     results: std::sync::mpsc::Receiver<(usize, Result<Packed, IoError>)>,
     worker: std::thread::JoinHandle<()>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl SheetPacker {
     fn start() -> Result<SheetPacker, IoError> {
         let (jobs, job_rx) = std::sync::mpsc::sync_channel(1);
@@ -206,18 +201,16 @@ impl SheetPacker {
 /// follow; a whole part can still take [`Out::part_precompressed`]), because the sheets are
 /// most of a large workbook and holding every sheet's XML until the archive is assembled is what
 /// made a 100-million-cell save peak at 6 GB. Native saves deflate it on a worker thread while the
-/// next sheet is written; wasm has no threads and deflates inline.
+/// next sheet is written.
 pub struct Out {
     /// The parts, in creation order, until the layout hands each to [`ZipOut`]. Media parts stay
     /// raw because [`Out::image_part`] reads them back to write a picture used twice as one media
     /// part; worksheet parts are already deflated and are not read back.
     parts: Vec<(String, Part)>,
     /// The thread deflating worksheet XML while the next sheet is written; `None` until the first
-    /// precompressed part. Wasm deflates inline and needs no worker.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// precompressed part.
     packer: Option<SheetPacker>,
-    /// Worksheet parts waiting for the packer's result. Wasm writes them in place.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// Worksheet parts waiting for the packer's result.
     pending_sheets: usize,
     overrides: Vec<(String, String)>,
     defaults: BTreeMap<String, String>,
@@ -250,19 +243,13 @@ pub struct Out {
     pub cell_pictures: crate::richdata::PicturesOut,
     /// Kept (pass-through) parts written so far.
     pub kept: crate::passthrough::KeptOut,
-    /// The bytes of the worksheet part being streamed on wasm, where there is no compression
-    /// thread to feed: the chunks accumulate here and `end_stream` packs the whole.
-    #[cfg(target_arch = "wasm32")]
-    stream_buf: Option<Vec<u8>>,
 }
 
 impl Default for Out {
     fn default() -> Self {
         Out {
             parts: vec![],
-            #[cfg(not(target_arch = "wasm32"))]
             packer: None,
-            #[cfg(not(target_arch = "wasm32"))]
             pending_sheets: 0,
             overrides: vec![],
             defaults: BTreeMap::new(),
@@ -285,8 +272,6 @@ impl Default for Out {
             needs_calc: false,
             cell_pictures: Default::default(),
             kept: Default::default(),
-            #[cfg(target_arch = "wasm32")]
-            stream_buf: None,
         }
     }
 }
@@ -301,17 +286,11 @@ impl Out {
     /// A part that is deflated while the rest of the workbook is written, and whose raw bytes are
     /// then dropped: worksheet XML, which is most of a large workbook. Its archive bytes are the
     /// same as [`Out::part`] would produce, because both use the same deflate. Native saves use a
-    /// worker thread; wasm has no OS threads, so it deflates here and keeps the packed part.
+    /// worker thread.
     pub fn part_precompressed(&mut self, name: &str, content_type: Option<&str>, data: Vec<u8>) -> Result<(), IoError> {
         if let Some(ct) = content_type {
             self.overrides.push((format!("/{name}"), ct.to_string()));
         }
-        #[cfg(target_arch = "wasm32")]
-        {
-            self.parts.push((name.to_string(), Part::Packed(crate::package::pack(name.to_string(), data)?)));
-            Ok(())
-        }
-        #[cfg(not(target_arch = "wasm32"))]
         {
             let index = self.parts.len();
             // The place keeps the part in creation order; `finish_pending` fills it with the packed
@@ -334,7 +313,6 @@ impl Out {
     /// where a whole one would have been registered, so the package's part order is unchanged.
     /// The compression thread starts on the head while the string pre-pass and the row windows
     /// run, which is the overlap a streamed part exists for.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn begin_stream(&mut self, name: &str, head: Vec<u8>) -> Result<(), IoError> {
         if self.packer.is_none() {
             self.packer = Some(SheetPacker::start()?);
@@ -348,7 +326,6 @@ impl Out {
 
     /// One finished window of the open part's rows. The queue holds one job, so the raw XML of at
     /// most a window waits behind the one being deflated.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn stream_chunk(&mut self, chunk: Vec<u8>) -> Result<(), IoError> {
         let packer = self.packer.as_ref().ok_or_else(|| IoError::Zip("a worksheet stream is not open".into()))?;
         packer.jobs.send(PackJob::Chunk { data: chunk }).map_err(|_| IoError::Zip("the sheet compression thread stopped".into()))
@@ -359,7 +336,6 @@ impl Out {
     /// tail, and waits for nothing — the worker keeps deflating while the rest of the workbook is
     /// written. Byte for byte the result is [`Out::part_precompressed`] on the same XML: one
     /// deflate stream, the bytes in order, no flush between.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn end_stream(&mut self, name: &str, content_type: Option<&str>, tail: Vec<u8>) -> Result<(), IoError> {
         if let Some(ct) = content_type {
             self.overrides.push((format!("/{name}"), ct.to_string()));
@@ -373,37 +349,8 @@ impl Out {
         packer.jobs.send(PackJob::End { index, data: tail }).map_err(|_| IoError::Zip("the sheet compression thread stopped".into()))
     }
 
-    /// wasm has no compression thread: the chunks accumulate and `end_stream` packs the whole,
-    /// exactly as [`Out::part_precompressed`] does there.
-    #[cfg(target_arch = "wasm32")]
-    pub fn begin_stream(&mut self, _name: &str, head: Vec<u8>) -> Result<(), IoError> {
-        self.stream_buf = Some(head);
-        Ok(())
-    }
-
-    /// [`Out::stream_chunk`] for wasm: another chunk of the accumulating part.
-    #[cfg(target_arch = "wasm32")]
-    pub fn stream_chunk(&mut self, chunk: Vec<u8>) -> Result<(), IoError> {
-        if let Some(buf) = self.stream_buf.as_mut() {
-            buf.extend_from_slice(&chunk);
-        }
-        Ok(())
-    }
-
-    /// [`Out::end_stream`] for wasm: packs the accumulated bytes inline, keeping the packed part.
-    #[cfg(target_arch = "wasm32")]
-    pub fn end_stream(&mut self, name: &str, content_type: Option<&str>, tail: Vec<u8>) -> Result<(), IoError> {
-        let mut data = self.stream_buf.take().ok_or_else(|| IoError::Zip("a worksheet stream is not open".into()))?;
-        data.extend_from_slice(&tail);
-        if let Some(ct) = content_type {
-            self.overrides.push((format!("/{name}"), ct.to_string()));
-        }
-        self.parts.push((name.to_string(), Part::Packed(crate::package::pack(name.to_string(), data)?)));
-        Ok(())
-    }
     /// Waits for every precompressed part to be deflated and puts it in its place. The worker runs
     /// while the later parts are built, so this is the only point a save waits for it.
-    #[cfg(not(target_arch = "wasm32"))]
     fn finish_pending(&mut self) -> Result<(), IoError> {
         let count = std::mem::take(&mut self.pending_sheets);
         let Some(packer) = self.packer.take() else {
@@ -432,11 +379,6 @@ impl Out {
                 None => return Err(IoError::Zip("a compressed sheet has no part to go in".into())),
             }
         }
-        Ok(())
-    }
-    /// Nothing to wait for: on wasm every precompressed part was deflated inline as it was made.
-    #[cfg(target_arch = "wasm32")]
-    fn finish_pending(&mut self) -> Result<(), IoError> {
         Ok(())
     }
     /// The `xl/media` file name (`imageN.ext`) holding `data`. A picture used on several sheets,
@@ -556,7 +498,7 @@ pub(crate) fn write_xlsx_with_workers(wb: &Workbook, kind: XlsxKind, workers: us
 }
 
 fn write_xlsx_impl(wb: &Workbook, kind: XlsxKind, book_name: Option<&str>, precompress_sheets: bool, workers: usize) -> Result<Vec<u8>, IoError> {
-    if cfg!(not(target_arch = "wasm32")) && std::env::var_os("CELLA_PROFILE").is_some() {
+    if std::env::var_os("CELLA_PROFILE").is_some() {
         eprintln!("save: writing {} sheets, {workers} workers", wb.sheets.len());
     }
     if wb.sheets.is_empty() {
@@ -568,9 +510,7 @@ fn write_xlsx_impl(wb: &Workbook, kind: XlsxKind, book_name: Option<&str>, preco
     check_sheet_names(wb)?;
     let mut out = Out {
         parts: vec![],
-        #[cfg(not(target_arch = "wasm32"))]
         packer: None,
-        #[cfg(not(target_arch = "wasm32"))]
         pending_sheets: 0,
         overrides: vec![],
         defaults: BTreeMap::new(),
@@ -593,8 +533,6 @@ fn write_xlsx_impl(wb: &Workbook, kind: XlsxKind, book_name: Option<&str>, preco
         needs_calc: false,
         cell_pictures: Default::default(),
         kept: Default::default(),
-        #[cfg(target_arch = "wasm32")]
-        stream_buf: None,
     };
     out.kept.reserve_vml_blocks(wb);
     out.kept.set_workbook_facts(wb);
@@ -657,9 +595,7 @@ fn write_xlsx_impl(wb: &Workbook, kind: XlsxKind, book_name: Option<&str>, preco
         // The worksheet's rows stream to the compression thread window by window (see
         // `write_sheet`); what it returns is the tail, registered here — exactly where a whole
         // part was — so the package's part order is unchanged.
-        #[cfg(not(target_arch = "wasm32"))]
         let probe = std::env::var_os("CELLA_PROFILE").is_some();
-        #[cfg(not(target_arch = "wasm32"))]
         #[allow(clippy::disallowed_methods)]
         let started = probe.then(std::time::Instant::now);
         let (owed, mut rels) = crate::sheet_write::write_sheet(wb, i, i == active, &mut out, &slicers, workers, &name, precompress_sheets)?;
@@ -669,7 +605,6 @@ fn write_xlsx_impl(wb: &Workbook, kind: XlsxKind, book_name: Option<&str>, preco
         } else {
             out.part(&name, Some(CT_WORKSHEET), owed.into_bytes());
         }
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(started) = started {
             eprintln!("write: sheet {i} {:.1} ms ({} cells)", started.elapsed().as_secs_f64() * 1000.0, sheet.cells.len());
         }
@@ -933,12 +868,11 @@ fn write_xlsx_impl(wb: &Workbook, kind: XlsxKind, book_name: Option<&str>, preco
         n if n.starts_with("docProps/") => 4,
         _ => 3,
     };
-    // Native: the sheets were deflated on their thread while everything above was written; wait
-    // for them before the package is laid out. Wasm already deflated them inline.
-    // `CELLA_PROFILE` timing, read only when profiling and never on wasm (as `cmd::commit`): this
+    // The sheets were deflated on their thread while everything above was written; wait
+    // for them before the package is laid out.
+    // `CELLA_PROFILE` timing, read only when profiling (as `cmd::commit`): this
     // wait is what the streamed windows did not overlap.
-    #[allow(clippy::disallowed_methods)]
-    let pending_started = if cfg!(target_arch = "wasm32") { None } else { std::env::var_os("CELLA_PROFILE").map(|_| std::time::Instant::now()) };
+    let pending_started = std::env::var_os("CELLA_PROFILE").map(|_| std::time::Instant::now());
     out.finish_pending()?;
     if let Some(started) = pending_started {
         eprintln!("save: pending sheets {:?}", started.elapsed());

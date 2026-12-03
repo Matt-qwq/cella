@@ -880,7 +880,6 @@ name = "cella-core"
 version = "0.13.0"
 dependencies = [
  "epaint_default_fonts",
- "js-sys",
  "rustybuzz",
  "serde",
  "serde_json",
@@ -1031,7 +1030,6 @@ dependencies = [
  "sys-locale",
  "toml",
  "vello_cpu",
- "web-sys",
  "zbus",
 ]
 

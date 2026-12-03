@@ -15,8 +15,6 @@
 //! step reports one number (its own elapsed time, in ms) and a short detail (cells recalculated,
 //! bytes written, …).
 
-#![allow(clippy::disallowed_methods)] // a native-only benchmark: wasm never runs it, and the clock *is* the measurement
-
 use std::process::ExitCode;
 use std::time::Instant;
 

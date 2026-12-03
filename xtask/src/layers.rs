@@ -44,7 +44,7 @@ pub const TABLE: &[(&str, Class)] = &[
     // MEASURE() formula. It reads the model and nothing else, so calc and engine may both use it.
     ("dax", Class::Layer(2)),
     // The SQL engine the data model runs on. Desktop only (the engine is C++ and does not build
-    // for `wasm32`), so the crate compiles everywhere and every call reports `Unavailable`
+    // behind a feature), so every call reports `Unavailable` without it
     // without the `duckdb` feature — the browser build keeps it off.
     ("sql", Class::Layer(2)),
     ("chart", Class::Layer(3)),

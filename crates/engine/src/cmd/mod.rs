@@ -505,10 +505,9 @@ pub(crate) fn edit<R>(s: &mut Session, f: impl FnOnce(&mut Ctx) -> Result<R>) ->
 }
 
 pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>) -> Result<R> {
-    // `CELLA_PROFILE` timing. Read the clock only when profiling, and never on wasm: there
+    // `CELLA_PROFILE` timing. Read the clock only when profiling: there
     // `Instant::now` traps (`RuntimeError: unreachable`), which broke every edit in the web app.
-    #[allow(clippy::disallowed_methods)]
-    let t0 = if cfg!(target_arch = "wasm32") { None } else { std::env::var_os("CELLA_PROFILE").map(|_| std::time::Instant::now()) };
+    let t0 = { std::env::var_os("CELLA_PROFILE").map(|_| std::time::Instant::now()) };
     let mut sel = d.selection.clone();
     let mut ctx = Ctx {
         wb: (*d.wb).clone(),
@@ -574,7 +573,6 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     } else {
         if !changed.is_empty() {
             // One timestamp around used-range checks, only when the existing native probe is on.
-            #[allow(clippy::disallowed_methods)]
             let used_started = t0.map(|_| std::time::Instant::now());
             let used = used_range_changes(&d.calc, &d.wb, &wb, &changed);
             if let Some(started) = used_started {

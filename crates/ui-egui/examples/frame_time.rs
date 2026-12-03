@@ -41,8 +41,6 @@
 //! OS compositor, or a real window's input latency. It measures the CPU work of a frame, which is
 //! the part this repository owns.
 
-#![allow(clippy::disallowed_methods)] // a native-only benchmark: wasm never runs it, and the clock *is* the measurement
-
 use std::process::ExitCode;
 use std::time::Instant;
 

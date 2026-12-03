@@ -1289,8 +1289,7 @@ impl Node {
 
     /// Whether the node has a formula to evaluate at all: the shape it reads. (A formula whose text
     /// does not parse has no shape and so no node — `Calc::rebuild` skips it.) Read by the
-    /// parallel pass, which builds no threads on wasm.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// parallel pass.
     pub(super) fn has_formula(&self) -> bool {
         self.shape.is_some()
     }
@@ -2452,7 +2451,6 @@ mod tests {
     /// took 100k rows from 164 ms to 37.96 s); the wall clock is the loose one that says the whole
     /// build is small.
     #[test]
-    #[allow(clippy::disallowed_methods)] // the clock is read only off wasm, as in `prof_now`
     fn a_hundred_thousand_linked_precedents_copy_the_box_once_a_doubling() {
         reset_copies();
         let start = std::time::Instant::now();

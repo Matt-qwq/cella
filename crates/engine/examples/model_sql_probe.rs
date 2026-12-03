@@ -13,8 +13,6 @@
 //! `ROWS` overrides the row count (the model is capped at 4M cells, so 1M rows × 4 columns is the
 //! largest it takes today).
 
-#![allow(clippy::disallowed_methods)] // native-only probe; the clock is the measurement
-
 use std::fmt::Write as _;
 use std::time::Instant;
 

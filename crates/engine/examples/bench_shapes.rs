@@ -24,8 +24,6 @@
 //!
 //! `cargo xtask bench-shapes` runs this and writes `docs/performance-shapes.md`.
 
-#![allow(clippy::disallowed_methods)] // a native-only benchmark: wasm never runs it, and the clock *is* the measurement
-
 use std::process::ExitCode;
 use std::time::Instant;
 

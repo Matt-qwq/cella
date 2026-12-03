@@ -996,8 +996,8 @@ impl Session {
     /// two waiting snapshots, about 340 MB). A host with a frame loop calls this on its idle
     /// moment — the UI does, once a frame, after [`Session::has_pending_release`] says there is
     /// something to do. A host without one — a CLI process that exits, an MCP server between
-    /// requests, a wasm worker with no UI — can call it explicitly; nothing here depends on a
-    /// clock, a thread or a timer, so the same call is safe on every target, wasm32 included.
+    /// requests, a background worker with no UI — can call it explicitly; nothing here depends on a
+    /// clock, a thread or a timer, so the same call is safe from any caller.
     ///
     /// This cannot change what undo or redo can reach: the budget had already dropped those
     /// steps, and only the timing of their `free()` moves. It touches neither the workbook, the
@@ -1178,9 +1178,7 @@ impl Session {
         if outer && spec.journal && result.is_ok() {
             // One native-only phase mark, like `cmd::commit`'s: a bulk edit's journal entry is
             // what it pays after its cells are written, and the mark shows that on its own.
-            #[allow(clippy::disallowed_methods)]
-            let journal_started =
-                if cfg!(target_arch = "wasm32") { None } else { std::env::var_os("CELLA_PROFILE").map(|_| std::time::Instant::now()) };
+            let journal_started = std::env::var_os("CELLA_PROFILE").map(|_| std::time::Instant::now());
             // The recording, while one runs, keeps a copy of its own; the journal entry takes
             // the params themselves, so an ordinary command's tree moves instead of cloning.
             self.collect_recording(&before, id, &params);
@@ -1204,9 +1202,7 @@ impl Session {
             if grouped {
                 d.revision += 1;
             } else {
-                #[allow(clippy::disallowed_methods)]
-                let history_started =
-                    if cfg!(target_arch = "wasm32") { None } else { std::env::var_os("CELLA_PROFILE").map(|_| std::time::Instant::now()) };
+                let history_started = std::env::var_os("CELLA_PROFILE").map(|_| std::time::Instant::now());
                 let (dropped, evicted) = push_history(&mut d.undo, spec.label.trim_end_matches('…').to_string(), wb, &d.wb, sel);
                 d.history_dropped += dropped as u64;
                 d.defer_release(evicted);
@@ -1222,7 +1218,7 @@ impl Session {
         // between its edits, one step at a time — never on undo, redo, or an edit itself, whose
         // latencies are the ones people feel and the gates measure. There is no thread and no
         // timer to do this on: a command boundary is the one idle moment a single-threaded
-        // session (wasm included) has. A host with a frame loop drains the rest of the queue
+        // session has. A host with a frame loop drains the rest of the queue
         // between frames (`Session::release_deferred`), so a session that stops after a bulk
         // edit does not keep those bytes until its next command.
         if outer

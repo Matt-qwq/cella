@@ -10,7 +10,7 @@ workspace = true
 
 [features]
 # The data model's SQL engine (DuckDB), for a UI test that drives a command needing it: the
-# desktop app turns it on itself, and the browser build leaves it off.
+# desktop app turns it on itself.
 sql-engine = ["cella-engine/sql-engine"]
 
 [dependencies]
@@ -24,6 +24,8 @@ log = { workspace = true }
 image = { workspace = true }
 skrifa = { workspace = true }
 vello_cpu = { workspace = true }
+# The desktop's preferred language for the first-run interface language.
+sys-locale = { workspace = true }
 
 # Linux only, where winit reports no system theme: the desktop portal's light/dark answer (see
 # `desktop_theme.rs`). Already in the tree, with these features, through egui's own
@@ -35,14 +37,6 @@ zbus = "=5.19.0"
 egui_kittest = { workspace = true, features = ["wgpu", "snapshot"] }
 epaint_default_fonts = { workspace = true }
 cella-xlsx = { workspace = true, features = ["test-support"] }
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-# The desktop's preferred language for the first-run interface language.
-sys-locale = { workspace = true }
-
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-# Read the browser's preferred language for the first-run web interface language.
-web-sys = { version = "0.3", features = ["Window", "Navigator"] }
 
 [build-dependencies]
 serde_json = { workspace = true }

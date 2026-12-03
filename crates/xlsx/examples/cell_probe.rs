@@ -3,7 +3,6 @@
 //! Three callbacks over the same sheet: nothing, then the work `decode_cell` does (an attribute
 //! parse, a number, a `Cell`), then that plus the band packing `pack_row` does. The difference
 //! says where the decode's time goes, which is what to attack next.
-#![allow(clippy::disallowed_methods)]
 
 use cella_core::CellRef;
 use cella_core::Value;

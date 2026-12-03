@@ -25,7 +25,7 @@ pub struct Anchor {
 /// layout change has to be re-measured there rather than silently absorbed here.
 ///
 /// The numbers are the 64-bit target's, which is where the byte arithmetic was measured; the types
-/// that hold a `String` or a `Vec` are smaller on a 32-bit target (wasm32), so only the two that
+/// that hold a `String` or a `Vec` are smaller on a 32-bit target, so only the two that
 /// hold no pointer are pinned everywhere.
 const _: () = assert!(std::mem::size_of::<Anchor>() == 12);
 const _: () = assert!(std::mem::size_of::<RefKind>() == 24);

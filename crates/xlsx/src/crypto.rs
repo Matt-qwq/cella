@@ -815,7 +815,6 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 /// These come from the operating system's CSPRNG through `getrandom` (`getrandom(2)` / `getentropy`
 /// on Unix, `BCryptGenRandom` on Windows, the kernel's source on the BSDs). Nothing is derived
 /// from a seed that could repeat: a spreadsheet's key material must not be predictable.
-#[cfg(not(target_arch = "wasm32"))]
 fn random_bytes<const N: usize>() -> Result<[u8; N], IoError> {
     // A `cfg(test)` seam: a test makes the source fail exactly as the web build's does, to prove
     // that both schemes refuse a save where there is no CSPRNG. Production builds never read it.
@@ -833,29 +832,21 @@ fn random_bytes<const N: usize>() -> Result<[u8; N], IoError> {
 /// What a build without a secure random source says. Both schemes draw from [`random_bytes`], so
 /// both refuse a save with this one message instead of writing a file whose salts repeat. The
 /// web branch returns it, and a native test reaches it through the seam below.
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(test)]
 const NO_ENTROPY: &str = "saving an encrypted workbook needs a secure random source this build does not have";
 
-/// The web build has no secure random source this crate can reach: `getrandom`'s `wasm_js`
-/// backend would pull in `wasm-bindgen`/`js-sys` glue, and this repository is Rust only. Refusing
-/// the save is the honest answer — a file whose salts repeat is worse than no file.
-#[cfg(target_arch = "wasm32")]
-fn random_bytes<const N: usize>() -> Result<[u8; N], IoError> {
-    Err(IoError::NoEntropy(NO_ENTROPY))
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 thread_local! {
     /// The seam above, per thread: a test running in parallel with this one is unaffected.
     static FORCE_NO_ENTROPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 fn no_entropy_forced() -> bool {
     FORCE_NO_ENTROPY.with(std::cell::Cell::get)
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 fn force_no_entropy(on: bool) {
     FORCE_NO_ENTROPY.with(|f| f.set(on));
 }

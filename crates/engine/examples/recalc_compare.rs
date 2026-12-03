@@ -12,8 +12,6 @@
 //! timer. `CELLA_PROFILE=1` also logs phases for setup/warmups; use the `timed edit` markers to find
 //! the edit phases and turn profiling off when collecting comparable wall times.
 
-#![allow(clippy::disallowed_methods)] // native-only benchmark; the clock is the measurement
-
 use std::process::ExitCode;
 use std::time::Instant;
 

@@ -416,7 +416,6 @@ pub(crate) fn font_parses(bytes: &[u8], index: u32) -> bool {
 
 /// Loads the first candidate that exists and parses. A file that exists but can't be parsed is
 /// skipped with a warning and the next candidate is tried.
-#[cfg(not(target_arch = "wasm32"))]
 fn try_load(paths: &[(&str, u32)]) -> Option<FontData> {
     for (p, index) in paths {
         if let Some(bytes) = font_file(p, *index) {
@@ -435,7 +434,6 @@ fn try_load(paths: &[(&str, u32)]) -> Option<FontData> {
 /// every font rebuild for as long as the app runs, so keeping them costs nothing, and rebuilds no
 /// longer read them from disk again. Only a file that parses is kept: a missing or broken one is
 /// looked for again next time.
-#[cfg(not(target_arch = "wasm32"))]
 fn font_file(path: &str, index: u32) -> Option<&'static [u8]> {
     static FILES: std::sync::Mutex<std::collections::BTreeMap<String, &'static [u8]>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
     let mut files = FILES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -465,11 +463,6 @@ pub(crate) fn drop_unparseable_fonts(fonts: &mut FontDefinitions) {
             chain.retain(|k| !bad.contains(k));
         }
     }
-}
-
-#[cfg(target_arch = "wasm32")]
-fn try_load(_paths: &[(&str, u32)]) -> Option<FontData> {
-    None
 }
 
 fn home_fonts(file: &str) -> String {
@@ -724,7 +717,6 @@ fn builtin_synthesis(role: &str, chain: &[String]) -> crate::fonts::Synthesis {
 /// without this a Thai, Hebrew, Japanese or Chinese workbook shows tofu boxes even though the text
 /// was read correctly. With a face installed those scripts get real glyphs instead of tofu; nothing
 /// is bundled, and a machine without the face keeps the old behaviour.
-#[cfg(not(target_arch = "wasm32"))]
 fn load_fallback(fonts: &mut FontDefinitions, han: HanOrder) -> Vec<String> {
     let mut keys = Vec::new();
     // Files already loaded as a fallback face. A file serves at most one key: the region-merged
@@ -750,16 +742,10 @@ fn load_fallback(fonts: &mut FontDefinitions, han: HanOrder) -> Vec<String> {
     keys
 }
 
-#[cfg(target_arch = "wasm32")]
-fn load_fallback(_fonts: &mut FontDefinitions, _han: HanOrder) -> Vec<String> {
-    Vec::new()
-}
-
 /// Every fallback face we look for, in chain order: `(key, candidate files)`. One file per script
 /// family is enough — epaint picks the first face with the glyph, and a script's glyphs live in one
 /// file. Order only matters between faces that both cover a glyph (Japanese vs Chinese kanji), so
 /// the interface language reorders the two Han entries and nothing else.
-#[cfg(not(target_arch = "wasm32"))]
 fn fallback_faces(han: HanOrder) -> Vec<(&'static str, Vec<(String, u32)>)> {
     let ja = ("sys-cjk-han-ja", cjk_han_japanese());
     let zh = ("sys-cjk-han-zh", cjk_han_simplified());
@@ -784,7 +770,6 @@ fn fallback_faces(han: HanOrder) -> Vec<(&'static str, Vec<(String, u32)>)> {
 /// Arabic faces. A workbook face that covers Arabic (Calibri, Arial, Segoe UI) is used first; this
 /// is the fallback for the machine whose family has none — Windows always has Segoe UI and Tahoma,
 /// macOS has Geeza Pro, and a Linux box usually has Noto Sans Arabic or DejaVu Sans.
-#[cfg(not(target_arch = "wasm32"))]
 fn arabic() -> Vec<(String, u32)> {
     let mac_sys = "/System/Library/Fonts";
     let mac_sup = "/System/Library/Fonts/Supplemental";
@@ -813,7 +798,6 @@ fn arabic() -> Vec<(String, u32)> {
 /// Devanagari faces, so a Hindi workbook draws its cells instead of boxes. Windows ships Nirmala
 /// UI (and Mangal with the Indic support files); macOS has Kohinoor Devanagari and Devanagari Sangam
 /// MN; Linux distributions ship Noto Sans Devanagari, Lohit or FreeSerif. Nothing is bundled.
-#[cfg(not(target_arch = "wasm32"))]
 fn devanagari() -> Vec<(String, u32)> {
     let mac_sys = "/System/Library/Fonts";
     let mac_sup = "/System/Library/Fonts/Supplemental";
@@ -845,7 +829,6 @@ fn devanagari() -> Vec<(String, u32)> {
 /// `truetype/wqy`), Fedora (`google-noto-cjk`), Arch (`noto-cjk`, `wenquanyi`), ChromeOS's Linux
 /// container (`chromeos/notocjk`, #1762), plus local and
 /// flat layouts. Flatpak exposes the same host layouts through read-only font mounts.
-#[cfg(not(target_arch = "wasm32"))]
 const LINUX_CJK_DIRS: [&str; 22] = [
     // Flatpak mounts host fonts here without a broad filesystem permission. Keep the same
     // distribution layouts as below; /usr/share/fonts inside the sandbox belongs to the runtime.
@@ -878,7 +861,6 @@ const LINUX_CJK_DIRS: [&str; 22] = [
 /// The region-merged `NotoSansCJK-Regular.ttc` holds one face per locale (JP 0, KR 1, SC 2, TC 3,
 /// HK 4) with the same glyph coverage, so the index only picks glyph shapes. Whichever Han list
 /// comes first loads it; [`load_fallback`] does not load the same file again for the other.
-#[cfg(not(target_arch = "wasm32"))]
 fn cjk_han_japanese() -> Vec<(String, u32)> {
     let mac = "/System/Library/Fonts";
     let win = std::env::var("WINDIR").map(|w| format!("{w}\\Fonts")).unwrap_or_else(|_| "C:\\Windows\\Fonts".into());
@@ -895,7 +877,6 @@ fn cjk_han_japanese() -> Vec<(String, u32)> {
 
 /// Simplified Chinese Han faces. Loaded apart from the Japanese ones so a glyph one family lacks
 /// (simplified-only hanzi in a Japanese font) still falls through to a real glyph.
-#[cfg(not(target_arch = "wasm32"))]
 fn cjk_han_simplified() -> Vec<(String, u32)> {
     let mac = "/System/Library/Fonts";
     let win = std::env::var("WINDIR").map(|w| format!("{w}\\Fonts")).unwrap_or_else(|_| "C:\\Windows\\Fonts".into());
@@ -919,7 +900,6 @@ fn cjk_han_simplified() -> Vec<(String, u32)> {
 
 /// Hangul faces (Korean). The Han faces above that come from the region-merged Noto Sans CJK file
 /// already carry Hangul; [`load_fallback`] then skips this list rather than load the file twice.
-#[cfg(not(target_arch = "wasm32"))]
 fn cjk_hangul() -> Vec<(String, u32)> {
     let mac = "/System/Library/Fonts";
     let win = std::env::var("WINDIR").map(|w| format!("{w}\\Fonts")).unwrap_or_else(|_| "C:\\Windows\\Fonts".into());
@@ -935,7 +915,6 @@ fn cjk_hangul() -> Vec<(String, u32)> {
 
 /// Thai faces. Windows ships Leelawadee UI and Tahoma/Microsoft Sans Serif (both carry Thai);
 /// macOS has Thonburi; Linux usually has Noto Sans Thai or Garuda.
-#[cfg(not(target_arch = "wasm32"))]
 fn thai() -> Vec<(String, u32)> {
     let mac_sys = "/System/Library/Fonts";
     let mac_sup = "/System/Library/Fonts/Supplemental";
@@ -965,7 +944,6 @@ fn thai() -> Vec<(String, u32)> {
 
 /// Lao faces. Windows ships Leelawadee UI (and DokChampa on older versions); macOS has Lao Sangam
 /// MN and Lao MN; Linux usually has Noto Sans Lao or Phetsarath OT.
-#[cfg(not(target_arch = "wasm32"))]
 fn lao() -> Vec<(String, u32)> {
     let mac_sup = "/System/Library/Fonts/Supplemental";
     let win = std::env::var("WINDIR").map(|w| format!("{w}\\Fonts")).unwrap_or_else(|_| "C:\\Windows\\Fonts".into());
@@ -985,7 +963,6 @@ fn lao() -> Vec<(String, u32)> {
 
 /// Hebrew faces. Windows has David and FrankRuehl (and Tahoma/Courier New carry Hebrew); macOS has
 /// Arial Hebrew and David; Linux usually has Noto Sans Hebrew or DejaVu Sans.
-#[cfg(not(target_arch = "wasm32"))]
 fn hebrew() -> Vec<(String, u32)> {
     let mac_sys = "/System/Library/Fonts";
     let mac_sup = "/System/Library/Fonts/Supplemental";
@@ -1021,7 +998,6 @@ fn hebrew() -> Vec<(String, u32)> {
 /// which then render as empty boxes (#197, #54). DejaVu Sans covers most of them; the paths cover
 /// Debian/Ubuntu, Fedora and Arch layouts. [`load_fallback`] skips the file if Hebrew already
 /// loaded it.
-#[cfg(not(target_arch = "wasm32"))]
 fn symbols() -> Vec<(String, u32)> {
     let win = std::env::var("WINDIR").map(|w| format!("{w}\\Fonts")).unwrap_or_else(|_| "C:\\Windows\\Fonts".into());
     let mut v: Vec<(String, u32)> = vec![(format!("{win}\\seguisym.ttf"), 0), ("/System/Library/Fonts/Apple Symbols.ttf".into(), 0)];
@@ -1041,7 +1017,6 @@ fn symbols() -> Vec<(String, u32)> {
 
 /// A second symbol face for what the first lacks (⌘ and other technical symbols): Noto Sans
 /// Symbols 2 where it is installed, or Segoe UI Symbol behind Segoe UI.
-#[cfg(not(target_arch = "wasm32"))]
 fn symbols_more() -> Vec<(String, u32)> {
     let mut v: Vec<(String, u32)> = Vec::new();
     for d in [
@@ -1060,14 +1035,7 @@ fn symbols_more() -> Vec<(String, u32)> {
 
 /// Whether any symbol fallback face is installed (tests skip their glyph checks without one).
 pub fn symbol_face_installed() -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        symbols().iter().chain(symbols_more().iter()).any(|(p, _)| std::path::Path::new(p).exists())
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        false
-    }
+    symbols().iter().chain(symbols_more().iter()).any(|(p, _)| std::path::Path::new(p).exists())
 }
 
 /// How much glyph coverage is gamma-corrected at about one pixel per point (a 100 % display):
@@ -1216,7 +1184,7 @@ mod font_binding_tests {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::i18n::Language;
@@ -1516,7 +1484,6 @@ mod tests {
         out.textures_delta.clear(); // nothing consumes the atlas in a headless test
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn try_load_skips_a_broken_candidate() {
         // A candidate that exists but is not a readable font must not win over a good one behind it.
@@ -1534,7 +1501,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn interface_fonts_are_read_once_and_shared_with_egui() {
         // egui copies owned font bytes into its text engine and keeps the original too; borrowed

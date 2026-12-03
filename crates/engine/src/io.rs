@@ -150,13 +150,11 @@ fn decrypt_message(name: &str, e: cella_xlsx::DecryptError) -> String {
 /// `CELLA_PAGE_MB` asks for another limit. `0` turns paging off (a folder a sync client watches,
 /// or a disk with no room for the spill), and the value is clamped to the 2 GiB the reader accepts,
 /// so a typo cannot turn paging off for a huge workbook.
-#[cfg(not(target_arch = "wasm32"))]
 const PAGE_DEFAULT_BYTES: u64 = 200 * 1024 * 1024;
-#[cfg(not(target_arch = "wasm32"))]
+
 const PAGE_MAX_MB: u64 = 2048;
 
 /// Whether a package of `size` bytes is read with completed bands spilled to a page file.
-#[cfg(not(target_arch = "wasm32"))]
 fn should_page(size: u64) -> bool {
     #[cfg(test)]
     if let Some(forced) = paging_override() {
@@ -166,16 +164,8 @@ fn should_page(size: u64) -> bool {
     limit > 0 && size > limit
 }
 
-/// wasm has no file system to spill to, so a workbook opened there stays live whatever its size
-/// (the browser's memory limit is the real constraint).
-#[cfg(target_arch = "wasm32")]
-fn should_page(_size: u64) -> bool {
-    false
-}
-
 /// `CELLA_PAGE_MB` in bytes, or [`PAGE_DEFAULT_BYTES`]. Read once: the knob is a diagnostic and
 /// a test hook, not something every open should re-parse.
-#[cfg(not(target_arch = "wasm32"))]
 fn page_limit_bytes() -> u64 {
     static LIMIT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *LIMIT.get_or_init(|| match std::env::var("CELLA_PAGE_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()) {
@@ -184,7 +174,7 @@ fn page_limit_bytes() -> u64 {
     })
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 thread_local! {
     /// Whether this thread's opens page, overriding the size test. The environment is process-global
     /// and unsafe to mutate in edition 2024, so a test that pages a small fixture pins the decision
@@ -192,17 +182,17 @@ thread_local! {
     static PAGE_OVERRIDE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 fn paging_override() -> Option<bool> {
     PAGE_OVERRIDE.try_with(|c| c.get()).ok().flatten()
 }
 
 /// Forces paging for opens on this thread while it is alive. Tests only: production reads the size
 /// and `CELLA_PAGE_MB`.
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 pub(crate) struct ForcedPaging(Option<bool>);
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 impl ForcedPaging {
     /// Paging on, whatever the file's size.
     pub(crate) fn on() -> Self {
@@ -210,7 +200,7 @@ impl ForcedPaging {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 impl Drop for ForcedPaging {
     fn drop(&mut self) {
         let previous = self.0;
@@ -222,7 +212,6 @@ impl Drop for ForcedPaging {
 /// stem. A bare relative file name has no parent, and its folder is the current directory, which is
 /// where the file is. The model skips a UNC folder (network I/O) and applies `CELLA_SPILL`; the
 /// fallback directory is left to the system temp directory.
-#[cfg(not(target_arch = "wasm32"))]
 fn spill_place(path: &str) -> (Option<std::path::PathBuf>, Option<String>) {
     let path = std::path::Path::new(path);
     let dir = match path.parent() {
@@ -232,12 +221,6 @@ fn spill_place(path: &str) -> (Option<std::path::PathBuf>, Option<String>) {
     };
     let name = path.file_stem().and_then(|stem| stem.to_str()).map(str::to_owned);
     (dir, name)
-}
-
-/// wasm has no file system, and [`should_page`] keeps paging off there: no place to spill.
-#[cfg(target_arch = "wasm32")]
-fn spill_place(_path: &str) -> (Option<std::path::PathBuf>, Option<String>) {
-    (None, None)
 }
 
 /// The worksheet functions this engine can calculate: the reader unwraps Google Sheets' export
@@ -908,7 +891,6 @@ fn script_sandbox_check(path: &str) -> Result<()> {
 /// recursion, so a query cannot walk a directory tree by accident), \`?\` matches one character, and
 /// a name that is compared case-insensitively because Windows, macOS and Linux disagree about it
 /// and a folder of \`Jan.CSV\` files is not a reason to import nothing.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn list_files(dir: &str, filter: &str) -> Result<Vec<String>> {
     script_sandbox_check(dir)?;
     let entries = std::fs::read_dir(dir).map_err(|e| EngineError::Other(format!("{dir}: {e}")))?;
@@ -932,14 +914,8 @@ pub fn list_files(dir: &str, filter: &str) -> Result<Vec<String>> {
     Ok(out)
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn list_files(dir: &str, _filter: &str) -> Result<Vec<String>> {
-    Err(EngineError::Other(format!("{dir}: a browser has no folders to list")))
-}
-
 /// Whether a file name matches a wildcard: \`*\` is any run of characters, \`?\` one character,
 /// everything else literal, compared case-insensitively.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn name_matches(name: &str, filter: &str) -> bool {
     let filter = if filter.trim().is_empty() { "*" } else { filter.trim() };
     let n: Vec<char> = name.to_lowercase().chars().collect();
@@ -969,7 +945,6 @@ fn name_matches(name: &str, filter: &str) -> bool {
     fi == f.len()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub fn read_file(path: &str) -> Result<Vec<u8>> {
     script_sandbox_check(path)?;
     let meta = std::fs::metadata(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
@@ -979,13 +954,6 @@ pub fn read_file(path: &str) -> Result<Vec<u8>> {
     std::fs::read(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn read_file(path: &str) -> Result<Vec<u8>> {
-    script_sandbox_check(path)?;
-    Err(EngineError::Other(format!("{path}: no file system in the browser")))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 pub fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
     script_sandbox_check(path)?;
     // Write to a temporary file, then rename: a crash never leaves a half-written workbook.
@@ -996,12 +964,6 @@ pub fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
         let _ = std::fs::remove_file(&tmp);
         EngineError::Other(format!("{path}: {e}"))
     })
-}
-
-#[cfg(target_arch = "wasm32")]
-pub fn write_file(path: &str, _bytes: &[u8]) -> Result<()> {
-    script_sandbox_check(path)?;
-    Err(EngineError::Other(format!("{path}: no file system in the browser")))
 }
 
 const B64: [u8; 64] = *b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -1417,7 +1379,7 @@ mod tests {
 
     /// A save that can't be put in place (here a folder already has the workbook's name, as
     /// with a file another app holds locked) fails without leaving `<name>.sctmp` behind.
-    #[cfg(not(target_arch = "wasm32"))]
+
     #[test]
     fn failed_save_leaves_no_temporary_file() {
         let dir = std::env::temp_dir().join(format!("cella-write-{}", std::process::id()));
@@ -1437,7 +1399,7 @@ mod tests {
 
     /// While a script runs (#2178), file reads and writes are refused whatever command or
     /// parameter asked for them; nesting and dropping the sandbox restore access.
-    #[cfg(not(target_arch = "wasm32"))]
+
     #[test]
     fn script_sandbox_refuses_file_access_until_dropped() {
         let dir = std::env::temp_dir().join(format!("cella-sandbox-{}", std::process::id()));

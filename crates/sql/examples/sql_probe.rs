@@ -8,8 +8,6 @@
 //!
 //! With the feature off it says so and exits: a build without the engine has nothing to time.
 
-#![allow(clippy::disallowed_methods)] // native-only probe; the clock is the measurement
-
 use std::sync::Arc;
 use std::time::Instant;
 

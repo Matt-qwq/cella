@@ -512,17 +512,9 @@ fn robustness_long_text_is_complete() {
     assert_eq!(next as usize, text.len());
 }
 
-/// A monotonic clock, or `None` on wasm where reading one traps. The timing tests return early
-/// there; they are about the native shaping path, which is the one the app ships.
-#[cfg(not(target_arch = "wasm32"))]
-#[allow(clippy::disallowed_methods)] // the one place the engine's tests read the clock
+/// A monotonic clock for the timing tests.
 fn clock() -> Option<std::time::Instant> {
     Some(std::time::Instant::now())
-}
-
-#[cfg(target_arch = "wasm32")]
-fn clock() -> Option<std::time::Instant> {
-    None
 }
 
 #[test]

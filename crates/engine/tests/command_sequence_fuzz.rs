@@ -188,7 +188,6 @@ impl Summary {
 }
 
 #[test]
-#[allow(clippy::disallowed_methods)] // the soak times itself; this test never runs on wasm
 fn command_sequences_keep_the_workbook_consistent() {
     if let Some(path) = std::env::var_os("CELLA_FUZZ_REPLAY") {
         replay_capture(Path::new(&path));
@@ -236,7 +235,6 @@ fn command_sequences_keep_the_workbook_consistent() {
 /// `CELLA_FUZZ_REPLAY`: replay a captured sequence against the current tree, with the same checks
 /// a generated run makes, and print the same result. A capture the budget cuts fails the replay: a
 /// sequence that did not reach its end has proven nothing.
-#[allow(clippy::disallowed_methods)] // the replay times itself; this test never runs on wasm
 fn replay_capture(path: &Path) {
     let (sample, steps) = read_capture(path);
     assert!(
@@ -299,7 +297,6 @@ struct SeedRun {
 }
 
 /// Generates and runs one seed's sequence; `budget` cuts it between steps.
-#[allow(clippy::disallowed_methods)] // the clock times the seed; this test never runs on wasm
 fn run_seed(seed: u64, steps: usize, budget: Option<Duration>) -> SeedRun {
     let start = Instant::now();
     let mut rng = Rng::new(seed.wrapping_mul(0xA24B_AED4_963E_E407) ^ 0x5EED);
@@ -340,7 +337,6 @@ fn run_seed(seed: u64, steps: usize, budget: Option<Duration>) -> SeedRun {
 }
 
 /// Runs a recorded sequence with the same checks; `budget` cuts it between steps like a seed.
-#[allow(clippy::disallowed_methods)] // the clock times the replay; this test never runs on wasm
 fn replay_budgeted(sample: &str, steps: &[Step], budget: Option<Duration>) -> (Option<Failure>, Duration) {
     let start = Instant::now();
     let mut h = Harness::new(sample);
@@ -486,7 +482,6 @@ fn steps_inline(sequence: &[Step]) -> String {
 /// Writes the whole sequence to a capture file under the OS temp dir and returns its path. Only the
 /// steps that ran are written (a cut seed stops early), and the file starts from the workbook
 /// `file.new` opens for `# sample:`.
-#[allow(clippy::disallowed_methods)] // the capture is stamped with the clock; this test never runs on wasm
 fn capture_file(seed: u64, sample: &str, planned: usize, sequence: &[Step], f: &Failure) -> Result<PathBuf, String> {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let path = std::env::temp_dir().join(format!("cella-soak-seed-{seed}-{stamp}.txt"));

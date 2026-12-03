@@ -22,7 +22,7 @@
 //! Only TrueType outlines (`glyf`) are accepted: the PDF writer embeds them as `CIDFontType2`,
 //! which cannot carry CFF outlines (`CIDFontType0` would need `FontFile3`).
 //!
-//! wasm has no filesystem: discovery returns [`FontError::Unsupported`] there, and the PDF writer
+//! The discovery path returns [`FontError::Unsupported`] where there is no filesystem, and the PDF writer
 //! falls back to its standard-font path.
 
 use std::path::{Path, PathBuf};
@@ -111,7 +111,6 @@ impl Script {
 /// with the three desktop platforms first, open-licence fallbacks last. Matching is
 /// case-insensitive and ignores weight/slant suffixes (see [`regular_first`]), so `segoeui`
 /// finds `segoeui.ttf` and not `segoeuib.ttf`.
-#[cfg(not(target_arch = "wasm32"))]
 fn stems(script: Script) -> &'static [&'static str] {
     const LATIN: &[&str] = &["segoeui", "arial", "calibri", "helvetica", "tahoma", "verdana", "dejavusans", "liberationsans", "notosans", "freesans"];
     const HEBREW: &[&str] = &["segoeui", "arial", "tahoma", "david", "notosanshebrew", "dejavusans", "freesans"];
@@ -157,44 +156,26 @@ fn stems(script: Script) -> &'static [&'static str] {
 
 /// Most font files one scan collects (a directory with more is truncated; the named candidates
 /// are matched first, so the cap only bites the last-resort coverage sweep).
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_FONT_FILES: usize = 4000;
 /// Largest font file read, in bytes.
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_FONT_BYTES: u64 = 64 * 1024 * 1024;
 /// Directory levels walked below each root.
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_DEPTH: u32 = 3;
 /// Most faces [`resolve_for_text`] reads and scores before settling for the best it has seen.
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_SCORED_FACES: usize = 6;
 /// Most faces per script [`resolve_for_text`] scores.
-#[cfg(not(target_arch = "wasm32"))]
 const FACES_PER_SCRIPT: usize = 2;
 /// Most characters [`resolve_for_text`] scores a face against.
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_SCORED_CHARS: usize = 2048;
 
 /// Reads `path` and returns it if it is a TrueType font with `glyf` outlines.
 pub fn load(path: &Path) -> Result<FontFile, FontError> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = path;
-        Err(FontError::Unsupported)
-    }
-    #[cfg(not(target_arch = "wasm32"))]
     read_checked(path).ok_or_else(|| FontError::NoFont(path.display().to_string()))
 }
 
 /// Reads a `fontPath` parameter: a file path, or a family name (`Noto Sans`) matched against the
 /// font directories.
 pub fn load_named(name: &str) -> Result<FontFile, FontError> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = name;
-        Err(FontError::Unsupported)
-    }
-    #[cfg(not(target_arch = "wasm32"))]
     {
         let p = Path::new(name);
         if p.is_file() {
@@ -244,12 +225,7 @@ pub fn resolve_for_text(text: &str) -> Result<FontFile, FontError> {
     let Some(&(_, _, probe)) = counts.first() else {
         return Err(FontError::NoFont("a script the standard fonts cover".to_string()));
     };
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = probe;
-        Err(FontError::Unsupported)
-    }
-    #[cfg(not(target_arch = "wasm32"))]
+
     {
         // One face per document has to serve every script in it, so the face that covers the
         // most distinct characters wins rather than the one for the most common script: a
@@ -290,18 +266,11 @@ pub fn resolve_for_text(text: &str) -> Result<FontFile, FontError> {
 }
 
 fn resolve(script: Script, probe: Option<char>) -> Result<FontFile, FontError> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (script, probe);
-        Err(FontError::Unsupported)
-    }
-    #[cfg(not(target_arch = "wasm32"))]
     resolve_candidates(stems(script), probe, script.name())
 }
 
 /// One font file per candidate stem: the regular face of a stem is preferred over its bold,
 /// italic and light siblings, and a stem that is not installed is skipped.
-#[cfg(not(target_arch = "wasm32"))]
 fn named_faces(files: &[(PathBuf, String)], candidates: &[&str]) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     for stem in candidates {
@@ -318,7 +287,6 @@ fn named_faces(files: &[(PathBuf, String)], candidates: &[&str]) -> Vec<PathBuf>
 
 /// Tries `candidates` (file-name stems) in order against the font directories, then every other
 /// font when `probe` is set.
-#[cfg(not(target_arch = "wasm32"))]
 fn resolve_candidates(candidates: &[&str], probe: Option<char>, what: &str) -> Result<FontFile, FontError> {
     let files = scan(search_dirs());
     for path in named_faces(&files, candidates) {
@@ -340,7 +308,6 @@ fn resolve_candidates(candidates: &[&str], probe: Option<char>, what: &str) -> R
 }
 
 /// Reads a font file if it is small enough and has embeddable TrueType outlines.
-#[cfg(not(target_arch = "wasm32"))]
 fn read_checked(path: &Path) -> Option<FontFile> {
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() > MAX_FONT_BYTES {
@@ -351,7 +318,6 @@ fn read_checked(path: &Path) -> Option<FontFile> {
 }
 
 /// Directory roots for this platform, `CRAFT_FONTS_DIR` first.
-#[cfg(not(target_arch = "wasm32"))]
 fn search_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(dir) = std::env::var_os("CRAFT_FONTS_DIR") {
@@ -391,7 +357,6 @@ fn search_dirs() -> Vec<PathBuf> {
 }
 
 /// Every `.ttf`/`.ttc`/`.otf` file below `dirs` (depth-limited), with its lower-cased file name.
-#[cfg(not(target_arch = "wasm32"))]
 fn scan(dirs: Vec<PathBuf>) -> Vec<(PathBuf, String)> {
     let mut out = Vec::new();
     for dir in dirs {
@@ -404,7 +369,6 @@ fn scan(dirs: Vec<PathBuf>) -> Vec<(PathBuf, String)> {
     out
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn walk(dir: &Path, depth: u32, out: &mut Vec<(PathBuf, String)>) {
     if out.len() >= MAX_FONT_FILES || depth > MAX_DEPTH {
         return;
@@ -434,14 +398,12 @@ fn walk(dir: &Path, depth: u32, out: &mut Vec<(PathBuf, String)>) {
 }
 
 /// Weight and width words that make a face a poor default: a regular upright face is preferred.
-#[cfg(not(target_arch = "wasm32"))]
 const IRREGULAR: &[&str] =
     &["bold", "bd", "italic", "oblique", "light", "semibold", "black", "thin", "cond", "narrow", "extrabold", "heavy", "medium", "it"];
 
 /// True when the file name `name` is the stem `stem`, or starts with it. `dejavusans` matches
 /// `dejavusans.ttf` and `dejavusansmono-oblique.ttf`; `arial unicode` matches
 /// `arialunicode.ttf`.
-#[cfg(not(target_arch = "wasm32"))]
 fn name_matches(name: &str, stem: &str) -> bool {
     let squeeze = |s: &str| -> String { s.chars().filter(|c| !c.is_whitespace() && *c != '-' && *c != '_').flat_map(char::to_lowercase).collect() };
     squeeze(name).starts_with(&squeeze(stem))
@@ -450,7 +412,6 @@ fn name_matches(name: &str, stem: &str) -> bool {
 /// Orders candidate faces: the file named exactly after `stem` first, then names that carry no
 /// weight/slant word, then weighted faces, then anything else (`segoeui.ttf`, `segoeuisb.ttf`,
 /// `segoeuib.ttf`, `arial.ttf`).
-#[cfg(not(target_arch = "wasm32"))]
 fn regular_first(paths: &mut Vec<&Path>, stem: &str) {
     let squeeze = |s: &str| -> String { s.chars().filter(|c| !c.is_whitespace() && *c != '-' && *c != '_').flat_map(char::to_lowercase).collect() };
     let want = squeeze(stem);

@@ -19,15 +19,13 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
 image = { workspace = true }
-
-[build-dependencies]
-# Icon + VERSIONINFO for cella.exe; build.rs only uses it when the target is Windows.
-winresource = "0.1"
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 craft-print = { path = "../../vendor/craft-libs/print" }
 rfd = { workspace = true }
 arboard = { workspace = true }
+
+# Icon + VERSIONINFO for cella.exe; build.rs only uses it when the target is Windows.
+[build-dependencies]
+winresource = "0.1"
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 arboard = { workspace = true, features = ["wayland-data-control"] }

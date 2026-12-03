@@ -210,6 +210,4 @@ fn missing_files_are_an_error_not_a_panic() {
     let path = Path::new("definitely/not/a/font.ttf");
     assert!(matches!(load(path), Err(FontError::NoFont(_))));
     assert!(load_named("").is_err());
-    #[cfg(target_arch = "wasm32")]
-    assert!(matches!(resolve_for_char('字'), Err(FontError::Unsupported)));
 }

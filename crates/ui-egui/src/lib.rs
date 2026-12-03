@@ -1036,14 +1036,6 @@ impl SheetApp {
             }
             "view.newWindow" => {
                 // The browser build has one window — the page — so it says so rather than
-                // quietly doing nothing. The engine refuses it there too (see its `enabled`).
-                if cfg!(target_arch = "wasm32") {
-                    return Some(Err(self
-                        .ui
-                        .language
-                        .tr("A second window needs the desktop app: the browser build keeps every workbook in this page.")
-                        .to_string()));
-                }
                 self.session.run(id, p.clone()).map_err(|e| e.to_string())
             }
             "ui.message.dismiss" => {

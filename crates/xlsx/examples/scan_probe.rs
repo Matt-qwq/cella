@@ -1,7 +1,6 @@
 //! How fast the row scanner reads a sheet: `cargo run --release -p cella-xlsx --example scan_probe -- <part.xml>`.
 //!
 //! Native-only benchmark: the clock read is behind an allow for that reason.
-#![allow(clippy::disallowed_methods)]
 
 fn main() {
     let path = std::env::args().nth(1).expect("usage: scan_probe <part.xml>");

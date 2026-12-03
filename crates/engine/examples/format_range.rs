@@ -12,8 +12,6 @@
 //! cargo run --release -p cella-engine --example format_range -- [rows] [cols]
 //! ```
 
-#![allow(clippy::disallowed_methods)] // a native-only benchmark: wasm never runs it
-
 use std::time::Instant;
 
 use cella_engine::Session;

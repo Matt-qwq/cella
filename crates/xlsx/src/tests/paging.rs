@@ -20,9 +20,8 @@ fn body(rows: u32) -> String {
     body
 }
 
-/// A fresh directory under the system temp directory. The clock is not read (it traps on wasm),
+/// A fresh directory under the system temp directory. The clock is not read,
 /// and a counter plus the pid keeps parallel tests and processes apart.
-#[cfg(not(target_arch = "wasm32"))]
 fn temp_dir(tag: &str) -> PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -31,7 +30,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 }
 
 #[test]
-#[cfg(not(target_arch = "wasm32"))]
+
 fn a_paged_read_puts_the_spill_beside_the_document_and_leaves_nothing() {
     let dir = temp_dir("spill-beside");
     std::fs::create_dir(&dir).expect("a directory for the fixture");
@@ -56,7 +55,7 @@ fn a_paged_read_puts_the_spill_beside_the_document_and_leaves_nothing() {
 }
 
 #[test]
-#[cfg(not(target_arch = "wasm32"))]
+
 fn a_paged_read_with_nowhere_to_spill_warns_once_and_keeps_the_cells() {
     let dir = temp_dir("spill-nowhere");
     std::fs::create_dir(&dir).expect("a directory for the fixture");

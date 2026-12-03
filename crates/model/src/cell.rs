@@ -282,7 +282,7 @@ impl Cell {
 }
 
 /// The layout the undo budget and the store's byte accounting read (SHAPE-SHARING.md §1.1, S0).
-/// 64-bit numbers: `Formula` holds a `String` and `Cell` a `Value`, so a 32-bit target (wasm32)
+/// 64-bit numbers: `Formula` holds a `String` and `Cell` a `Value`, so a 32-bit target
 /// has its own, smaller layout.
 ///
 /// `Formula` is **32**: the shape pointer, a boxed fallback text (only a formula with no shape

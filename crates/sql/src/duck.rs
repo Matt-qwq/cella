@@ -2,7 +2,7 @@
 //!
 //! Written so the rest of the crate never sees a `duckdb` type — an engine error crosses the
 //! boundary as its message, and a result as [`Table`], which is why `captures no engine` builds
-//! (the browser) can compile the same public surface.
+//! can compile the same public surface.
 
 use cella_core::{CellError, Value, number_to_text};
 use duckdb::Connection;

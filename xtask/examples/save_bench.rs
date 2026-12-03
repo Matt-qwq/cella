@@ -13,8 +13,6 @@
 //! so the gate reads it with the parser it already has. It lives in xtask (not
 //! `crates/engine/examples`) because the gate measures it, and the engine side stays untouched.
 
-#![allow(clippy::disallowed_methods)] // a native-only benchmark: wasm never runs it, and the clock *is* the measurement
-
 #[cfg(not(feature = "engine"))]
 fn main() {
     eprintln!("save_bench: build xtask with the `engine` feature (on by default) to measure saves");

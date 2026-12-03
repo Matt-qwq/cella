@@ -15,9 +15,6 @@ thiserror = { workspace = true }
 rustybuzz = { workspace = true }
 unicode-bidi = { workspace = true }
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-js-sys = "0.3"
-
 [dev-dependencies]
 serde_json = { workspace = true }
 # Real font bytes for the text tests (Ubuntu Light, compiled into epaint). No font binary is

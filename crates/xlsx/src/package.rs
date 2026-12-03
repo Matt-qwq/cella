@@ -478,7 +478,6 @@ pub(crate) fn pack(name: String, data: Vec<u8>) -> Result<Packed, IoError> {
 /// window). The encoder is never flushed between pushes, so the body it finishes with is the one
 /// [`deflate`] would produce from the whole buffer — the test below holds a chunked stream to the
 /// one-shot bytes — and the CRC and size accumulate over exactly the bytes it took.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct PackStream {
     name: String,
     encoder: flate2::write::DeflateEncoder<Vec<u8>>,
@@ -489,7 +488,6 @@ pub(crate) struct PackStream {
     failed: Option<IoError>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl PackStream {
     /// Opens the stream and takes `first`.
     pub(crate) fn new(name: String, first: &[u8]) -> PackStream {
@@ -541,7 +539,7 @@ fn write_zip(entries: Vec<(String, Part)>) -> Result<Vec<u8>, IoError> {
     // never both full sets plus the archive. A part that was already packed (a sheet) costs its
     // worker nothing. The order they are written in is the caller's, so the directory is
     // deterministic.
-    #[cfg(not(target_arch = "wasm32"))]
+
     let packed: Vec<Packed> = std::thread::scope(|scope| {
         let handles: Vec<_> = entries
             .into_iter()
@@ -562,16 +560,6 @@ fn write_zip(entries: Vec<(String, Part)>) -> Result<Vec<u8>, IoError> {
             })
             .collect::<Result<Vec<_>, _>>()
     })?;
-    // Wasm has no OS threads: deflate each part here instead. A packed sheet passes through, and
-    // the same deflate makes the same bytes.
-    #[cfg(target_arch = "wasm32")]
-    let packed: Vec<Packed> = entries
-        .into_iter()
-        .map(|(name, part)| match part {
-            Part::Raw(data) => pack(name, data),
-            Part::Packed(packed) => Ok(packed),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
     let count = packed.len();
     let mut out: Vec<u8> = Vec::with_capacity(packed.iter().map(|p| p.body.len()).sum::<usize>() + count * 128 + 22);
     let mut directory: Vec<u8> = Vec::with_capacity(count * 64);

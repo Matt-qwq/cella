@@ -704,11 +704,11 @@ fn damaged_standard_files_are_errors_not_panics() {
 }
 
 #[test]
-#[cfg(not(target_arch = "wasm32"))]
+
 fn a_build_without_a_csprng_refuses_both_schemes() {
     // The web build has no secure random source, so neither scheme may write a file there. The
     // seam makes the native source fail exactly as the web build's does; the refusal and its
-    // message are the ones the wasm branch returns, shared by both schemes.
+    // message are the ones the refusal returns, shared by both schemes.
     force_no_entropy(true);
     for scheme in [EncryptionScheme::Agile, EncryptionScheme::Standard] {
         match encrypt_workbook_as(&payload(10), PASSWORD, scheme) {

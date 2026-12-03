@@ -11,7 +11,7 @@
 //! measured cost, so a loaded machine has room and a change that turns a linear pass into a scan of
 //! the sheet (or a quadratic one) still fails. A failure prints the measured milliseconds.
 //!
-//! These use `Instant`, which the workspace bans on wasm (it traps there); they never run on wasm.
+//! These use `Instant` to time a run.
 
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -47,7 +47,6 @@ fn millis(d: Duration) -> f64 {
 /// A fill over whole columns covers the content in those columns, not the sheet's used-range box.
 /// One cell at the bottom of another column used to stretch it to 1,048,576 rows.
 #[test]
-#[allow(clippy::disallowed_methods)] // the clock, never on wasm
 fn a_whole_column_fill_stays_inside_its_own_lines() {
     let _slot = alone();
     let mut s = session();
@@ -75,7 +74,6 @@ fn a_whole_column_fill_stays_inside_its_own_lines() {
 /// Deleting a column on a million-row sheet moves that column: it does not walk every cell twice
 /// over, and it does not re-evaluate an empty column through the whole sheet.
 #[test]
-#[allow(clippy::disallowed_methods)] // the clock, never on wasm
 fn deleting_a_column_is_proportional_to_the_column_not_the_sheet() {
     let _slot = alone();
     let mut s = session();
@@ -99,7 +97,6 @@ fn deleting_a_column_is_proportional_to_the_column_not_the_sheet() {
 /// up with a linear scan of the moved block, so 200,000 rows took seconds and a real column of a
 /// million rows did not finish.
 #[test]
-#[allow(clippy::disallowed_methods)] // the clock, never on wasm
 fn cutting_and_pasting_a_column_is_linear_in_the_cells_it_moves() {
     let _slot = alone();
     let mut s = session();

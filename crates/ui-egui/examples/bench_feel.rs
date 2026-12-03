@@ -3,7 +3,6 @@
 //! ```text
 //! cargo run --release -p cella-ui-egui --example bench_feel -- --rows=1000000
 //! ```
-#![allow(clippy::disallowed_methods)]
 
 use std::process::ExitCode;
 use std::time::Instant;

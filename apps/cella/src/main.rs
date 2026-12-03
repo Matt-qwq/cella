@@ -44,9 +44,8 @@ type RendererHandle = std::sync::Arc<std::sync::Mutex<RendererShared>>;
 /// is a poor proxy - it adds a readback and a PNG encode - so the app measures itself, one line
 /// every sixty frames.
 /// A monotonic reading for the frame stats. The workspace lint that forbids `Instant` exists because
-/// it traps on wasm; this is the desktop app, which never builds for wasm, so the one call is allowed
+/// the app reads the clock once at start-up, here.
 /// here rather than wrapped in a `cfg`.
-#[allow(clippy::disallowed_methods)]
 fn frame_now() -> std::time::Instant {
     std::time::Instant::now()
 }

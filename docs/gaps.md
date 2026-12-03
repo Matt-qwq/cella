@@ -1212,9 +1212,8 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   distinct failure, so a damaged file no longer reads as a wrong password. The landed writer had
   encrypted those two fields with a password-derived key and one shared block key, which
   [MS-OFFCRYPTO] 2.3.4.14 does not allow — Excel would have rejected our files, and our own verifier
-  Excel's; both directions are fixed. The **web build refuses** a password-protected save
-  ("needs a secure random source this build does not have") rather than writing predictable salts,
-  because `getrandom`'s `wasm_js` backend would add JavaScript glue and the repo is Rust only. An
+  Excel's; both directions are fixed. A build whose platform has no secure random source refuses a
+  password-protected save rather than writing predictable salts. An
   independent CFB reader (a dev-only dependency, no shared code) validates the written container at
   every size class and through the DIFAT chain, and found a real defect: the mini FAT's last sector
   was zero-padded, and a zero entry names mini sector 0 (now `FREESECT`).
@@ -2750,8 +2749,8 @@ when a slicer moves. The engine itself needs nothing more.
 ### 61. The model's tables live in the engine, and `data.model.query` is the way in (11-25)
 
 **What landed:** `crates/engine` gained the data model's SQL engine behind a `sql-engine` feature —
-the desktop and CLI apps turn it on (`cella-engine/sql-engine` → `cella-sql/duckdb`), the browser
-build leaves it off, where the command answers "needs the desktop app" instead of pretending. One
+the desktop and CLI apps turn it on (`cella-engine/sql-engine` → `cella-sql/duckdb`) and the gate
+leaves it off, where the command answers "this build has no SQL engine" instead of pretending. One
 command comes with it: **`data.model.query {sql} → {columns, rows}`**, read-only SQL over the
 model's tables, reachable from the grid's command set, the control channel and MCP alike.
 
@@ -2865,8 +2864,7 @@ memory.
 
 **Proven:** `crates/engine/tests/model_file.rs`, five cases — a 4.4M-cell CSV (past the cache)
 whose report's grand total equals the file's sum, save → reopen, a missing file that leaves the
-model as it was, a path or format that makes no sense, and the browser build's "needs the desktop
-app".
+model as it was, a path or format that makes no sense, and the build's "no SQL engine" answer.
 
 ### 64. A report joins its dimensions in SQL (11-25)
 
@@ -3046,8 +3044,8 @@ the model holds something.
 Proven by `crates/ui-egui/tests/queries_pane_language.rs`: a picker that answers with a CSV, a click
 on the button, the model holding the table (`file: true`, 2 rows, 2 columns) and the pane drawing
 the model section — plus the button's labels in both languages (`sql-engine` is a passthrough
-feature of the UI crate for that one test; the gate builds without it). The web build has no engine,
-so the button answers with the "needs the desktop app" message instead of pretending.
+feature of the UI crate for that one test; the gate builds without it). A build without the engine
+answers with the "no SQL engine" message instead of pretending.
 
 ### 71. Show Details asks the engine (11-25)
 
@@ -3385,8 +3383,8 @@ dialog running inside the paint pass.
   a feature rather than a default of every crate.
 - **How the dependency is paid for:** both live behind the engine's `connectors` feature — bundled
   SQLite (a C compiler on every platform we ship) and ureq with rustls (pure-Rust TLS, no OpenSSL).
-  The feature is **off by default**, because the browser build has no filesystem and no sockets, and
-  the desktop app, the CLI and MCP turn it on. A build without it keeps the query in the document,
+  The feature is **off by default**, because bundled SQLite needs a C compiler on every platform we
+  ship, and the desktop app, the CLI and MCP turn it on. A build without it keeps the query in the document,
   round-trips it, and reports "this build cannot read SQLite or web sources" when it runs — the same
   bargain as a preserved part. `cargo xtask` gained the one step that runs those tests with the
   feature named, or they would never run at all.
@@ -3467,7 +3465,7 @@ dialog running inside the paint pass.
 - Page Layout view landed (#329): paper view with rulers and in-place header/footer editing.
   Margins are dragged on the rulers (#792). Remaining: pictures in headers/footers, Different First
   Page / Odd & Even pages, print ranges and driver tray/options UI. Desktop submits directly through
-  craft-print with printer choice, copies, duplex and grayscale; browser printing stays available.
+  craft-print with printer choice, copies, duplex and grayscale.
   **Estimate:** 5–10 h (the two page-parity options are the beta-visible part).
 
 ### 15. Remaining functions and an oracle suite (F)
@@ -3552,8 +3550,7 @@ dialog running inside the paint pass.
   defined. Scroll position is per window; the active cell and sheet stay the document's. New
   commands: `view.closeWindow` and `window.activate`; `view.hideWindow`/`unhideWindow`/
   `switchWindows` name windows instead of documents (the old `hidden_windows` conflated the two and
-  is gone). The browser build has one window by design: `view.newWindow` is disabled with that
-  reason and refuses in `run`, documented in its params doc.
+  is gone).
 - **Still missing:** pressure and tilt in ink (needs a tablet to verify); per-window active cell
   (both windows show the same cursor on purpose, so the document has one selection); window geometry
   is not saved; `view.arrangeAll` still does nothing.
@@ -3621,9 +3618,8 @@ dialog running inside the paint pass.
 
 ### 23. Mobile (platform)
 - **Decided 11-14: not doing it.** Asked and answered: the owner does not need an iOS/iPadOS/Android
-  layout, and it was the largest open item after the four feature waves (30–60 h of touch layout,
-  on-screen keyboards and a WebAssembly shell). The web build still runs in a tablet's browser; what
-  does not exist is a layout designed for touch. If that changes it is a new decision.
+  layout, and it was the largest open item after the four feature waves (30–60 h of touch layout and
+  on-screen keyboards). If that changes it is a new decision.
 
 ### 24. Fonts and look (U) — **done 11-14 (#169, #170, #54, #173)**
 - The window frame is decided in one place (`crates/ui-egui/src/chrome.rs`): Windows keeps its system

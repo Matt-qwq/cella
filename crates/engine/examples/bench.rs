@@ -24,9 +24,8 @@ fn main() -> std::process::ExitCode {
 }
 
 /// A monotonic reading for the report at the end. The workspace lint that forbids `Instant` exists
-/// because it traps on wasm; this example writes a file for desktop benchmarks and never builds for
-/// wasm, so the one call is allowed here rather than wrapped in a `cfg`.
-#[allow(clippy::disallowed_methods)]
+/// this example writes a file for desktop benchmarks, so the one call is allowed here rather than
+/// wrapped in a `cfg`.
 fn now() -> Instant {
     Instant::now()
 }

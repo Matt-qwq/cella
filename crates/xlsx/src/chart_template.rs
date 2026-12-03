@@ -60,7 +60,7 @@ pub fn write_chart_template(wb: &Workbook, si: usize, chart: &Chart) -> Result<V
     entries.extend(files);
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     // Stored, not deflated: a template is a few kilobytes and the plain writer works where the
-    // deflate thread pool does not (wasm).
+    // deflate thread pool does not.
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     for (name, data) in entries {
         zip.start_file(name.as_str(), opts).map_err(|e| IoError::Zip(e.to_string()))?;

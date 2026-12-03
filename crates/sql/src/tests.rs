@@ -90,7 +90,7 @@ fn a_statement_that_does_not_read_is_refused() {
 
 // ---------------------------------------------------------------- without the engine
 
-#[cfg(not(all(feature = "duckdb", not(target_arch = "wasm32"))))]
+#[cfg(not(feature = "duckdb"))]
 mod without_engine {
     use super::*;
 
@@ -103,7 +103,7 @@ mod without_engine {
 
 // ---------------------------------------------------------------- with the engine
 
-#[cfg(all(feature = "duckdb", not(target_arch = "wasm32")))]
+#[cfg(feature = "duckdb")]
 mod with_engine {
     use super::*;
 

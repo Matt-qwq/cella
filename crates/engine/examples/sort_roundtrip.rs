@@ -6,8 +6,6 @@
 //! Each sample builds a fresh workbook. Only commands are timed; validation between commands
 //! reads a bounded sample of fixture rows and does not keep a snapshot of the workbook.
 
-#![allow(clippy::disallowed_methods)] // native benchmark; the clock is the measurement
-
 use std::process::ExitCode;
 use std::time::Instant;
 

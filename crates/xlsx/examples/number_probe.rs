@@ -5,7 +5,6 @@
 //! two-line loop reads without going near the error paths.
 
 // The clock only reads on a native build, and this is a native-only benchmark.
-#![allow(clippy::disallowed_methods)]
 
 use std::time::Instant;
 

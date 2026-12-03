@@ -14,18 +14,17 @@
 //! takes **9.5 ms**, and those rows arrive from a Parquet file in **109 ms**. Our own sheet path
 //! takes 352 ms for a million rows.
 //!
-//! # The browser build has no engine, and says so
+//! # A build without the engine says so
 //!
-//! DuckDB is C++ compiled into the binary (`bundled`), which does not build for `wasm32`. This
-//! crate builds for every target: without the `duckdb` feature every call returns
-//! [`SqlError::Unavailable`] and [`available`] is `false`. The interface tells the truth instead
-//! of pretending, which is what a desktop-only data model means in practice (the product
+//! DuckDB is C++ compiled into the binary (`bundled`): several minutes of C++ build and a source
+//! download, so it is an optional feature and a default build leaves it off. Without it every call
+//! returns [`SqlError::Unavailable`] and [`available`] is `false` — the interface tells the truth
+//! instead of pretending, which is what an optional engine means in practice (the product
 //! decision of 11-25).
 //!
-//! `cargo xtask ci` leaves the feature off on purpose: the bundled engine is a several-minute C++
-//! build (and a source download) that the browser build can never use, so the engine's own tests
-//! run on demand — `cargo test -p cella-sql --features duckdb` — and with the desktop binary. What
-//! the gate does run is everything that would break without the engine: the quoting, the type
+//! `cargo xtask ci` leaves the feature off for that reason, so the engine's own tests run on
+//! demand — `cargo test -p cella-sql --features duckdb` — and with the desktop binary. What the
+//! gate does run is everything that would break without the engine: the quoting, the type
 //! inference and the "this build has no engine" answer.
 //!
 //! # What it is careful about
@@ -47,7 +46,7 @@
 
 use cella_core::Value;
 
-#[cfg(all(feature = "duckdb", not(target_arch = "wasm32")))]
+#[cfg(feature = "duckdb")]
 mod duck;
 #[cfg(test)]
 mod tests;
@@ -67,7 +66,7 @@ const MAX_NAME: usize = 255;
 /// The web build answers `false`; the UI uses this to say "the data model needs the desktop app"
 /// instead of showing an empty table.
 pub fn available() -> bool {
-    cfg!(all(feature = "duckdb", not(target_arch = "wasm32")))
+    cfg!(feature = "duckdb")
 }
 
 /// What a query returned: column names and rows of the same width, exactly the shape the query
@@ -206,7 +205,7 @@ impl Type {
 /// Every method is total: a build without the engine, bad SQL, a result too big for a table and a
 /// database error each come back as a [`SqlError`], never as a panic.
 pub struct Engine {
-    #[cfg(all(feature = "duckdb", not(target_arch = "wasm32")))]
+    #[cfg(feature = "duckdb")]
     duck: duck::Duck,
 }
 
@@ -221,11 +220,11 @@ impl Engine {
     ///
     /// Nothing is created until the caller does it: a workbook with no model pays for no tables.
     pub fn in_memory() -> Result<Engine, SqlError> {
-        #[cfg(all(feature = "duckdb", not(target_arch = "wasm32")))]
+        #[cfg(feature = "duckdb")]
         {
             Ok(Engine { duck: duck::Duck::new()? })
         }
-        #[cfg(not(all(feature = "duckdb", not(target_arch = "wasm32"))))]
+        #[cfg(not(feature = "duckdb"))]
         {
             Err(SqlError::Unavailable)
         }
@@ -237,11 +236,11 @@ impl Engine {
     /// return more is a [`SqlError::TooBig`], not an allocation.
     pub fn query(&self, sql: &str) -> Result<Table, SqlError> {
         check_sql(sql)?;
-        #[cfg(all(feature = "duckdb", not(target_arch = "wasm32")))]
+        #[cfg(feature = "duckdb")]
         {
             self.duck.query(sql)
         }
-        #[cfg(not(all(feature = "duckdb", not(target_arch = "wasm32"))))]
+        #[cfg(not(feature = "duckdb"))]
         {
             Err(SqlError::Unavailable)
         }
@@ -251,11 +250,11 @@ impl Engine {
     /// many rows it changed.
     pub fn execute(&self, sql: &str) -> Result<u64, SqlError> {
         check_sql(sql)?;
-        #[cfg(all(feature = "duckdb", not(target_arch = "wasm32")))]
+        #[cfg(feature = "duckdb")]
         {
             self.duck.execute(sql)
         }
-        #[cfg(not(all(feature = "duckdb", not(target_arch = "wasm32"))))]
+        #[cfg(not(feature = "duckdb"))]
         {
             Err(SqlError::Unavailable)
         }
@@ -279,11 +278,11 @@ impl Engine {
         if columns.len() > MAX_COLUMNS {
             return Err(SqlError::TooBig { rows: rows.len(), columns: columns.len() });
         }
-        #[cfg(all(feature = "duckdb", not(target_arch = "wasm32")))]
+        #[cfg(feature = "duckdb")]
         {
             self.duck.load_rows(name, columns, rows)
         }
-        #[cfg(not(all(feature = "duckdb", not(target_arch = "wasm32"))))]
+        #[cfg(not(feature = "duckdb"))]
         {
             let _ = rows;
             Err(SqlError::Unavailable)
@@ -307,11 +306,11 @@ impl Engine {
                 return Err(SqlError::Invalid("a file path cannot contain a NUL".into()));
             }
         }
-        #[cfg(all(feature = "duckdb", not(target_arch = "wasm32")))]
+        #[cfg(feature = "duckdb")]
         {
             self.duck.load_file(name, paths, format)
         }
-        #[cfg(not(all(feature = "duckdb", not(target_arch = "wasm32"))))]
+        #[cfg(not(feature = "duckdb"))]
         {
             let _ = (paths, format);
             Err(SqlError::Unavailable)

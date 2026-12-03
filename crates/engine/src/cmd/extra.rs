@@ -941,13 +941,10 @@ fn split(s: &mut Session, _: &Json) -> Result<Json> {
 }
 
 /// View ▸ New Window needs a shell with more than one window: the desktop app draws the extra
-/// windows, while the browser build has one window (the page) and says so instead of opening a
+/// windows.
 /// window it cannot show.
 fn can_open_window(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
-    if cfg!(target_arch = "wasm32") {
-        return Err("the browser build has one window: every workbook opens in this page".into());
-    }
     Ok(())
 }
 

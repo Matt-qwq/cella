@@ -252,7 +252,7 @@ pub fn ppd_text(bytes: &[u8]) -> String {
 /// empty when it has none or on other platforms. Reads files and runs `lpoptions`, so call it
 /// when the user asks, not every frame.
 pub fn printer_options(printer: &str) -> Vec<PrinterOption> {
-    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    #[cfg(unix)]
     {
         // Queue names never contain `/`; anything else is not a queue and not a path to follow.
         if !is_ppd_keyword(printer) {
@@ -279,7 +279,7 @@ pub fn printer_options(printer: &str) -> Vec<PrinterOption> {
         }
         options
     }
-    #[cfg(not(all(unix, not(target_arch = "wasm32"))))]
+    #[cfg(not(unix))]
     {
         let _ = printer;
         Vec::new()
@@ -340,7 +340,7 @@ pub fn lpstat_command() -> std::process::Command {
 ///
 /// Gated like its only caller, `printers`' unix block: off unix this is dead code, and the
 /// Windows clippy gate builds with `-D warnings`.
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(unix)]
 fn lpstat_e_command() -> std::process::Command {
     lpstat_with(&["-e"])
 }
@@ -348,7 +348,7 @@ fn lpstat_e_command() -> std::process::Command {
 /// The printers the system knows (empty when there are none or no spooler): its queues, then the
 /// driverless destinations CUPS can print to without one.
 pub fn printers() -> Vec<Printer> {
-    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    #[cfg(unix)]
     {
         let Some(queues) = lpstat_command().output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()) else {
             return Vec::new();
@@ -368,7 +368,7 @@ pub fn printers() -> Vec<Printer> {
             _ => Vec::new(),
         }
     }
-    #[cfg(not(any(windows, all(unix, not(target_arch = "wasm32")))))]
+    #[cfg(not(any(windows, unix)))]
     {
         Vec::new()
     }
@@ -444,7 +444,7 @@ pub fn parse_windows_printers(out: &str) -> Vec<Printer> {
 
 /// Send a print-ready PDF to the spooler. Returns the spooler's message: CUPS includes a job id; Windows confirms submission only.
 pub fn submit(pdf: &[u8], job: &Job) -> Result<String, Error> {
-    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    #[cfg(unix)]
     {
         submit_via(std::process::Command::new("lp"), pdf, job)
     }
@@ -452,7 +452,7 @@ pub fn submit(pdf: &[u8], job: &Job) -> Result<String, Error> {
     {
         windows_submit(pdf, job, &[])
     }
-    #[cfg(not(any(windows, all(unix, not(target_arch = "wasm32")))))]
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = (pdf, job);
         Err(Error::Spool("printing to a printer isn't available on this platform yet; save the print-ready PDF instead".into()))
@@ -540,7 +540,7 @@ pub(crate) const WINDOWS_PRINT_SCRIPT: &str = include_str!("windows_print.ps1");
 /// The job goes to `lp` on stdin, never through a file: a predictable job folder in a shared
 /// temp directory lets another local user read printed documents or swap the file before `lp`
 /// reads it.
-#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+#[cfg(any(test, unix))]
 pub(crate) fn submit_via(mut lp: std::process::Command, pdf: &[u8], job: &Job) -> Result<String, Error> {
     use std::io::Write;
     use std::process::Stdio;
@@ -589,7 +589,7 @@ pub(crate) fn submit_via(mut lp: std::process::Command, pdf: &[u8], job: &Job) -
 
 /// `lp`'s reply ("request id is Office-12"), without the "(0 file(s))" CUPS adds when the job came
 /// on stdin: it reads as if nothing was sent.
-#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+#[cfg(any(test, unix))]
 pub(crate) fn job_message(stdout: &[u8]) -> String {
     let s = String::from_utf8_lossy(stdout);
     let s = s.trim();
@@ -606,7 +606,7 @@ pub enum Backend {
 pub const fn backend() -> Option<Backend> {
     if cfg!(windows) {
         Some(Backend::WindowsPdf)
-    } else if cfg!(all(unix, not(target_arch = "wasm32"))) {
+    } else if cfg!(unix) {
         Some(Backend::Cups)
     } else {
         None

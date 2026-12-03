@@ -18,8 +18,6 @@
 //! Like the two catalogues, this is outside `cargo xtask ci`: a release build against a million
 //! rows.
 
-#![allow(clippy::disallowed_methods)] // native-only probe; the clock is the measurement
-
 use std::process::ExitCode;
 use std::time::Instant;
 

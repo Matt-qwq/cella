@@ -46,8 +46,6 @@
 //! session at all; they are listed as [`NOT_RUN`] with their reason and appear in
 //! `xtask/bench-coverage.txt` as `excuse:` lines.
 
-#![allow(clippy::disallowed_methods)] // a native-only benchmark: wasm never runs it, and the clock *is* the measurement
-
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;

@@ -50,9 +50,8 @@ pub const BAND: u32 = 64;
 
 /// A value-only write this large is split across threads; below it the thread start costs more than
 /// the work. Above the ceiling the clone of every touched band would double too much of the model.
-#[cfg(not(target_arch = "wasm32"))]
 const PARALLEL_WRITE_MIN: usize = 16_384;
-#[cfg(not(target_arch = "wasm32"))]
+
 const PARALLEL_WRITE_MAX_CELLS: usize = 4_000_000;
 
 /// How many bands one chunk of a spill encodes before the pages are written and the bands dropped:
@@ -63,8 +62,7 @@ const SPILL_CHUNK: usize = 1024;
 /// encoded on the calling thread, where starting threads would cost more than it saves.
 const SPILL_PARALLEL_MIN: usize = 256;
 /// Threads a spill may use: the same ceiling the parallel value write takes, and the sort of fan-out
-/// a machine's cores can hold (see [`PARALLEL_WRITE_MIN`]). wasm has no threads to spread over.
-#[cfg(not(target_arch = "wasm32"))]
+/// a machine's cores can hold (see [`PARALLEL_WRITE_MIN`]).
 const SPILL_MAX_THREADS: usize = 8;
 
 /// How many bytes of decoded bands the page cache keeps by default. Enough for a viewport and a
@@ -72,10 +70,9 @@ const SPILL_MAX_THREADS: usize = 8;
 /// back to the live model.
 const PAGE_CACHE_BYTES: usize = 64 * 1024 * 1024;
 /// The bounds [`enable_paging`](CellStore::enable_paging) applies to `CELLA_PAGE_CACHE_MB`.
-/// Only the non-wasm environment reader uses them; wasm keeps the default.
-#[cfg(not(target_arch = "wasm32"))]
+/// Only the environment reader uses them.
 const PAGE_CACHE_MIN_MB: usize = 8;
-#[cfg(not(target_arch = "wasm32"))]
+
 const PAGE_CACHE_MAX_MB: usize = 512;
 
 /// How many rewritten pages a compaction pass keeps decoded. Genuine orphans are a handful per
@@ -3135,7 +3132,7 @@ struct WrittenBands {
 /// One run of a value batch that lands in one band: `values[start..end]` all map to band `key`,
 /// and `base` is the physical row of `values[start]`. A band can be fed by several runs when the
 /// row map has a gap inside it, so a plan merges them into one task.
-#[cfg(not(target_arch = "wasm32"))]
+
 #[derive(Clone, Copy, Debug)]
 struct BandRun {
     key: u32,
@@ -3502,7 +3499,7 @@ impl CellStore {
         if keys.len() < SPILL_PARALLEL_MIN {
             return page::encode_spilled(bands, keys);
         }
-        #[cfg(not(target_arch = "wasm32"))]
+
         {
             let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(SPILL_MAX_THREADS);
             if threads > 1 {
@@ -3967,10 +3964,8 @@ impl CellStore {
             return;
         }
         // `CELLA_PROFILE` timing: one clock read per batch — a recalculation's write-back — never
-        // per value, and never on wasm, where reading a clock traps (as `cmd::commit`).
-        #[allow(clippy::disallowed_methods)]
-        let started =
-            if cfg!(target_arch = "wasm32") || std::env::var_os("CELLA_PROFILE").is_none() { None } else { Some(std::time::Instant::now()) };
+        // per value, and only when profiling (as `cmd::commit`).
+        let started = if std::env::var_os("CELLA_PROFILE").is_none() { None } else { Some(std::time::Instant::now()) };
         let count = values.len();
         let outcome = self.write_values(values);
         if let Some(started) = started
@@ -4000,7 +3995,7 @@ impl CellStore {
             // rows are affine in the logical row, so the write streams band by band without an
             // index, a sort, or a per-value map lookup. A mapped sheet is one that has had a
             // structural edit, not the common editing case.
-            #[cfg(not(target_arch = "wasm32"))]
+
             if values.len() >= PARALLEL_WRITE_MIN && values.len() <= PARALLEL_WRITE_MAX_CELLS {
                 let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(8);
                 if threads > 1 && self.set_values_mapped_parallel(values, threads) {
@@ -4020,7 +4015,7 @@ impl CellStore {
                 }
             }
         }
-        #[cfg(not(target_arch = "wasm32"))]
+
         if values.len() >= PARALLEL_WRITE_MIN && values.len() <= PARALLEL_WRITE_MAX_CELLS {
             let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(8);
             if threads > 1 {
@@ -4117,7 +4112,6 @@ impl CellStore {
     /// materialized once here, before the workers look at the live map; a corrupt page drops its
     /// task, not the batch. Returns false when the plan would be larger than the batch itself (or
     /// a worker panics): the caller then streams the batch sequentially.
-    #[cfg(not(target_arch = "wasm32"))]
     fn set_values_mapped_parallel(&mut self, values: &[(CellRef, Value)], threads: usize) -> bool {
         let (Some(first), Some(last)) = (values.first(), values.last()) else { return true };
         let mut runs: Vec<BandRun> = Vec::new();
@@ -4222,7 +4216,6 @@ impl CellStore {
     /// every other (its numbers, texts and stripes are its own), so each worker clones the bands it
     /// was given, applies their values and hands the new bands back; the store replaces them only
     /// when every worker finished. The old bands stay with the undo snapshot.
-    #[cfg(not(target_arch = "wasm32"))]
     fn set_values_parallel(&mut self, values: &[(CellRef, Value)], threads: usize) -> WrittenBands {
         let mut groups: Vec<(u32, usize, usize)> = Vec::new();
         let mut i = 0;
@@ -6669,7 +6662,7 @@ mod page {
             if candidates.is_empty() {
                 return None;
             }
-            // A counter, not the clock: `SystemTime::now` traps on wasm. The pid (in the temp
+            // A counter, not the clock. The pid (in the temp
             // fallback) separates processes; `create_new` still refuses a collision, and the loop
             // tries the next name rather than trusting an existing file.
             static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -6895,13 +6888,11 @@ mod page {
 
     /// The directories a spill is tried in, in order, each marked with whether it is the temp
     /// fallback (whose name carries the pid). Empty means paging is off.
-    #[cfg(not(target_arch = "wasm32"))]
     fn spill_candidates(dir: Option<&Path>, fallback: &Path) -> Vec<(PathBuf, bool)> {
         spill_candidates_for(spill_policy(), dir, fallback)
     }
 
     /// [`spill_candidates`] for a policy that is spelled out instead of read from the environment.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn spill_candidates_for(policy: SpillPolicy, dir: Option<&Path>, fallback: &Path) -> Vec<(PathBuf, bool)> {
         match policy {
             SpillPolicy::Off => Vec::new(),
@@ -6923,14 +6914,8 @@ mod page {
         }
     }
 
-    /// wasm has no file system to spill to: a request to page leaves the store live.
-    #[cfg(target_arch = "wasm32")]
-    fn spill_candidates(_dir: Option<&Path>, _fallback: &Path) -> Vec<(PathBuf, bool)> {
-        Vec::new()
-    }
-
     /// What `CELLA_SPILL` asks for; unset (or anything unrecognized) means beside the document.
-    #[cfg(not(target_arch = "wasm32"))]
+
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(super) enum SpillPolicy {
         /// Try the document's folder, then the temp directory.
@@ -6941,14 +6926,12 @@ mod page {
         Off,
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn spill_policy() -> SpillPolicy {
         parse_spill_policy(std::env::var("CELLA_SPILL").ok().as_deref())
     }
 
     /// [`spill_policy`]'s rule, without the environment: tests pin the policy this way because the
     /// environment is process-global and the model tests run in parallel.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn parse_spill_policy(value: Option<&str>) -> SpillPolicy {
         match value.map(str::trim) {
             Some(value) if value.eq_ignore_ascii_case("temp") => SpillPolicy::Temp,
@@ -6958,7 +6941,7 @@ mod page {
     }
 
     /// A Windows UNC folder (`\\server\share\…`), whose spill would be network I/O.
-    #[cfg(all(windows, not(target_arch = "wasm32")))]
+    #[cfg(windows)]
     fn is_network_dir(dir: &Path) -> bool {
         use std::path::{Component, Prefix};
         matches!(
@@ -6967,7 +6950,7 @@ mod page {
         )
     }
 
-    #[cfg(all(not(windows), not(target_arch = "wasm32")))]
+    #[cfg(not(windows))]
     fn is_network_dir(_dir: &Path) -> bool {
         false
     }
@@ -7037,7 +7020,6 @@ mod page {
     }
 
     /// `CELLA_PAGE_CACHE_MB` in bytes, or `None` when it is unset or not a number.
-    #[cfg(not(target_arch = "wasm32"))]
     fn requested_cache_bytes() -> Option<usize> {
         let mb = std::env::var("CELLA_PAGE_CACHE_MB").ok()?.trim().parse::<usize>().ok()?;
         Some(cache_bytes_for_mb(mb))
@@ -7046,15 +7028,8 @@ mod page {
     /// A `CELLA_PAGE_CACHE_MB` value in bytes, clamped so a typo cannot ask for a gigabyte or
     /// for a cache too small to hold one band. The clamp happens before the multiply, so an absurd
     /// value cannot overflow the budget.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn cache_bytes_for_mb(mb: usize) -> usize {
         mb.clamp(super::PAGE_CACHE_MIN_MB, super::PAGE_CACHE_MAX_MB).saturating_mul(1024 * 1024)
-    }
-
-    /// wasm has no environment to read; the default stands.
-    #[cfg(target_arch = "wasm32")]
-    fn requested_cache_bytes() -> Option<usize> {
-        None
     }
 
     fn put_u8(out: &mut Vec<u8>, v: u8) {
@@ -7982,7 +7957,7 @@ mod tests {
 
     /// `CELLA_SPILL` parsing, without touching the environment: `off` never pages, `temp`
     /// skips the document's folder, and anything else keeps the default.
-    #[cfg(not(target_arch = "wasm32"))]
+
     #[test]
     fn the_spill_policy_knob_reads_off_and_temp() {
         assert_eq!(page::parse_spill_policy(Some("off")), page::SpillPolicy::Off);
@@ -8299,8 +8274,8 @@ mod tests {
         assert_eq!(snapshot.retained_bytes_against(&twin), snapshot.retained_bytes_against_full(&twin));
     }
 
-    /// A process-unique number for a test's temp directory name (the clock is not read: it traps on
-    /// wasm, and these tests are native only).
+    /// A process-unique number for a test's temp directory name (a counter, not the clock, so two
+    /// runs in the same second cannot share a directory).
     fn page_stem_nonce() -> u64 {
         use std::sync::atomic::AtomicU64;
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -8908,7 +8883,7 @@ mod tests {
     /// A band fed by two row segments must stay one task in the parallel plan: two runs of the
     /// same band inserted as two bands would let one run's writes win. This batch is one band
     /// wide (64 rows by 300 columns, 19,200 values) and spans the inserted row inside band 0.
-    #[cfg(not(target_arch = "wasm32"))]
+
     #[test]
     fn set_values_writes_a_band_split_by_two_row_segments() {
         let mut s = CellStore::new();
@@ -8959,7 +8934,7 @@ mod tests {
 
     /// The mapped parallel write copies bands in workers exactly as the identity one does: the
     /// snapshot keeps its values and every value lands.
-    #[cfg(not(target_arch = "wasm32"))]
+
     #[test]
     fn parallel_mapped_value_writes_keep_the_snapshot() {
         let mut s = CellStore::new();
@@ -10586,7 +10561,7 @@ mod compare_then_write {
     /// The parallel value write (a batch above `PARALLEL_WRITE_MIN`) skips unchanged bands too: the
     /// workers hand none back, so the snapshot keeps sharing them; a changed batch still replaces
     /// every band it touches.
-    #[cfg(not(target_arch = "wasm32"))]
+
     #[test]
     fn a_parallel_batch_skips_unchanged_bands() {
         let rows = 20_000u32;

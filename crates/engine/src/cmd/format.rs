@@ -1626,7 +1626,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::disallowed_methods)] // a native test; the clock is the regression guard (wasm never runs it)
     fn select_all_takes_the_line_style_path_not_seventeen_billion_cells() {
         // Excel applies a format to a whole sheet; so does Cella, as one style a column. Proved by
         // the time: 17 billion cells cell by cell is not a number that finishes, and this is a walk
