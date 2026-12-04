@@ -87,8 +87,10 @@ pub fn run(root: &Path, args: &[&str]) -> Result<(), String> {
             let old = read(&text)?;
             let updated = replace(&text, new)?;
             // Write atomically: a half-written root manifest breaks every build in the workspace.
-            let tmp = root.join("target").join("Cargo.toml.xtask-version");
-            std::fs::create_dir_all(root.join("target")).map_err(|e| format!("create target/: {e}"))?;
+            // The temporary lives beside the file, not under the build directory: CARGO_TARGET_DIR
+            // regularly puts that on another drive (or it is a junction to one) and a rename across
+            // drives fails with os error 17.
+            let tmp = path.with_extension("toml.xtask-version");
             std::fs::write(&tmp, updated).map_err(|e| format!("write {}: {e}", tmp.display()))?;
             std::fs::rename(&tmp, &path).map_err(|e| format!("replace {}: {e}", path.display()))?;
             // Refresh the workspace members' entries in Cargo.lock (no dependency upgrades).
