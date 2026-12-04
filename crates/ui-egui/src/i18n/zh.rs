@@ -235,6 +235,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Dropdown" => "下拉列表",
         "Edit Links" => "编辑链接",
         "New source:" => "新的来源：",
+        "Break Link" => "断开链接",
         "A link keeps its [n] and its sheet names when its source changes. Breaking a link is not available yet." => {
             "更改来源时，链接的 [n] 编号和工作表名保持不变。目前还不能断开链接。"
         }

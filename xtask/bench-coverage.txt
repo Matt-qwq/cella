@@ -188,6 +188,7 @@ file.saveAs                                  excuse: writes files
 file.saveBytes                               bench
 links.list                                   excuse: walks the kept package parts; a few links at most, no data
 links.setSource                               excuse: rewrites one relationship target; no data is touched
+links.breakLink                              excuse: rewrites the formulas that name the link and edits the kept package parts
 formulas.autoSum                             bench
 formulas.calculateNow                        bench
 formulas.calculateSheet                      bench

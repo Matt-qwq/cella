@@ -325,6 +325,11 @@ pub(super) fn edit_links(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
                     d.values.insert("source".into(), json!(path));
                 }
             }
+            // Breaking replaces every reference to the link with its cached value and drops the link
+            // from the file, so it is the "I am keeping these numbers as they are" button.
+            if ui.button(crate::widgets::tr(ui, "Break Link")).clicked() && app.run("links.breakLink", json!({"index": selected + 1})).is_ok() {
+                d.values.remove("links");
+            }
         });
         d.values.insert("source".into(), json!(path));
     }
