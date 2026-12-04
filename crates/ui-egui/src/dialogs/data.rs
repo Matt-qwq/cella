@@ -275,42 +275,64 @@ pub(super) fn sort(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confir
     }
 }
 
-/// Links to other workbooks: what the file carries, in the order a formula's `[n]` names them.
-/// Read-only for now — Cella keeps a link exactly as the file wrote it.
+/// Links to other workbooks: what the file carries, in the order a formula's `[n]` names them. A
+/// source can be pointed elsewhere; breaking a link is the part still missing.
 pub(super) fn edit_links(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, open: &mut bool) {
     if !d.values.contains_key("links") {
         let listed = app.run("links.list", json!({})).unwrap_or(Json::Null);
         d.values.insert("links".into(), listed);
     }
     let links = d.values.get("links").and_then(|v| v.get("links")).and_then(Json::as_array).cloned().unwrap_or_default();
+    let mut selected = d.values.get("selected").and_then(Json::as_u64).map(|n| n as usize).unwrap_or(0).min(links.len().saturating_sub(1));
     if links.is_empty() {
         ui.label(crate::widgets::tr(ui, "This workbook has no links to other workbooks."));
     } else {
         ui.label(crate::widgets::tr(ui, "Sources:"));
-        egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-            egui::Grid::new("edit_links_grid").num_columns(3).striped(true).show(ui, |ui| {
-                for l in &links {
-                    let index = l.get("index").and_then(Json::as_u64).unwrap_or(0);
-                    let file = l.get("file").and_then(Json::as_str).unwrap_or_default();
-                    let path = l.get("path").and_then(Json::as_str).unwrap_or_default();
-                    let sheets: Vec<String> = l
-                        .get("sheets")
-                        .and_then(Json::as_array)
-                        .map(|a| a.iter().filter_map(Json::as_str).map(str::to_string).collect())
-                        .unwrap_or_default();
-                    ui.label(format!("[{index}] {file}"));
-                    ui.label(path).on_hover_text(sheets.join(", "));
-                    ui.label(sheets.join(", "));
-                    ui.end_row();
+        egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+            for (i, l) in links.iter().enumerate() {
+                let index = l.get("index").and_then(Json::as_u64).unwrap_or(0);
+                let file = l.get("file").and_then(Json::as_str).unwrap_or_default();
+                let path = l.get("path").and_then(Json::as_str).unwrap_or_default();
+                let sheets: Vec<String> = l
+                    .get("sheets")
+                    .and_then(Json::as_array)
+                    .map(|a| a.iter().filter_map(Json::as_str).map(str::to_string).collect())
+                    .unwrap_or_default();
+                let text = format!("[{index}] {file}  —  {path}");
+                if ui
+                    .selectable_label(i == selected, text)
+                    .on_hover_text(format!("{}: {}", crate::widgets::tr(ui, "Sheets"), sheets.join(", ")))
+                    .clicked()
+                {
+                    selected = i;
                 }
-            });
+            }
         });
+        ui.add_space(4.0);
+        // Pointing the selected link at another workbook: only the target in the link's own
+        // relationship changes, so the formulas keep their [n] and the linked sheet names stand.
+        let mut path = d.values.get("source").and_then(Json::as_str).unwrap_or_default().to_string();
+        ui.horizontal(|ui| {
+            ui.label(crate::widgets::tr(ui, "New source:"));
+            ui.add(egui::TextEdit::singleline(&mut path).desired_width(300.0));
+            let ready = !path.trim().is_empty();
+            if ui.add_enabled(ready, egui::Button::new(crate::widgets::tr(ui, "Change Source"))).clicked() {
+                let params = json!({"index": selected + 1, "path": path.trim()});
+                if app.run("links.setSource", params).is_ok() {
+                    d.values.remove("links");
+                    d.values.insert("source".into(), json!(""));
+                } else {
+                    d.values.insert("source".into(), json!(path));
+                }
+            }
+        });
+        d.values.insert("source".into(), json!(path));
     }
     ui.add_space(6.0);
     ui.label(
         egui::RichText::new(crate::widgets::tr(
             ui,
-            "Cella keeps a link exactly as the file wrote it: the source cannot be changed and the link cannot be broken yet.",
+            "A link keeps its [n] and its sheet names when its source changes. Breaking a link is not available yet.",
         ))
         .small()
         .weak(),
@@ -321,4 +343,5 @@ pub(super) fn edit_links(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
             *open = false;
         }
     });
+    d.values.insert("selected".into(), json!(selected));
 }

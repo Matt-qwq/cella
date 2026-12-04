@@ -234,6 +234,10 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Data\nValidation" => "数据\n验证",
         "Dropdown" => "下拉列表",
         "Edit Links" => "编辑链接",
+        "New source:" => "新的来源：",
+        "A link keeps its [n] and its sheet names when its source changes. Breaking a link is not available yet." => {
+            "更改来源时，链接的 [n] 编号和工作表名保持不变。目前还不能断开链接。"
+        }
         "This workbook has no links to other workbooks." => "此工作簿没有指向其他工作簿的链接。",
         "Sources:" => "来源：",
         "Cella keeps a link exactly as the file wrote it: the source cannot be changed and the link cannot be broken yet." => {
