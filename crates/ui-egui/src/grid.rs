@@ -1479,6 +1479,27 @@ pub(crate) fn paint_quadrant(
             p.line_segment([pos2(left, y), pos2(right, y)], stroke);
         }
     }
+    // A saved SQL query's answer is marked with a small refresh badge on its corner: the area is
+    // about to be rewritten by a refresh, and nothing else on the sheet says so.
+    for q in &wb.sql_queries {
+        if q.rows == 0 || q.cols == 0 || q.sheet != sh.name {
+            continue;
+        }
+        let Some(anchor_cell) = CellRef::parse(&q.at) else { continue };
+        let end = anchor_cell.offset_clamped(i64::from(q.rows) - 1, i64::from(q.cols) - 1);
+        let area = RangeRef::new(anchor_cell, end);
+        if !area.intersects(&range) {
+            continue;
+        }
+        let right = geo.x(sh, end.col + 1);
+        let top = geo.y(sh, anchor_cell.row);
+        let badge = Rect::from_center_size(pos2(right - 9.0, top + 9.0), vec2(13.0, 13.0));
+        if !geo.rect.intersects(badge) {
+            continue;
+        }
+        p.rect_filled(badge, 3.0, t.accent_soft);
+        crate::icons::paint(p, badge.shrink(2.0), crate::icons::Icon::Redo, t.accent);
+    }
     // Merged areas: blank them (no inner gridlines) and paint as one cell.
     let mut cells: Vec<CellRef> = Vec::new();
     for r in r0..=r1 {

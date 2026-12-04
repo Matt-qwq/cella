@@ -20,6 +20,11 @@ pub struct SqlQuery {
     pub sheet: String,
     #[serde(default = "default_at")]
     pub at: String,
+    /// The answer's size as the last run wrote it (0 until it has run): the area the grid marks.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rows: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cols: u32,
 }
 
 fn default_sheet() -> String {
@@ -28,4 +33,8 @@ fn default_sheet() -> String {
 
 fn default_at() -> String {
     "A1".to_string()
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }

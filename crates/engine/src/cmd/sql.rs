@@ -194,7 +194,15 @@ fn sql_query(s: &mut Session, p: &Json) -> Result<Json> {
             .and_then(Json::as_object)
             .map(|m| m.iter().filter_map(|(k, v)| v.as_str().map(|t| (k.clone(), t.to_string()))).collect())
             .unwrap_or_default();
-        let entry = cella_model::sql::SqlQuery { name: name.clone(), sql: sql.clone(), tables, sheet: to.clone(), at: anchor.a1() };
+        let entry = cella_model::sql::SqlQuery {
+            name: name.clone(),
+            sql: sql.clone(),
+            tables,
+            sheet: to.clone(),
+            at: anchor.a1(),
+            rows: (rows.len() + 1) as u32,
+            cols: width as u32,
+        };
         let key = name.clone();
         edit(s, move |cx| {
             match cx.wb.sql_queries.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&key)) {
@@ -213,7 +221,13 @@ fn sql_query(s: &mut Session, p: &Json) -> Result<Json> {
 
 /// The SQL queries saved with the workbook, in the order they are refreshed.
 fn sql_list(s: &mut Session, _: &Json) -> Result<Json> {
-    let queries: Vec<Json> = s.doc()?.wb.sql_queries.iter().map(|q| json!({"name": q.name, "sql": q.sql, "sheet": q.sheet, "at": q.at})).collect();
+    let queries: Vec<Json> = s
+        .doc()?
+        .wb
+        .sql_queries
+        .iter()
+        .map(|q| json!({"name": q.name, "sql": q.sql, "sheet": q.sheet, "at": q.at, "rows": q.rows, "cols": q.cols}))
+        .collect();
     Ok(json!({"queries": queries}))
 }
 
@@ -234,7 +248,8 @@ fn sql_refresh(s: &mut Session, p: &Json) -> Result<Json> {
         {
             continue;
         }
-        let mut params = json!({"sql": q.sql, "to": q.sheet, "at": q.at});
+        // The name travels with the refresh so the saved recipe records the new answer size.
+        let mut params = json!({"sql": q.sql, "to": q.sheet, "at": q.at, "name": q.name});
         if !q.tables.is_empty() {
             let map: serde_json::Map<String, Json> = q.tables.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
             params["tables"] = Json::Object(map);
