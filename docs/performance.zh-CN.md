@@ -44,7 +44,7 @@ F9 0.304–0.309 s。F9 是交错测的（Excel、Cella、Excel、Cella），两
 「安静一次的两倍」，所以超预算就是真回归，不是噪声。下表由 `cargo xtask perf-report` 写回：
 
 <!-- perf:gate:start -->
-> **生成于 2026-12-02**（`833ae76`，Cella 0.13.0；windows x86_64；rustc 1.97.1 (8bab26f4f 2026-07-14)）。
+> **生成于 2026-12-04**（`77ac4f8`，Cella 0.14.0；windows x86_64；rustc 1.97.1 (8bab26f4f 2026-07-14)）。
 > 机器空闲时跑，每个场景取三次中最快的一次。**一边编译一边测不算测量。**
 
 ```text
@@ -53,65 +53,65 @@ budgets xtask/perf-budgets.txt (scale 1.00)
 
 scenario                 rows    measured     budget      of
 ------------------  ---------  ----------  ---------  ------
-fill.values            100000      104 ms     250 ms     42%
-fill.formulas          100000      124 ms     290 ms     43%
-fill.chained           100000      164 ms     370 ms     44%
-fill.autofill          100000       80 ms     190 ms     42%
-aggregate              100000       15 ms     110 ms     14%
-calc.countif           100000      3.9 ms      20 ms     20%
+fill.values            100000       98 ms     250 ms     39%
+fill.formulas          100000      120 ms     290 ms     41%
+fill.chained           100000      160 ms     370 ms     43%
+fill.autofill          100000       82 ms     190 ms     43%
+aggregate              100000       17 ms     110 ms     15%
+calc.countif           100000      4.3 ms      20 ms     22%
 calc.vlookup           100000      100 us      30 ms      0%
-calc.sumproduct        100000      8.7 ms      40 ms     22%
-edit.recalc            100000       34 ms     160 ms     21%
+calc.sumproduct        100000      9.6 ms      40 ms     24%
+edit.recalc            100000       33 ms     160 ms     21%
 edit.undo              100000      100 us     3.0 ms      3%
-f9.calculateNow        100000       59 ms     180 ms     33%
-sort.desc              100000      172 ms     580 ms     30%
-sort.formulas          100000      253 ms     760 ms     33%
-struct.insertRow       100000      180 ms     420 ms     43%
-struct.deleteRow       100000      184 ms     420 ms     44%
-save.xlsx              100000      159 ms     300 ms     53%
-open.xlsx              100000      288 ms     520 ms     55%
-rebuild.graph          100000       55 ms     110 ms     50%
-open.csv               100000       77 ms     130 ms     59%
+f9.calculateNow        100000       54 ms     180 ms     30%
+sort.desc              100000      167 ms     580 ms     29%
+sort.formulas          100000      240 ms     760 ms     32%
+struct.insertRow       100000      186 ms     420 ms     44%
+struct.deleteRow       100000      173 ms     420 ms     41%
+save.xlsx              100000      150 ms     300 ms     50%
+open.xlsx              100000      295 ms     520 ms     57%
+rebuild.graph          100000       59 ms     110 ms     54%
+open.csv               100000       76 ms     130 ms     59%
 filter.apply           100000      100 us     1.0 ms     10%
 filter.clear           100000      300 us     1.0 ms     30%
-find.replaceAll        100000      439 ms     890 ms     49%
-paste.block            100000       89 ms     210 ms     42%
+find.replaceAll        100000      441 ms     890 ms     50%
+paste.block            100000       86 ms     210 ms     41%
 struct.insertColumn     100000      1.0 ms     2.0 ms     50%
 struct.deleteColumn     100000      1.0 ms     2.0 ms     50%
 cf.apply               100000      100 us     1.0 ms     10%
-pivot.refresh          100000       33 ms      80 ms     41%
-print.pdf              100000      2.23 s     4.45 s     50%
-fill.values           1000000      1.11 s     3.05 s     36%
+pivot.refresh          100000       36 ms      80 ms     45%
+print.pdf              100000      2.29 s     4.45 s     51%
+fill.values           1000000      1.15 s     3.05 s     38%
 fill.formulas         1000000      1.02 s     2.55 s     40%
-fill.chained          1000000      1.45 s     3.55 s     41%
-fill.autofill         1000000      294 ms     885 ms     33%
-aggregate             1000000       92 ms     1.15 s      8%
-calc.countif          1000000       43 ms     160 ms     27%
+fill.chained          1000000      1.51 s     3.55 s     43%
+fill.autofill         1000000      289 ms     885 ms     33%
+aggregate             1000000       90 ms     1.15 s      8%
+calc.countif          1000000       41 ms     160 ms     26%
 calc.vlookup          1000000      900 us     220 ms      0%
-calc.sumproduct       1000000       96 ms     240 ms     40%
-edit.recalc           1000000      310 ms     1.45 s     21%
-edit.undo             1000000      1.6 ms      52 ms      3%
-f9.calculateNow       1000000      609 ms     1.60 s     38%
-sort.desc             1000000      1.82 s     6.70 s     27%
-sort.formulas         1000000      2.72 s     8.65 s     31%
-struct.insertRow      1000000      2.14 s     4.80 s     45%
-struct.deleteRow      1000000      2.18 s     4.40 s     50%
-save.xlsx             1000000      2.09 s     3.40 s     61%
-open.xlsx             1000000      3.35 s     5.90 s     57%
-rebuild.graph         1000000      776 ms     1.45 s     54%
-open.csv              1000000      738 ms     1.25 s     59%
-filter.apply          1000000      1.0 ms     1.6 ms     62%
-filter.clear          1000000      7.9 ms      15 ms     53%
-find.replaceAll       1000000      4.50 s     9.00 s     50%
-paste.block           1000000      901 ms     2.15 s     42%
-struct.insertColumn    1000000       13 ms      26 ms     50%
-struct.deleteColumn    1000000       20 ms      36 ms     54%
-cf.apply              1000000      900 us     1.6 ms     56%
-pivot.refresh         1000000      358 ms     600 ms     60%
-print.pdf             1000000      3.93 s     8.25 s     48%
-save.repeat            100000      168 ms     370 ms     45%
-save.repeat           1000000      1.78 s     3.20 s     56%
-mem_drift              100000      3.7 ms      11 ms     34%
+calc.sumproduct       1000000       95 ms     240 ms     39%
+edit.recalc           1000000      308 ms     1.45 s     21%
+edit.undo             1000000      1.5 ms      52 ms      3%
+f9.calculateNow       1000000      607 ms     1.60 s     38%
+sort.desc             1000000      1.86 s     6.70 s     28%
+sort.formulas         1000000      2.57 s     8.65 s     30%
+struct.insertRow      1000000      2.10 s     4.80 s     44%
+struct.deleteRow      1000000      2.03 s     4.40 s     46%
+save.xlsx             1000000      1.89 s     3.40 s     56%
+open.xlsx             1000000      2.97 s     5.90 s     50%
+rebuild.graph         1000000      763 ms     1.45 s     53%
+open.csv              1000000      709 ms     1.25 s     57%
+filter.apply          1000000      800 us     1.6 ms     50%
+filter.clear          1000000      8.2 ms      15 ms     55%
+find.replaceAll       1000000      4.24 s     9.00 s     47%
+paste.block           1000000      866 ms     2.15 s     40%
+struct.insertColumn    1000000       13 ms      26 ms     52%
+struct.deleteColumn    1000000       17 ms      36 ms     47%
+cf.apply              1000000      800 us     1.6 ms     50%
+pivot.refresh         1000000      344 ms     600 ms     57%
+print.pdf             1000000      4.00 s     8.25 s     49%
+save.repeat            100000      150 ms     370 ms     41%
+save.repeat           1000000      1.70 s     3.20 s     53%
+mem_drift              100000      3.5 ms      11 ms     32%
 
 OK: all 59 scenarios within budget (xtask/perf-budgets.txt)
 
@@ -120,9 +120,9 @@ OK: all 59 scenarios within budget (xtask/perf-budgets.txt)
 内存摘要（完整明细见 `target/performance/memory.txt`）：
 
 ```text
-  TOTAL                            778087842   100.0%  778.1 MB
+  TOTAL                            778087914   100.0%  778.1 MB
 the same workbook saved as xlsx (70371330 bytes) and opened again
-  TOTAL                            615102940   100.0%  615.1 MB
+  TOTAL                            615102988   100.0%  615.1 MB
 ```
 <!-- perf:gate:end -->
 
