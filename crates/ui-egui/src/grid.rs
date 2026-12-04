@@ -183,6 +183,8 @@ pub struct GridState {
     /// Column and row of the clicked header cell, and where to open the menu.
     pub filter_menu: Option<(u32, u32, Pos2)>,
     pub context_menu: Option<Pos2>,
+    /// The saved SQL query the open context menu belongs to, when it was opened on one's answer.
+    pub menu_query: Option<String>,
     /// The frame a right-click opened `context_menu` in: that click's own press doesn't close it.
     pub context_menu_frame: u64,
     /// After a right-drag of the fill handle: the source, the dragged range and where to open the menu.
@@ -3386,6 +3388,16 @@ fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Response, geo: &
             app.grid.menu_nav = None;
             app.grid.context_menu = Some(geo.mirror_pos(p));
             app.grid.context_menu_frame = ui.ctx().cumulative_frame_nr();
+            // A right-click inside a saved query's answer offers to refresh it.
+            let cell = geo.cell_at(sh, p);
+            app.grid.menu_query = wb.sql_queries.iter().find_map(|q| {
+                if q.rows == 0 || q.cols == 0 || q.sheet != sh.name {
+                    return None;
+                }
+                let anchor = cella_engine::core::CellRef::parse(&q.at)?;
+                let end = anchor.offset_clamped(i64::from(q.rows) - 1, i64::from(q.cols) - 1);
+                cella_engine::core::RangeRef::new(anchor, end).contains(cell).then(|| q.name.clone())
+            });
         }
     }
 
@@ -4267,6 +4279,11 @@ fn run_menu_item(app: &mut SheetApp, ui: &egui::Ui, id: &str) {
         "ui:pickList" => app.open_dialog("pickList", json!({})),
         "ui:rowHeight" => app.open_dialog("rowHeight", json!({})),
         "ui:columnWidth" => app.open_dialog("columnWidth", json!({})),
+        "ui:refreshQuery" => {
+            if let Some(name) = app.grid.menu_query.clone() {
+                app.run_or_alert("data.sqlRefresh", json!({"name": name}));
+            }
+        }
         "ui:filterValue" => {
             if let Some(d) = app.session.active() {
                 let a = d.selection.active;
@@ -4311,6 +4328,12 @@ fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
     ];
     if let Some(item) = insert_copied {
         items.insert(6, item);
+    }
+    // A saved SQL query's answer can be refreshed from the area it lands in, which is the gesture a
+    // person reaches for when they see the badge on it.
+    if app.grid.menu_query.is_some() {
+        items.insert(0, ("Refresh Query", "ui:refreshQuery"));
+        items.insert(1, ("-", ""));
     }
     let (keys_closed, activate) = menu_keys(ui, &items, &mut app.grid.menu_nav);
     let mut close = keys_closed;
