@@ -12,3 +12,9 @@ workspace = true
 cella-engine = { workspace = true, features = ["connectors"] }
 serde_json = { workspace = true }
 log = { workspace = true }
+
+[features]
+# SQL over the sheets (data.sqlQuery, and the sql_query/sql_refresh tools). Off by default: the
+# engine is a bundled C++ database, so a host that wants it asks for it, exactly as the desktop and
+# CLI apps do. Without it those tools answer "this build has no SQL engine".
+sql-engine = ["cella-engine/sql-engine"]

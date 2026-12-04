@@ -188,7 +188,7 @@ pub fn tool_definitions() -> Vec<Value> {
         tool(
             "sql_refresh",
             "Refresh SQL",
-            "Re-run the SQL queries saved in the workbook, one by name or every one, rewriting each answer. A query that              fails leaves \"#ERROR: <reason>\" where its answer would have been.",
+            "Re-run the SQL queries saved in the workbook, one by name or every one, rewriting each answer. A query that              fails leaves \"#ERROR: <reason>\" where its answer would have been. A build without the engine (the crate is built without its sql-engine feature) answers so instead of pretending.",
             obj(json!({"name": string("A saved query to refresh; omit for every one")}), &[]),
             false,
         ),
