@@ -97,6 +97,11 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
         // Two lists against each other: what one has and the other does not, marked and
         // optionally written to a report sheet.
         let compare = g.cell(Cell::new(Icon::Table, "data.compareRanges").row(1).label(lang.tr("Compare")).tip("Compare Ranges"));
+        // SQL over the sheets: the join/group/rank a formula makes awkward to write.
+        let sql = g.cell(Cell::new(Icon::Table, "data.sqlQuery").row(1).label(lang.tr("SQL")).tip("SQL Query"));
+        if sql.clicked() {
+            app.open_dialog("sqlQuery", json!({}));
+        }
         if compare.clicked() {
             app.open_dialog("compareRanges", json!({}));
         }

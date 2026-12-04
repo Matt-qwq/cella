@@ -212,6 +212,7 @@ pub const CATALOG: &[(&str, &str, &str, &str)] = &[
     ("data.validation", "Data", "Data Tools", "Data Validation"),
     ("data.dropdownList", "Data", "Data Tools", "Dropdown List"),
     ("data.compareRanges", "Data", "Data Tools", "Compare Ranges"),
+    ("data.sqlQuery", "Data", "Data Tools", "SQL Query"),
     ("links.list", "Data", "Queries & Connections", "Edit Links"),
     ("data.circleInvalid", "Data", "Data Tools", "Circle Invalid Data"),
     ("data.consolidate", "Data", "Data Tools", "Consolidate"),

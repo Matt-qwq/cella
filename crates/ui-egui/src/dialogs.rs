@@ -796,6 +796,7 @@ impl Dialog {
                 let col = app.session.active().map(|d| cella_engine::core::col_to_letters(d.selection.active.col)).unwrap_or_else(|| "A".into());
                 Dialog::custom("sort", "Sort", json!({"header": true, "levels": [{"column": col, "order": "asc"}]}))
             }
+            "sqlQuery" => Dialog::custom("sqlQuery", "SQL", json!({"to": "Query", "at": "A1"})),
             "compareRanges" => Dialog::form(
                 "compareRanges",
                 "Compare Ranges",

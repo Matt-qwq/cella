@@ -420,3 +420,63 @@ pub(super) fn compare_ranges(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dial
     }
     let _ = picking_here;
 }
+
+/// The SQL dialog: a query over the workbook's sheets, with the tables it can name listed under it.
+pub(super) fn sql_dialog(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, open: &mut bool) {
+    let lang = crate::i18n::current(ui.ctx());
+    let mut sql = d.values.get("sql").and_then(Json::as_str).unwrap_or_default().to_string();
+    if sql.is_empty() {
+        sql = "SELECT * FROM Sheet1".to_string();
+    }
+    ui.label(lang.tr("Query (each sheet's used range is a table named after the sheet):"));
+    if ui.add(egui::TextEdit::multiline(&mut sql).desired_rows(6).desired_width(520.0).code_editor()).changed() {
+        d.values.insert("sql".into(), json!(sql));
+    }
+    let sheets: Vec<String> = app.session.active().map(|doc| doc.wb.sheets.iter().map(|s| s.name.clone()).collect()).unwrap_or_default();
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new(lang.tr("Tables:")).small().weak());
+        for name in &sheets {
+            ui.label(egui::RichText::new(name).small().monospace());
+        }
+    });
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label(lang.tr("Result sheet:"));
+        let mut to = d.values.get("to").and_then(Json::as_str).unwrap_or("Query").to_string();
+        if ui.add(egui::TextEdit::singleline(&mut to).desired_width(160.0)).changed() {
+            d.values.insert("to".into(), json!(to));
+        }
+        ui.label(lang.tr("at"));
+        let mut at = d.values.get("at").and_then(Json::as_str).unwrap_or("A1").to_string();
+        if ui.add(egui::TextEdit::singleline(&mut at).desired_width(56.0)).changed() {
+            d.values.insert("at".into(), json!(at));
+        }
+    });
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        let run = ui.add(egui::Button::new(format!(" {} ", lang.tr("Run"))).fill(crate::theme::Tokens::get(ui.ctx()).accent));
+        if run.clicked() {
+            let mut params = d.values.clone();
+            params.retain(|k, _| matches!(k.as_str(), "sql" | "to" | "at"));
+            match app.run("data.sqlQuery", Json::Object(params)) {
+                Ok(r) => {
+                    d.values.insert("error".into(), Json::Null);
+                    d.values.insert("done".into(), json!(format!("{} {} × {}", r["rows"], lang.tr("rows"), r["sheet"].as_str().unwrap_or_default())));
+                }
+                Err(e) => {
+                    d.values.insert("error".into(), json!(e));
+                }
+            }
+        }
+        if ui.button(format!(" {} ", lang.tr("Close"))).clicked() {
+            *open = false;
+        }
+    });
+    if let Some(err) = d.values.get("error").and_then(Json::as_str) {
+        ui.add_space(4.0);
+        ui.colored_label(crate::theme::Tokens::get(ui.ctx()).danger, err);
+    } else if let Some(done) = d.values.get("done").and_then(Json::as_str) {
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new(done).small().weak());
+    }
+}

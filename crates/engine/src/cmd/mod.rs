@@ -27,6 +27,7 @@ pub mod sheet;
 pub mod slicer;
 pub mod solver;
 pub mod spelling;
+pub mod sql;
 pub mod stash;
 pub mod view;
 pub mod whatif;
@@ -186,6 +187,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(insert::specs());
         v.extend(data::specs());
         v.extend(compare::specs());
+        v.extend(sql::specs());
         v.extend(formulas::specs());
         v.extend(review::specs());
         v.extend(view::specs());
