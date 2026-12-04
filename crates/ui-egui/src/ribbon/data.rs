@@ -94,6 +94,12 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
             app.open_dialog("textToColumns", json!({}));
         }
         let dup = g.cell(Cell::new(Icon::Duplicates, "data.removeDuplicates").label(lang.tr("Duplicates")).tip("Remove Duplicates"));
+        // Two lists against each other: what one has and the other does not, marked and
+        // optionally written to a report sheet.
+        let compare = g.cell(Cell::new(Icon::Table, "data.compareRanges").row(1).label(lang.tr("Compare")).tip("Compare Ranges"));
+        if compare.clicked() {
+            app.open_dialog("compareRanges", json!({}));
+        }
         if dup.clicked() {
             app.open_dialog("removeDuplicates", json!({}));
         }

@@ -236,6 +236,13 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Edit Links" => "编辑链接",
         "New source:" => "新的来源：",
         "Break Link" => "断开链接",
+        "Compare" => "数据对比",
+        "Compare Ranges" => "数据对比",
+        "First range:" => "第一个区域：",
+        "Second range:" => "第二个区域：",
+        "Rows: what one list has and the other does not" => "两表对比：一边有、另一边没有的行",
+        "Cells: the same layout, side by side" => "区域对比：同一版面逐格比较",
+        "Report sheet (leave empty to only mark):" => "结果表（留空则只标记）：",
         "A link keeps its [n] and its sheet names when its source changes. Breaking a link is not available yet." => {
             "更改来源时，链接的 [n] 编号和工作表名保持不变。目前还不能断开链接。"
         }

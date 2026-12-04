@@ -3,6 +3,7 @@
 
 pub mod analysis;
 pub mod chart;
+pub mod compare;
 pub mod controls;
 pub mod data;
 pub mod draw;
@@ -184,6 +185,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(sheet::specs());
         v.extend(insert::specs());
         v.extend(data::specs());
+        v.extend(compare::specs());
         v.extend(formulas::specs());
         v.extend(review::specs());
         v.extend(view::specs());

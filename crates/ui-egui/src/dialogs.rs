@@ -796,6 +796,22 @@ impl Dialog {
                 let col = app.session.active().map(|d| cella_engine::core::col_to_letters(d.selection.active.col)).unwrap_or_else(|| "A".into());
                 Dialog::custom("sort", "Sort", json!({"header": true, "levels": [{"column": col, "order": "asc"}]}))
             }
+            "compareRanges" => Dialog::form(
+                "compareRanges",
+                "Compare Ranges",
+                "data.compareRanges",
+                vec![
+                    Text { key: "left", label: "First range:" },
+                    Text { key: "right", label: "Second range:" },
+                    Choice {
+                        key: "mode",
+                        label: "Compare",
+                        options: vec![("rows", "Rows: what one list has and the other does not"), ("cells", "Cells: the same layout, side by side")],
+                    },
+                    Text { key: "to", label: "Report sheet (leave empty to only mark):" },
+                ],
+                json!({"left": sel, "right": "", "mode": "rows", "to": ""}),
+            ),
             "nameManager" => Dialog::custom("nameManager", "Name Manager", json!({})),
             "editLinks" => Dialog::custom("editLinks", "Edit Links", json!({})),
             "manageRules" => Dialog::custom("manageRules", "Conditional Formatting Rules Manager", json!({})),

@@ -176,6 +176,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
             "fromDatabase" => from_database(app, ui, &mut d, &mut confirm),
             "sort" => sort(app, ui, &mut d, &mut confirm),
             "nameManager" => name_manager(app, ui, &mut d, &mut open),
+            "compareRanges" => form(ui, &mut d, &mut confirm, &mut open),
             "editLinks" => edit_links(app, ui, &mut d, &mut open),
             "manageRules" => manage_rules(app, ui),
             "recommendedCharts" => recommended_charts(app, ui, &mut d, &mut confirm, &mut open),
