@@ -30,6 +30,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             sql_refresh
         ),
+        cmd!(
+            query "data.sqlList",
+            "SQL Queries",
+            ["Data", "Queries & Connections"],
+            None,
+            "{} -> {queries: [{name, sql, sheet, at}]}",
+            has_doc,
+            sql_list
+        ),
     ]
 }
 
@@ -202,6 +211,12 @@ fn sql_query(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(out)
 }
 
+/// The SQL queries saved with the workbook, in the order they are refreshed.
+fn sql_list(s: &mut Session, _: &Json) -> Result<Json> {
+    let queries: Vec<Json> = s.doc()?.wb.sql_queries.iter().map(|q| json!({"name": q.name, "sql": q.sql, "sheet": q.sheet, "at": q.at})).collect();
+    Ok(json!({"queries": queries}))
+}
+
 /// Refreshes the SQL queries saved with the workbook: each one re-reads its sheets and rewrites its
 /// answer. Names one query, or every query when the name is empty.
 fn sql_refresh(s: &mut Session, p: &Json) -> Result<Json> {
@@ -226,7 +241,19 @@ fn sql_refresh(s: &mut Session, p: &Json) -> Result<Json> {
         }
         match s.execute("data.sqlQuery", params) {
             Ok(_) => refreshed += 1,
-            Err(e) => errors.push(json!({"query": q.name, "error": e.to_string()})),
+            Err(e) => {
+                let message = e.to_string();
+                let anchor = cella_core::CellRef::parse(&q.at).unwrap_or_default();
+                let sheet = q.sheet.clone();
+                let text = format!("#ERROR: {message}");
+                let _ = edit(s, |cx| {
+                    let at = cx.wb.sheet_index(&sheet).unwrap_or(cx.wb.active_sheet);
+                    let sh = cx.sheet_mut(at)?;
+                    sh.set_cell(anchor, cella_model::Cell { value: Value::Text(text.as_str().into()), ..Default::default() });
+                    Ok(())
+                });
+                errors.push(json!({"query": q.name, "error": message}));
+            }
         }
     }
     let _ = cmd;
@@ -374,5 +401,41 @@ mod tests {
         let saved = s.doc().unwrap().wb.sql_queries.len();
         assert_eq!(saved, 1, "the same name is one query");
         assert_eq!(s.doc().unwrap().wb.sql_queries[0].sql, "SELECT 2");
+    }
+
+    /// A query that cannot run leaves the reason where its answer would have gone, and names it in
+    /// the result, so a refresh by accident is visible on the sheet rather than only in a toast.
+    #[test]
+    fn a_failed_refresh_shows_on_the_result_cell() {
+        if !cella_sql::available() {
+            return;
+        }
+        let mut s = filled();
+        s.execute("data.sqlQuery", json!({"sql": "SELECT 1", "name": "One", "to": "Summary"})).unwrap();
+        {
+            let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+            wb.sql_queries[0].sql = "SELECT * FROM nope".into();
+        }
+        let r = s.execute("data.sqlRefresh", json!({})).unwrap();
+        assert_eq!(r["refreshed"], json!(0), "{r}");
+        assert_eq!(r["errors"].as_array().map(Vec::len), Some(1), "{r}");
+        let cell = s.execute("cell.get", json!({"sheet": "Summary", "cell": "A1"})).unwrap();
+        let text = cell["value"].as_str().unwrap_or_default();
+        assert!(text.starts_with("#ERROR:"), "the cell says what happened: {text}");
+    }
+
+    #[test]
+    fn the_list_names_what_a_refresh_would_run() {
+        if !cella_sql::available() {
+            return;
+        }
+        let mut s = filled();
+        s.execute("data.sqlQuery", json!({"sql": "SELECT 1", "name": "One", "to": "Summary"})).unwrap();
+        let listed = s.execute("data.sqlList", json!({})).unwrap();
+        let rows = listed["queries"].as_array().cloned().unwrap_or_default();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["name"], json!("One"));
+        assert_eq!(rows[0]["sheet"], json!("Summary"));
+        assert_eq!(rows[0]["at"], json!("A1"));
     }
 }

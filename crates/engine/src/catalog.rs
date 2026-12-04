@@ -214,6 +214,7 @@ pub const CATALOG: &[(&str, &str, &str, &str)] = &[
     ("data.compareRanges", "Data", "Data Tools", "Compare Ranges"),
     ("data.sqlQuery", "Data", "Data Tools", "SQL Query"),
     ("data.sqlRefresh", "Data", "Queries & Connections", "Refresh SQL"),
+    ("data.sqlList", "Data", "Queries & Connections", "SQL Queries"),
     ("links.list", "Data", "Queries & Connections", "Edit Links"),
     ("data.circleInvalid", "Data", "Data Tools", "Circle Invalid Data"),
     ("data.consolidate", "Data", "Data Tools", "Consolidate"),

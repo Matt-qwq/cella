@@ -248,6 +248,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "a saved query refreshes with the sheet it reads" => "保存后随源数据刷新",
         "Refresh saved" => "刷新已保存",
         "Refresh SQL" => "刷新 SQL",
+        "SQL queries" => "SQL 查询",
+        "SQL Queries" => "SQL 查询",
         "rows" => "行",
         "Pick the range on the sheet" => "在表上选取区域",
         "Compare Ranges" => "数据对比",

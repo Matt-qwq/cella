@@ -255,6 +255,28 @@ fn queries(app: &mut SheetApp, ui: &mut Ui) {
             }
         }
     });
+    // SQL queries saved with the workbook are connections too: the pane lists them so one can be
+    // refreshed on its own instead of reaching for Refresh All.
+    let sql = app.session.run("data.sqlList", json!({})).unwrap_or(Json::Null);
+    let sql_queries = sql["queries"].as_array().cloned().unwrap_or_default();
+    if !sql_queries.is_empty() {
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new(crate::widgets::tr(ui, "SQL queries")).font(theme::ui_bold(12.0)).color(t.text_dim));
+        for q in &sql_queries {
+            let name = q["name"].as_str().unwrap_or("").to_string();
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(&name).font(theme::ui_bold(13.0)));
+                if ui.small_button(crate::widgets::tr(ui, "Refresh")).clicked() {
+                    match app.session.run("data.sqlRefresh", json!({"name": name})) {
+                        Ok(_) => app.toast = Some((crate::widgets::tr(ui, "Refreshed {}").replace("{}", "1"), crate::now_ms())),
+                        Err(e) => app.message = Some(("Cella".into(), crate::clean_error(&e))),
+                    }
+                }
+                let sheet = q["sheet"].as_str().unwrap_or("");
+                ui.label(egui::RichText::new(format!("→ {sheet}")).small().weak());
+            });
+        }
+    }
     ui.add_space(4.0);
     if queries.is_empty() {
         ui.label(egui::RichText::new(crate::widgets::tr(ui, "No queries yet. Get Data (Text/CSV) makes one.")).color(t.text_dim));
