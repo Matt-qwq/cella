@@ -170,6 +170,29 @@ pub fn tool_definitions() -> Vec<Value> {
             true,
         ),
         tool(
+            "sql_query",
+            "SQL query",
+            "Run SQL against the workbook's sheets and write the answer to a sheet. Every sheet's used range is a table              named after the sheet (first row = column names); name others with tables. Joins, GROUP BY, ORDER BY and              window functions all work. Pass name to save the query so sql_refresh can re-run it later.",
+            obj(
+                json!({
+                    "sql": string("The query, e.g. \"SELECT Region, SUM(Amount) AS Total FROM Sales GROUP BY 1 ORDER BY 2 DESC\""),
+                    "name": string("Save the query under this name (optional)"),
+                    "tables": {"type": "object", "description": "Extra tables: {\"name\": \"Sheet!A1:D100\"}"},
+                    "to": string("Result sheet (created when missing); Query by default"),
+                    "at": string("Top-left cell of the answer; A1 by default"),
+                }),
+                &["sql"],
+            ),
+            false,
+        ),
+        tool(
+            "sql_refresh",
+            "Refresh SQL",
+            "Re-run the SQL queries saved in the workbook, one by name or every one, rewriting each answer. A query that              fails leaves \"#ERROR: <reason>\" where its answer would have been.",
+            obj(json!({"name": string("A saved query to refresh; omit for every one")}), &[]),
+            false,
+        ),
+        tool(
             "read_range",
             "Read range",
             "Read cell values from a range as rows (2-D array). Numbers/booleans/strings are returned as JSON values, empty cells as \
@@ -1006,6 +1029,14 @@ fn dispatch(b: &mut dyn Backend, name: &str, a: &Args, depth: usize) -> Result<V
         }
         "list_commands" => b.call("engine.commands", pick(a, &["search"])),
         "inspect_workbook" => b.call("document.inspect", json!({})),
+        "sql_query" => {
+            let mut params = pick(a, &["sql", "name", "to", "at"]);
+            if let Some(tables) = a.get("tables").filter(|v| v.is_object()) {
+                params["tables"] = tables.clone();
+            }
+            exec(b, "data.sqlQuery", params)
+        }
+        "sql_refresh" => exec(b, "data.sqlRefresh", pick(a, &["name"])),
         "read_range" => read_range(b, a),
         "write_range" => exec(b, "range.setValues", pick(a, &["range", "values"])),
         "set_cell" => exec(b, "cell.set", pick(a, &["cell", "input"])),
