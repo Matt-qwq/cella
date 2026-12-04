@@ -19,6 +19,7 @@ pub mod preserved;
 pub mod query;
 pub mod sheet;
 mod slicer;
+pub mod sql;
 pub mod store;
 pub mod style;
 pub mod workbook;

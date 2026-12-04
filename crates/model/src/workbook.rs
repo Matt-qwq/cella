@@ -253,6 +253,10 @@ pub struct Workbook {
     /// query is only ever a recipe; see [`crate::query`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queries: Vec<crate::query::Query>,
+    /// SQL queries saved with the workbook (`data.sqlQuery` with a name): the recipe and where its
+    /// answer goes. Refreshing one re-reads the sheets and rewrites the result.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sql_queries: Vec<crate::sql::SqlQuery>,
     /// Unmodelled file content kept for saving (package root and workbook level). Not in JSON.
     #[serde(skip)]
     pub preserved: Option<Arc<crate::preserved::Preserved>>,
@@ -313,6 +317,7 @@ impl Workbook {
             csv_delimiter: None,
             model: crate::DataModel::default(),
             queries: Vec::new(),
+            sql_queries: Vec::new(),
             preserved: None,
             source_dir: None,
             source_path: None,

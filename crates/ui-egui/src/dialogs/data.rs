@@ -454,14 +454,34 @@ pub(super) fn sql_dialog(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
     });
     ui.add_space(6.0);
     ui.horizontal(|ui| {
+        ui.label(lang.tr("Save as:"));
+        let mut name = d.values.get("name").and_then(Json::as_str).unwrap_or_default().to_string();
+        if ui.add(egui::TextEdit::singleline(&mut name).desired_width(160.0)).changed() {
+            d.values.insert("name".into(), json!(name));
+        }
+        ui.label(egui::RichText::new(lang.tr("a saved query refreshes with the sheet it reads")).small().weak());
+    });
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
         let run = ui.add(egui::Button::new(format!(" {} ", lang.tr("Run"))).fill(crate::theme::Tokens::get(ui.ctx()).accent));
         if run.clicked() {
             let mut params = d.values.clone();
-            params.retain(|k, _| matches!(k.as_str(), "sql" | "to" | "at"));
+            params.retain(|k, v| matches!(k.as_str(), "sql" | "to" | "at") || (k == "name" && v.as_str().is_some_and(|n| !n.trim().is_empty())));
             match app.run("data.sqlQuery", Json::Object(params)) {
                 Ok(r) => {
                     d.values.insert("error".into(), Json::Null);
                     d.values.insert("done".into(), json!(format!("{} {} × {}", r["rows"], lang.tr("rows"), r["sheet"].as_str().unwrap_or_default())));
+                }
+                Err(e) => {
+                    d.values.insert("error".into(), json!(e));
+                }
+            }
+        }
+        if ui.button(format!(" {} ", lang.tr("Refresh saved"))).clicked() {
+            match app.run("data.sqlRefresh", json!({})) {
+                Ok(r) => {
+                    d.values.insert("error".into(), Json::Null);
+                    d.values.insert("done".into(), json!(format!("{} refreshed", r["refreshed"])));
                 }
                 Err(e) => {
                     d.values.insert("error".into(), json!(e));

@@ -1915,6 +1915,11 @@ fn refresh_all(s: &mut Session, p: &Json) -> Result<Json> {
         Ok(v) => v,
         Err(e) => json!([{"error": e.to_string()}]),
     };
+    // SQL queries saved with the workbook are connections too: Refresh All re-runs them.
+    let sql_refreshed = match s.execute("data.sqlRefresh", json!({})) {
+        Ok(v) => v,
+        Err(e) => json!({"error": e.to_string()}),
+    };
     edit(s, |cx| {
         let mut n = 0;
         let mut errors = vec![];
@@ -1938,7 +1943,7 @@ fn refresh_all(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         cx.structural = n > 0;
-        Ok(json!({"refreshed": n, "errors": errors, "skipped": skipped, "queries": queries}))
+        Ok(json!({"refreshed": n, "errors": errors, "skipped": skipped, "queries": queries, "sql": sql_refreshed}))
     })
 }
 

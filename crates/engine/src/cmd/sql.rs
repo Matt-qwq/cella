@@ -11,15 +11,26 @@ use serde_json::{Value as Json, json};
 use super::*;
 
 pub fn specs() -> Vec<CommandSpec> {
-    vec![cmd!(
-        "data.sqlQuery",
-        "SQL",
-        ["Data", "Data Tools"],
-        None,
-        "{sql, tables?: {name: range}, header?: bool = true, to?: sheet (created if missing), at?: \"A1\"} -> {sheet, at, rows, columns}",
-        has_doc,
-        sql_query
-    )]
+    vec![
+        cmd!(
+            "data.sqlQuery",
+            "SQL",
+            ["Data", "Data Tools"],
+            None,
+            "{sql, tables?: {name: range}, header?: bool = true, to?: sheet (created if missing), at?: \"A1\"} -> {sheet, at, rows, columns}",
+            has_doc,
+            sql_query
+        ),
+        cmd!(
+            "data.sqlRefresh",
+            "Refresh SQL",
+            ["Data", "Queries & Connections"],
+            None,
+            "{name?: a saved query; empty refreshes every one} -> {refreshed, errors, queries}",
+            has_doc,
+            sql_refresh
+        ),
+    ]
 }
 
 /// One table to load: its name, its column names and its rows.
@@ -165,7 +176,61 @@ fn sql_query(s: &mut Session, p: &Json) -> Result<Json> {
         }
         Ok(())
     })?;
-    Ok(json!({"sheet": name, "at": anchor.a1(), "rows": rows.len(), "columns": columns, "width": width}))
+    // A named query is saved with the workbook: the recipe plus where its answer went, which is
+    // what makes it refreshable instead of a one-off paste.
+    let saved = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
+    if let Some(name) = &saved {
+        let tables: Vec<(String, String)> = p
+            .get("tables")
+            .and_then(Json::as_object)
+            .map(|m| m.iter().filter_map(|(k, v)| v.as_str().map(|t| (k.clone(), t.to_string()))).collect())
+            .unwrap_or_default();
+        let entry = cella_model::sql::SqlQuery { name: name.clone(), sql: sql.clone(), tables, sheet: to.clone(), at: anchor.a1() };
+        let key = name.clone();
+        edit(s, move |cx| {
+            match cx.wb.sql_queries.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&key)) {
+                Some(slot) => *slot = entry,
+                None => cx.wb.sql_queries.push(entry),
+            }
+            Ok(())
+        })?;
+    }
+    let mut out = json!({"sheet": name, "at": anchor.a1(), "rows": rows.len(), "columns": columns, "width": width});
+    if let Some(name) = saved {
+        out["saved"] = json!(name);
+    }
+    Ok(out)
+}
+
+/// Refreshes the SQL queries saved with the workbook: each one re-reads its sheets and rewrites its
+/// answer. Names one query, or every query when the name is empty.
+fn sql_refresh(s: &mut Session, p: &Json) -> Result<Json> {
+    let cmd = "data.sqlRefresh";
+    let only = str_param(p, "name").map(str::to_string).filter(|n| !n.trim().is_empty());
+    let saved: Vec<cella_model::sql::SqlQuery> = s.doc()?.wb.sql_queries.clone();
+    if saved.is_empty() {
+        return Ok(json!({"refreshed": 0, "errors": [], "queries": 0}));
+    }
+    let mut refreshed = 0;
+    let mut errors = Vec::new();
+    for q in &saved {
+        if let Some(only) = &only
+            && !q.name.eq_ignore_ascii_case(only)
+        {
+            continue;
+        }
+        let mut params = json!({"sql": q.sql, "to": q.sheet, "at": q.at});
+        if !q.tables.is_empty() {
+            let map: serde_json::Map<String, Json> = q.tables.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+            params["tables"] = Json::Object(map);
+        }
+        match s.execute("data.sqlQuery", params) {
+            Ok(_) => refreshed += 1,
+            Err(e) => errors.push(json!({"query": q.name, "error": e.to_string()})),
+        }
+    }
+    let _ = cmd;
+    Ok(json!({"refreshed": refreshed, "errors": errors, "queries": saved.len()}))
 }
 
 #[cfg(test)]
@@ -256,5 +321,58 @@ mod tests {
         assert_eq!(r["rows"], json!(2), "{r}");
         let west = s.execute("cell.get", json!({"sheet": "Joined", "cell": "B2"})).unwrap();
         assert_eq!(west["value"], json!("W"));
+    }
+
+    /// A saved query is a recipe: change the sheet it reads, refresh it, and its answer follows.
+    #[test]
+    fn a_saved_query_refreshes_against_the_sheet_it_reads() {
+        if !cella_sql::available() {
+            return;
+        }
+        let mut s = filled();
+        s.execute(
+            "data.sqlQuery",
+            json!({
+                "sql": "SELECT SUM(Amount) AS Total FROM Sales",
+                "name": "Total sales",
+                "to": "Summary",
+            }),
+        )
+        .unwrap();
+        let before = s.execute("cell.get", json!({"sheet": "Summary", "cell": "A2"})).unwrap();
+        assert_eq!(before["value"], json!(25.0), "10 + 5 + 7 + 3");
+        // The data moves; a refresh brings the total with it.
+        s.execute("cell.set", json!({"cell": "B2", "input": "100"})).unwrap();
+        let r = s.execute("data.sqlRefresh", json!({})).unwrap();
+        assert_eq!(r["refreshed"], json!(1), "{r}");
+        let after = s.execute("cell.get", json!({"sheet": "Summary", "cell": "A2"})).unwrap();
+        assert_eq!(after["value"], json!(115.0), "{after}");
+    }
+
+    #[test]
+    fn refresh_all_reaches_the_saved_queries_too() {
+        if !cella_sql::available() {
+            return;
+        }
+        let mut s = filled();
+        s.execute("data.sqlQuery", json!({"sql": "SELECT COUNT(*) AS n FROM Sales", "name": "Rows", "to": "Summary"})).unwrap();
+        s.execute("range.setValues", json!({"range": "A6:B6", "values": [["North", "1"]]})).unwrap();
+        let r = s.execute("data.refreshAll", json!({})).unwrap();
+        assert_eq!(r["sql"]["refreshed"], json!(1), "{r}");
+        let count = s.execute("cell.get", json!({"sheet": "Summary", "cell": "A2"})).unwrap();
+        assert_eq!(count["value"], json!(5.0), "the fifth row is in: {count}");
+    }
+
+    #[test]
+    fn a_named_query_is_saved_once_and_replaces_itself() {
+        let mut s = filled();
+        if !cella_sql::available() {
+            return;
+        }
+        s.execute("data.sqlQuery", json!({"sql": "SELECT 1", "name": "One", "to": "Summary"})).unwrap();
+        s.execute("data.sqlQuery", json!({"sql": "SELECT 2", "name": "One", "to": "Summary"})).unwrap();
+        let saved = s.doc().unwrap().wb.sql_queries.len();
+        assert_eq!(saved, 1, "the same name is one query");
+        assert_eq!(s.doc().unwrap().wb.sql_queries[0].sql, "SELECT 2");
     }
 }

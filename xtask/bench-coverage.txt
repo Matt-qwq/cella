@@ -114,6 +114,7 @@ data.relationship.list                       bench
 data.relationship.remove                     bench
 data.compareRanges                            excuse: two ranges read into memory and matched by hash; bounded at 200k cells a side
 data.sqlQuery                                 excuse: hands the ranges to the SQL engine and writes the answer back; the engine is a feature build
+data.sqlRefresh                               excuse: re-runs the saved queries, each one a data.sqlQuery
 data.dropdownList                            excuse: a thin wrapper over data.validation, which is priced in the bench
 data.removeDuplicates                        bench
 data.scenarioAdd                             bench
