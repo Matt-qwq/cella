@@ -237,6 +237,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "New source:" => "新的来源：",
         "Break Link" => "断开链接",
         "Compare" => "数据对比",
+        "Pick the range on the sheet" => "在表上选取区域",
         "Compare Ranges" => "数据对比",
         "First range:" => "第一个区域：",
         "Second range:" => "第二个区域：",

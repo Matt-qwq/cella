@@ -350,3 +350,73 @@ pub(super) fn edit_links(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
     });
     d.values.insert("selected".into(), json!(selected));
 }
+
+/// The Compare Ranges dialog: two ranges, the two modes and an optional report sheet. Each range
+/// field has a pick button, which hands the sheet over for choosing the range.
+pub(super) fn compare_ranges(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
+    let lang = crate::i18n::current(ui.ctx());
+    let mut picking_here = false;
+    for (key, label) in [("left", "First range:"), ("right", "Second range:")] {
+        let active = app.ui.picking.as_ref().is_some_and(|(name, k)| *name == d.name && k == key);
+        if active {
+            // The field follows the selection while the sheet is picking for it.
+            let text = app.selection_text();
+            if !text.is_empty() {
+                d.values.insert(key.into(), json!(text));
+            }
+            picking_here = true;
+        }
+        ui.horizontal(|ui| {
+            ui.label(lang.tr(label));
+            let mut text = d.values.get(key).and_then(Json::as_str).unwrap_or_default().to_string();
+            if ui.add(egui::TextEdit::singleline(&mut text).desired_width(260.0)).changed() {
+                d.values.insert(key.into(), json!(text));
+            }
+            let btn = ui.add(egui::Button::new(if active { "⌖" } else { "⊞" }).selected(active));
+            if btn.on_hover_text(lang.tr("Pick the range on the sheet")).clicked() {
+                app.ui.picking = if active { None } else { Some((d.name.clone(), key.to_string())) };
+            }
+        });
+    }
+    ui.add_space(6.0);
+    let mode = d.values.get("mode").and_then(Json::as_str).unwrap_or("rows").to_string();
+    ui.horizontal(|ui| {
+        ui.label(lang.tr("Compare"));
+        let mut m = mode.clone();
+        ui.radio_value(&mut m, "rows".to_string(), lang.tr("Rows: what one list has and the other does not"));
+        ui.radio_value(&mut m, "cells".to_string(), lang.tr("Cells: the same layout, side by side"));
+        if m != mode {
+            d.values.insert("mode".into(), json!(m));
+        }
+    });
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label(lang.tr("Report sheet (leave empty to only mark):"));
+        let mut to = d.values.get("to").and_then(Json::as_str).unwrap_or_default().to_string();
+        if ui.add(egui::TextEdit::singleline(&mut to).desired_width(200.0)).changed() {
+            d.values.insert("to".into(), json!(to));
+        }
+    });
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        let ready = d.values.get("left").and_then(Json::as_str).is_some_and(|t| !t.trim().is_empty())
+            && d.values.get("right").and_then(Json::as_str).is_some_and(|t| !t.trim().is_empty());
+        let ok = ui.add_enabled(ready, egui::Button::new(format!("   {}   ", lang.tr("OK"))).fill(crate::theme::Tokens::get(ui.ctx()).accent));
+        if ok.clicked() {
+            *confirm = true;
+        }
+        if ui.button(format!(" {} ", lang.tr("Cancel"))).clicked() {
+            *open = false;
+            app.ui.picking = None;
+        }
+    });
+    if *confirm {
+        *open = false;
+        app.ui.picking = None;
+        let mut params = d.values.clone();
+        params
+            .retain(|k, v| matches!(k.as_str(), "left" | "right" | "mode" | "to") && !(k == "to" && v.as_str().is_none_or(|t| t.trim().is_empty())));
+        app.run_or_alert("data.compareRanges", Json::Object(params));
+    }
+    let _ = picking_here;
+}

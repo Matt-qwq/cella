@@ -101,6 +101,10 @@ pub struct UiState {
     #[serde(default = "default_lcd_strength")]
     pub lcd_strength: f32,
     pub recent: Vec<String>,
+    /// A dialog field the sheet is picking a range for: the dialog's name and the field's key.
+    /// While it is set, the field follows the selection and clicking the pick button again stops.
+    #[serde(skip)]
+    pub picking: Option<(String, String)>,
     /// One-shot keytip request for a ribbon control: set when a keytip action resolves to
     /// [`keytips::Action::Control`], consumed (and cleared) by the control's render site.
     #[serde(skip)]
@@ -182,6 +186,7 @@ impl Default for UiState {
             bold_text: false,
             subpixel_text: true,
             lcd_strength: lcd::DEFAULT_STRENGTH,
+            picking: None,
             recent: vec![],
             keytip_invoke: None,
             language: i18n::Language::En,
@@ -754,6 +759,23 @@ impl SheetApp {
     /// this once — tests and embedders don't start the watcher thread).
     pub fn watch_desktop_theme(&mut self) {
         self.desktop_theme = desktop_theme::DesktopTheme::start();
+    }
+
+    /// The current selection as one range reference (A1:B2, Sheet2!A1:B2, D1:D4): what a dialog
+    /// field shows while the sheet is picking a range for it.
+    pub fn selection_text(&self) -> String {
+        let Some(d) = self.session.active() else { return String::new() };
+        let active_sheet = d.wb.active_sheet;
+        let mut parts: Vec<String> = Vec::new();
+        let ranges: Vec<cella_engine::core::RangeRef> =
+            if d.selection.ranges.is_empty() { vec![cella_engine::core::RangeRef::cell(d.selection.active)] } else { d.selection.ranges.clone() };
+        for r in ranges {
+            let text = if r.is_single() { r.start.a1() } else { format!("{}:{}", r.start.a1(), r.end.a1()) };
+            // The range is on the active sheet, so it needs no sheet prefix.
+            let _ = &active_sheet;
+            parts.push(text);
+        }
+        parts.join(", ")
     }
 
     pub fn run_or_alert(&mut self, id: &str, params: Json) {
