@@ -31,6 +31,8 @@ fn main() {
     let mut dialog: Option<String> = None;
     let mut language: Option<String> = None;
     let mut hf_edit: Option<String> = None;
+    let mut sheet_group: Option<String> = None;
+    let mut script: Option<String> = None;
     let mut wait_fonts = false;
     let mut lcd_strength: Option<f32> = None;
     let mut subpixel = true;
@@ -104,6 +106,17 @@ fn main() {
                 i += 1;
                 dialog = args.get(i).cloned();
             }
+            // A JSONL file of {"command", "params"}: the reliable way to drive a render on Windows,
+            // where a shell will not pass JSON through --cmd unchanged.
+            "--script" => {
+                i += 1;
+                script = args.get(i).cloned();
+            }
+            // A group of sheet tabs selected together (Ctrl-click), for the batch-action screenshots.
+            "--sheet-group" => {
+                i += 1;
+                sheet_group = args.get(i).cloned();
+            }
             "--hf-edit" => {
                 i += 1;
                 hf_edit = args.get(i).cloned();
@@ -128,6 +141,27 @@ fn main() {
         let (id, p) = c.split_once('=').map(|(a, b)| (a.to_string(), serde_json::from_str(b).unwrap_or(json!({})))).unwrap_or((c.clone(), json!({})));
         if let Err(e) = session.execute(&id, p) {
             eprintln!("{id}: {e}");
+        }
+    }
+    if let Some(path) = &script {
+        match std::fs::read_to_string(path) {
+            Ok(text) => {
+                for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+                    let v: serde_json::Value = match serde_json::from_str(line) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            eprintln!("script: {e}: {line}");
+                            continue;
+                        }
+                    };
+                    let id = v.get("command").and_then(|c| c.as_str()).unwrap_or_default().to_string();
+                    let params = v.get("params").cloned().unwrap_or_else(|| json!({}));
+                    if let Err(e) = session.execute(&id, params) {
+                        eprintln!("{id}: {e}");
+                    }
+                }
+            }
+            Err(e) => eprintln!("script {path}: {e}"),
         }
     }
     // `--fonts` waits for the installed-font scan, so workbook fonts (宋体, Cambria, …) are bound
@@ -162,6 +196,13 @@ fn main() {
                     app.ui.ribbon_tab = t;
                 }
                 app.grid.pane = pane;
+                if let Some(g) = &sheet_group {
+                    app.grid.sheet_group = g.split(',').filter_map(|n| n.trim().parse::<usize>().ok()).collect();
+                    if let Some(first) = app.grid.sheet_group.first() {
+                        app.ui.ribbon_tab = "Home".to_string();
+                        let _ = first;
+                    }
+                }
                 app.selected_chart = chart;
                 if let Some(f) = &format {
                     app.format_selection = cella_ui_egui::chart_format::Selection::parse(f);

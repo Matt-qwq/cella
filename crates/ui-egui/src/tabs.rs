@@ -253,9 +253,14 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                         StrokeKind::Inside,
                                     );
                                 } else if app.grid.sheet_group.contains(&i) {
-                                    // In the group but not the active sheet: shares the tab's own
-                                    // surface, so the run reads as one block.
+                                    // In the group but not the active sheet: the active surface plus
+                                    // an accent rule along the top, which is what makes a Ctrl-click
+                                    // run visible at a glance (the surface alone reads as an idle tab).
                                     ui.painter().rect_filled(r, 4.0, t.tab_active);
+                                    // Along the bottom, where the active tab's own underline sits: the
+                                    // top edge hides under the strip's border.
+                                    let rule = Rect::from_center_size(pos2(r.center().x, r.bottom() - 3.0), vec2((r.width() - 12.0).max(10.0), 2.0));
+                                    ui.painter().rect_filled(rule, 1.0, t.accent);
                                 } else if resp.hovered() {
                                     ui.painter().rect_filled(r, 4.0, t.hover);
                                 }
