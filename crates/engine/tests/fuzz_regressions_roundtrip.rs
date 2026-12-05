@@ -211,3 +211,23 @@ fn a_sheet_copied_under_its_own_filter_keeps_its_rows_through_a_save() {
         assert_eq!(kept_rows(x, &before.styles), kept_rows(y, &after.styles), "{}: rows differ after reload", x.name);
     }
 }
+
+#[test]
+#[ignore = "seed 9: a hand-hidden row inside a filter range reads back as the filter's (needs the matcher in the model)"]
+fn rows_hidden_by_hand_beside_a_filter_survive_a_save() {
+    // Seed 9 of the 200 x 200 soak, as the shrinker reduced it to four steps: two rows inserted, a
+    // block of rows hidden by hand, then a custom filter on another column. What the file wrote for
+    // the hidden rows was not what the sheet in memory said.
+    let mut s = session();
+    s.execute("file.new", json!({"sample": "sales"})).expect("the sales sample");
+    s.execute("home.insertRows", json!({"rows": "2:3"})).ok();
+    s.execute("selection.set", json!({"range": "I12:M15"})).ok();
+    s.execute("home.hideRows", json!({})).ok();
+    s.execute("data.filterBy", json!({"column": "D", "custom": {"op": ">", "value": "46593"}})).ok();
+
+    let before = workbook(&s);
+    let after = reload(&before);
+    for (x, y) in before.sheets.iter().zip(&after.sheets) {
+        assert_eq!(kept_rows(x, &before.styles), kept_rows(y, &after.styles), "{}: rows differ after reload", x.name);
+    }
+}

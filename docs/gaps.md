@@ -630,6 +630,18 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   reads **6 model tables and 4 pivot caches** back from Cella's copy. Regression:
   `a_data_model_related_from_the_workbook_is_kept_by_a_save`, `a_large_model_is_carried_whole`;
   `oversized_kept_parts_are_dropped` now sets its own allowance instead of allocating 64 MiB.
+- **Open (12-05, found by the 200 x 200 soak, seed 9):** a row hidden **by hand** inside a filter's
+  data range comes back from a save as one the *filter* hides. The shrinker reduced it to four steps
+  (`home.insertRows 2:3`, `selection.set I12:M15`, `home.hideRows`, `data.filterBy` on column D) and
+  the file is right: one `hidden` attribute cannot say which of the two hid a row, so the reader's
+  `heal_filter_hidden` moves **every** hidden row in a filter range into the bitmap. The row stays
+  hidden, but Clear Filter would not bring it back, and the fuzz harness sees a model that differs.
+  The fix is the criteria matcher in `cella_model` (it lives in `cmd/data.rs` today), so the reader
+  can keep a row the filter would have shown in the line map. Pinned by
+  `rows_hidden_by_hand_beside_a_filter_survive_a_save` (ignored until then). The same soak found two
+  more: `=XLOOKUP(F16,1:17,1:17)` reads back as `=@XLOOKUP(...)` (seed 178), and
+  `Grades!F1048576 =SUM(F1:F1048575)` is a number in memory and `#DIV/0!` after a reload (seed 134).
+  All three reproduce on a second run of the same soak (395 s vs 387 s, same seeds).
 - **Landed (11-13, found by the command-sequence soak at 120 steps):** three ways a sheet with an
   applied filter saved rows that the model did not hold. The filter's hidden rows are a bitmap over
   logical rows, and a row insert or delete moved the line map but not the bitmap (the rows below an
