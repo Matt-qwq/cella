@@ -3029,19 +3029,7 @@ fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Response, geo: &
                 c
             };
             let range = RangeRef::new(anchor, c);
-            // Excel's "Generate GetPivotData": a click on a value of a PivotTable report inserts a
-            // GETPIVOTDATA call naming the cell's items instead of a plain reference.
-            let pivot_ref = range.is_single().then(|| cella_engine::pivot::click_reference(wb, wb.active_sheet, c)).flatten();
-            let r = match pivot_ref {
-                Some(f) => f,
-                None => {
-                    let text = if range.is_single() { c.a1() } else { range.a1() };
-                    match (ed.sheet != wb.active_sheet).then(|| sh.name.clone()) {
-                        Some(n) => format!("{}!{text}", cella_engine::formula::quote_sheet(&n)),
-                        None => text,
-                    }
-                }
-            };
+            let r = point_text(wb, wb.active_sheet, &sh.name, ed.sheet, range, c);
             if mods.command && !mods.shift {
                 ed.append_ref(&r);
             } else {
@@ -4260,6 +4248,19 @@ fn menu_row(ui: &mut egui::Ui, label: &str, selected: bool, width: f32) -> egui:
 /// Run the action a context-menu row names. Shared by mouse clicks and keyboard activation.
 /// The saved SQL query whose answer covers a cell, if one does: the rule the right-click and the
 /// grid's badge both answer to.
+/// What a click on a cell inserts into the formula being typed: Excel's "Generate GetPivotData"
+/// writes a GETPIVOTDATA call when the cell is a value of a PivotTable report (unless that report
+/// has the option off), and a reference - with its sheet named when it is another sheet - otherwise.
+pub(crate) fn point_text(wb: &Workbook, active_sheet: usize, active_name: &str, editor_sheet: usize, range: RangeRef, at: CellRef) -> String {
+    if range.is_single()
+        && let Some(f) = cella_engine::pivot::click_reference(wb, active_sheet, at)
+    {
+        return f;
+    }
+    let text = if range.is_single() { at.a1() } else { range.a1() };
+    if editor_sheet != active_sheet { format!("{}!{text}", cella_engine::formula::quote_sheet(active_name)) } else { text }
+}
+
 pub(crate) fn query_covering<'a>(wb: &'a Workbook, sheet: &str, cell: CellRef) -> Option<&'a str> {
     wb.sql_queries.iter().find_map(|q| {
         if q.rows == 0 || q.cols == 0 || q.sheet != sheet {
@@ -5715,5 +5716,68 @@ mod query_covering_tests {
         assert_eq!(query_covering(&wb, "Sheet1", at(1, 1)), None, "another sheet");
         wb.sql_queries[0].rows = 0;
         assert_eq!(query_covering(&wb, "Summary", at(1, 1)), None, "a query that never ran covers nothing");
+    }
+}
+
+#[cfg(test)]
+mod point_text_tests {
+    use super::point_text;
+    use cella_engine::Session;
+    use cella_engine::core::{CellRef, RangeRef};
+    use serde_json::json;
+
+    /// A workbook with a written PivotTable: Region on rows, Sum of Amount as the value.
+    fn with_a_pivot() -> Session {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute(
+            "range.setValues",
+            json!({"range": "A1:B5", "values": [["Region", "Amount"], ["East", 10], ["West", 20], ["East", 30], ["West", 40]]}),
+        )
+        .unwrap();
+        s.execute("insert.pivotTable", json!({"source": "A1:B5", "to": "D1"})).unwrap();
+        s.execute("pivot.addField", json!({"field": "Region", "area": "rows"})).unwrap();
+        s.execute("pivot.addField", json!({"field": "Amount", "area": "values"})).unwrap();
+        s.execute("pivot.refresh", json!({})).unwrap();
+        s
+    }
+
+    #[test]
+    fn a_click_on_a_pivot_value_types_a_getpivotdata_call() {
+        let s = with_a_pivot();
+        let d = s.doc().unwrap();
+        let wb = &d.wb;
+        let sh = wb.active().unwrap();
+        let area = sh.pivots[0].last_range.expect("the report is written");
+        let mut found = None;
+        for row in area.start.row..=area.end.row {
+            for col in area.start.col..=area.end.col {
+                let at = CellRef { row, col };
+                let text = point_text(wb, wb.active_sheet, &sh.name, wb.active_sheet, RangeRef::new(at, at), at);
+                if text.starts_with("GETPIVOTDATA(") {
+                    found = Some(text);
+                    break;
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+        let text = found.expect("a value cell of the report inserts a GETPIVOTDATA call");
+        assert!(text.contains("Sum of Amount"), "the value field is named: {text}");
+        assert!(text.contains("Region"), "the row field is named: {text}");
+    }
+
+    #[test]
+    fn an_ordinary_cell_still_types_a_plain_reference() {
+        let s = with_a_pivot();
+        let d = s.doc().unwrap();
+        let wb = &d.wb;
+        let sh = wb.active().unwrap();
+        let at = CellRef { row: 1, col: 1 };
+        let text = point_text(wb, wb.active_sheet, &sh.name, wb.active_sheet, RangeRef::new(at, at), at);
+        assert_eq!(text, "B2", "a cell outside the report is a plain reference");
+        let other = point_text(wb, wb.active_sheet, &sh.name, wb.active_sheet + 1, RangeRef::new(at, at), at);
+        assert!(other.contains('!'), "a cross-sheet reference names its sheet: {other}");
     }
 }

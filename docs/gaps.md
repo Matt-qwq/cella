@@ -1475,8 +1475,11 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 - **Landed 12-05 (a real-world pivot corpus).** The gate now runs against workbooks Cella did not make. `cargo xtask corpus --fetch` brings Apache POI's test data in pinned and sha256-checked; a new `crates/engine/tests/pivot_corpus.rs` opens every file that carries a PivotTable, records the report's written area **as the file itself has it** (Excel's own cached output is the expected answer), runs `data.refreshAll`, and compares cell by cell - then saves, reopens and compares again, and fails if a pivot went missing. Today: **2 files, 7 pivots, 568 cells, 0 disagreements** (`ExcelPivotTableSample.xlsx`, `WithChartSheet.xlsx` - five pivots on five sheets with date and text fields). Read-only pivots are counted and named rather than silently skipped, and a refresh error is a failure, not a pass. The test skips with a printed reason when the corpus is absent, so a checkout without network still builds.
 - **Missing:** data-model (OLAP) pivots. (The real-world corpus landed 12-05; its files are POI's,  not Excel-authored, so the Excel-side oracle remains `cargo xtask oracle` on the `pivot` fixture.)
   (`insert.pivotChart` landed 10-11 and is in the catalog, so PivotCharts are no longer part of
-  this gap.) The "Generate GetPivotData" click option (Excel writes a `GETPIVOTDATA` formula when a
-  pivot cell is clicked) is not wired into the grid yet.
+  this gap.) The "Generate GetPivotData" click option is wired (12-05): typing a formula and clicking a
+  value of a PivotTable report inserts the `GETPIVOTDATA` call that names the cell items,
+  `pivot.getPivotData {on: false}` turns it off for that report, and the grid insert decision
+  (`point_text`) is pinned by `point_text_tests` - a report value gives the call, an ordinary
+  cell a plain reference, another sheet a named one.
 - **Evidence:** `parity-checklist.md` missing `insert.pivotChart`, `data.relationships`; the slicer
   evidence is `crates/model/src/slicer.rs`, `crates/xlsx/src/slicer.rs` (the modelled-vs-kept contract
   is documented at the top), `slicer_tests.rs`, engine `cmd/slicer.rs`. The written slicer part is
