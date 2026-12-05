@@ -183,8 +183,9 @@ pub struct GridState {
     /// Column and row of the clicked header cell, and where to open the menu.
     pub filter_menu: Option<(u32, u32, Pos2)>,
     pub context_menu: Option<Pos2>,
-    /// The saved SQL query the open context menu belongs to, when it was opened on one's answer.
-    pub menu_query: Option<String>,
+    /// The cell the open context menu was opened on: what the menu asks whether a saved SQL query
+    /// covers, every frame, so the item cannot go stale between the click and the paint.
+    pub menu_cell: Option<CellRef>,
     /// The frame a right-click opened `context_menu` in: that click's own press doesn't close it.
     pub context_menu_frame: u64,
     /// After a right-drag of the fill handle: the source, the dragged range and where to open the menu.
@@ -3388,16 +3389,8 @@ fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Response, geo: &
             app.grid.menu_nav = None;
             app.grid.context_menu = Some(geo.mirror_pos(p));
             app.grid.context_menu_frame = ui.ctx().cumulative_frame_nr();
-            // A right-click inside a saved query's answer offers to refresh it.
-            let cell = geo.cell_at(sh, p);
-            app.grid.menu_query = wb.sql_queries.iter().find_map(|q| {
-                if q.rows == 0 || q.cols == 0 || q.sheet != sh.name {
-                    return None;
-                }
-                let anchor = cella_engine::core::CellRef::parse(&q.at)?;
-                let end = anchor.offset_clamped(i64::from(q.rows) - 1, i64::from(q.cols) - 1);
-                cella_engine::core::RangeRef::new(anchor, end).contains(cell).then(|| q.name.clone())
-            });
+            // A right-click inside a saved query's answer offers to refresh it (see context_menu).
+            app.grid.menu_cell = Some(geo.cell_at(sh, p));
         }
     }
 
@@ -4265,6 +4258,19 @@ fn menu_row(ui: &mut egui::Ui, label: &str, selected: bool, width: f32) -> egui:
 }
 
 /// Run the action a context-menu row names. Shared by mouse clicks and keyboard activation.
+/// The saved SQL query whose answer covers a cell, if one does: the rule the right-click and the
+/// grid's badge both answer to.
+pub(crate) fn query_covering<'a>(wb: &'a Workbook, sheet: &str, cell: CellRef) -> Option<&'a str> {
+    wb.sql_queries.iter().find_map(|q| {
+        if q.rows == 0 || q.cols == 0 || q.sheet != sheet {
+            return None;
+        }
+        let anchor = CellRef::parse(&q.at)?;
+        let end = anchor.offset_clamped(i64::from(q.rows) - 1, i64::from(q.cols) - 1);
+        RangeRef::new(anchor, end).contains(cell).then_some(q.name.as_str())
+    })
+}
+
 fn run_menu_item(app: &mut SheetApp, ui: &egui::Ui, id: &str) {
     match id {
         "ui:pasteSpecial" => app.open_dialog("pasteSpecial", json!({})),
@@ -4280,7 +4286,11 @@ fn run_menu_item(app: &mut SheetApp, ui: &egui::Ui, id: &str) {
         "ui:rowHeight" => app.open_dialog("rowHeight", json!({})),
         "ui:columnWidth" => app.open_dialog("columnWidth", json!({})),
         "ui:refreshQuery" => {
-            if let Some(name) = app.grid.menu_query.clone() {
+            if let Some(name) = app.grid.menu_cell.and_then(|cell| {
+                let d = app.session.active()?;
+                let sh = d.wb.active()?;
+                query_covering(&d.wb, &sh.name, cell).map(str::to_string)
+            }) {
                 app.run_or_alert("data.sqlRefresh", json!({"name": name}));
             }
         }
@@ -4331,7 +4341,15 @@ fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
     }
     // A saved SQL query's answer can be refreshed from the area it lands in, which is the gesture a
     // person reaches for when they see the badge on it.
-    if app.grid.menu_query.is_some() {
+    // A saved query's answer can be refreshed from the area it lands in, which is the gesture the
+    // badge on it invites. Asked every frame from the click's cell, so a stale name cannot be acted
+    // on after the workbook changes under an open menu.
+    let query = app.grid.menu_cell.and_then(|cell| {
+        let d = app.session.active()?;
+        let sh = d.wb.active()?;
+        query_covering(&d.wb, &sh.name, cell).map(str::to_string)
+    });
+    if query.is_some() {
         items.insert(0, ("Refresh Query", "ui:refreshQuery"));
         items.insert(1, ("-", ""));
     }
@@ -5668,5 +5686,34 @@ mod toast_i18n_tests {
             assert_eq!(placeholders(zh), placeholders(template), "{template:?} => {zh:?}");
             assert_eq!(Language::En.tr(template), template, "{template:?} stays English");
         }
+    }
+}
+
+#[cfg(test)]
+mod query_covering_tests {
+    use super::query_covering;
+    use cella_engine::core::CellRef;
+    use cella_engine::model::sql::SqlQuery;
+
+    #[test]
+    fn a_query_covers_its_answer_and_nothing_else() {
+        let mut wb = cella_engine::model::Workbook::default();
+        wb.sql_queries.push(SqlQuery {
+            name: "Totals".into(),
+            sql: "SELECT 1".into(),
+            tables: Vec::new(),
+            sheet: "Summary".into(),
+            at: "B2".into(),
+            rows: 3,
+            cols: 2,
+        });
+        let at = |row, col| CellRef { row, col };
+        assert_eq!(query_covering(&wb, "Summary", at(1, 1)), Some("Totals"), "the anchor cell");
+        assert_eq!(query_covering(&wb, "Summary", at(3, 2)), Some("Totals"), "the far corner");
+        assert_eq!(query_covering(&wb, "Summary", at(4, 2)), None, "one row past the answer");
+        assert_eq!(query_covering(&wb, "Summary", at(1, 0)), None, "one column before it");
+        assert_eq!(query_covering(&wb, "Sheet1", at(1, 1)), None, "another sheet");
+        wb.sql_queries[0].rows = 0;
+        assert_eq!(query_covering(&wb, "Summary", at(1, 1)), None, "a query that never ran covers nothing");
     }
 }

@@ -33,6 +33,8 @@ fn main() {
     let mut hf_edit: Option<String> = None;
     let mut sheet_group: Option<String> = None;
     let mut script: Option<String> = None;
+    let mut right_click: Option<(f32, f32)> = None;
+    let mut fake_link: Option<String> = None;
     let mut wait_fonts = false;
     let mut lcd_strength: Option<f32> = None;
     let mut subpixel = true;
@@ -113,6 +115,20 @@ fn main() {
                 script = args.get(i).cloned();
             }
             // A group of sheet tabs selected together (Ctrl-click), for the batch-action screenshots.
+            // A right-click at a screen point, driven through the harness so the cell menu opens
+            // from the same code a person's click runs.
+            "--right-click" => {
+                i += 1;
+                if let Some((x, y)) = args.get(i).and_then(|s| s.split_once(',')) {
+                    right_click = x.parse().ok().zip(y.parse().ok());
+                }
+            }
+            // An external link on the active sheet, the state a workbook with one arrives in: the
+            // Edit Links dialog has something to list.
+            "--fake-link" => {
+                i += 1;
+                fake_link = args.get(i).cloned();
+            }
             "--sheet-group" => {
                 i += 1;
                 sheet_group = args.get(i).cloned();
@@ -221,6 +237,32 @@ fn main() {
                 app
             },
         );
+    if let Some(target) = &fake_link {
+        use cella_engine::model::preserved::{Preserved, PreservedPart, PreservedRel};
+        let xml = concat!(
+            "<externalLink><externalBook r:id=\"rId1\"><sheetNames><sheetName val=\"Sheet1\"/></sheetNames>",
+            "<sheetDataSet><sheetData sheetId=\"0\"><row r=\"1\"><cell r=\"A1\"><v>10</v></cell></row></sheetData></sheetDataSet>",
+            "</externalBook></externalLink>"
+        );
+        let part = PreservedPart {
+            name: "xl/externalLinks/externalLink1.xml".into(),
+            content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml".into(),
+            data: std::sync::Arc::from(xml.as_bytes()),
+            rels: vec![PreservedRel {
+                id: "rId1".into(),
+                rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath".into(),
+                target: target.clone(),
+                external: true,
+            }],
+        };
+        let preserved = Preserved { parts: vec![part], ..Default::default() };
+        if let Ok(doc) = harness.state_mut().session.doc_mut() {
+            let wb = std::sync::Arc::make_mut(&mut doc.wb);
+            wb.preserved = Some(std::sync::Arc::new(preserved));
+            eprintln!("fake link {:?} installed; preserved now {}", target, wb.preserved.is_some());
+        }
+        harness.run_steps(2);
+    }
     SheetApp::setup_context_for_language(&harness.ctx, dark, language.unwrap_or_default());
     harness.run_steps(8);
     if chart_last {
@@ -240,6 +282,18 @@ fn main() {
             harness.run_steps(2);
         } else {
             eprintln!("{title:?}: no such section");
+        }
+    }
+    if let Some((x, y)) = right_click {
+        let pos = egui::pos2(x, y);
+        for button in [true, false] {
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed: button,
+                modifiers: Default::default(),
+            });
+            harness.run_steps(2);
         }
     }
     let img = harness.render().expect("render");

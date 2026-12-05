@@ -276,7 +276,7 @@ pub(super) fn sort(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confir
 }
 
 /// Links to other workbooks: what the file carries, in the order a formula's `[n]` names them. A
-/// source can be pointed elsewhere; breaking a link is the part still missing.
+/// source can be pointed elsewhere, or the link broken by substituting its cached values.
 pub(super) fn edit_links(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, open: &mut bool) {
     if !d.values.contains_key("links") {
         let listed = app.run("links.list", json!({})).unwrap_or(Json::Null);
@@ -337,7 +337,7 @@ pub(super) fn edit_links(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
     ui.label(
         egui::RichText::new(crate::widgets::tr(
             ui,
-            "A link keeps its [n] and its sheet names when its source changes. Breaking a link is not available yet.",
+            "A link keeps its [n] and its sheet names when its source changes. Breaking one replaces its formulas with the values the workbook cached.",
         ))
         .small()
         .weak(),

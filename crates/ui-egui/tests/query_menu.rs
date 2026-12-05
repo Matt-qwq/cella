@@ -38,11 +38,11 @@ fn harness() -> egui_kittest::Harness<'static, SheetApp> {
 fn the_menu_offers_a_refresh_inside_the_answer_and_not_outside_it() {
     let mut h = harness();
     // No menu yet: the state the grid sets when a right-click lands in the answer.
-    h.state_mut().grid.menu_query = Some("Rows".to_string());
+    h.state_mut().grid.menu_cell = Some(cella_engine::core::CellRef { row: 2, col: 2 });
     h.state_mut().grid.context_menu = Some(egui::pos2(300.0, 300.0));
     h.run_steps(4);
     assert!(h.query_by_label("Refresh Query").is_some(), "the item is drawn for the area it marks");
-    h.state_mut().grid.menu_query = None;
+    h.state_mut().grid.menu_cell = None;
     h.state_mut().grid.context_menu = Some(egui::pos2(300.0, 300.0));
     h.run_steps(4);
     assert!(h.query_by_label("Refresh Query").is_none(), "and not for an ordinary cell");
