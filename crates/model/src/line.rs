@@ -814,6 +814,12 @@ impl FilterHidden {
         std::mem::take(&mut self.saved)
     }
 
+    /// The line info of the rows this filter is hiding, as [`take_saved`](Self::take_saved) would
+    /// give it back — for a caller that has to describe the sheet without unhiding anything.
+    pub fn saved(&self) -> &BTreeMap<u32, LineInfo> {
+        &self.saved
+    }
+
     /// Park the line info of a row the filter is about to hide.
     pub fn save(&mut self, row: u32, info: LineInfo) {
         self.saved.insert(row, info);

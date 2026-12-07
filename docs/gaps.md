@@ -637,82 +637,26 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   hidden, but Clear Filter would not bring it back, and the fuzz harness sees a model that differs.
   The fix is the criteria matcher in `cella_model` (it lives in `cmd/data.rs` today), so the reader
   can keep a row the filter would have shown in the line map. Pinned by
-  `rows_hidden_by_hand_beside_a_filter_survive_a_save` (ignored until then). The same soak found two
-  more: `=XLOOKUP(F16,1:17,1:17)` reads back as `=@XLOOKUP(...)` (seed 178) — **fixed 12-08**: the
-  legacy-intersection pass now leaves a formula alone when it calls a function no legacy Excel has
-  (`DYNAMIC_ONLY_FUNCTIONS` in `array_formula.rs`), pinned by
-  `a_formula_only_a_dynamic_array_excel_can_write_keeps_its_text`; and
+  `rows_hidden_by_hand_beside_a_filter_survive_a_save` (ignored until then) — **fixed 12-08**: the
+  criteria matcher moved into `cella_model::filter`, so the XLSX reader asks the same question the
+  engine answered when the filter ran (`heal_filter_hidden` in `read.rs`), and a row the filter
+  would show stays a hand-hidden line-map row. Pinned by that engine test (red first: "Sales: rows
+  differ after reload" without the reader change) and `a_row_hidden_by_hand_inside_a_filter_range_stays_by_hand`
+  in `crates/xlsx/src/tests/roundtrip.rs`. The same soak found two more: `=XLOOKUP(F16,1:17,1:17)`
+  reads back as `=@XLOOKUP(...)` (seed 178) — **fixed 12-08** as above; and
   `Grades!F1048576 =SUM(F1:F1048575)` is a number in memory and `#DIV/0!` after a reload (seed 134) —
   still open, and the fold it goes through had a second defect now fixed: a settled fold answered 0
   over a range holding a freshly computed error and, once it fell back, counted the cells before it
   twice (pinned by `a_large_sum_reports_an_error_a_formula_just_became` and
-  `a_large_sum_does_not_count_a_settled_cell_twice`). All three reproduce on a second run of the same
-  soak (395 s vs 387 s, same seeds).
-- **Landed (11-13, found by the command-sequence soak at 120 steps):** three ways a sheet with an
-  applied filter saved rows that the model did not hold. The filter's hidden rows are a bitmap over
-  logical rows, and a row insert or delete moved the line map but not the bitmap (the rows below an
-  insert stayed hidden one row early); AutoFit wrote a height for a row the filter is hiding, so the
-  row ended up in the line map and the bitmap at once, and the file wrote `hidden` with a height the
-  reader then could not turn back into a filtered row (fixed on 2026-11-17: `heal_filter_hidden` moves
-  only the hidden bit into the bitmap and leaves the height where it is, so the file bytes are
-  unchanged); and a delete could leave a filtered row on a table's
-  totals row, which no filter covers. Fixed by `FilterHidden::insert_rows`/`delete_rows`/`retain`,
-  an autofit guard, and `Sheet::filter_row_ranges` (now also what the reader's
-  `heal_filter_hidden` uses), each with a save/reload regression test. `cargo test --workspace`
-  green (2783 → 2786 with the new tests).
-- **Landed (11-20, found by the 256 × 200 release soak at seed 173 — the same defect as the
-  seed-97 case, with a wider trigger surface):** a sheet AutoFilter and a table filter can both
-  exist on one sheet, and when a table overlapped the sheet's AutoFilter the writer dropped the
-  whole `autoFilter` element (its fold handles only a filter fully inside one table) but still
-  wrote `hidden="1"` for the bitmap rows — so a reload left hand-hidden rows that no filter owned
-  (`Grades (2): rows differ after reload`). `written_filter_ranges` in `sheet_write.rs` now writes
-  hidden bitmap rows only inside the ranges a reloaded sheet's `Sheet::filter_row_ranges` can
-  express, so save/reopen agrees; a sheet whose filter is live is byte-identical to before. The
-  wider path needs no column delete — `sheet.move copy:true` + `data.filter` + two `insert.table`s
-  + autofill + a three-step `edit.undo` + `data.filterBy` reproduces it in eight steps from
-  `file.new {"sample":"grades"}`; the seed-97 six-step case (`CELLA_FUZZ_SEED=97
-  CELLA_FUZZ_STEPS=120`) is the same defect. Regression:
-  `a_sheet_copied_under_its_own_filter_keeps_its_rows_through_a_save` (red first). **Still open,
-  the design question:** which filter owns the bitmap — a *suppressed* sheet filter's hidden view
-  is lost on reload (the rows come back visible; the format cannot express it), so restoring the
-  view needs a re-filter (2–4 h).
-- **Landed (10-30, fills and pastes):** a whole-row/whole-column fill narrowed its target to the
-  *sheet's* used-range box, so one stray cell far down the sheet made `Ctrl+D` over two columns write
-  1,048,576 rows (2,097,102 cells where the sheet held 84, 830 ms); it now narrows to the content in
-  **its own lines** (spilled arrays included), 50 cells in under a millisecond. `pasteSpecial`
-  looked a moved cell up by scanning a list (`O(cells²)`): 25/90/332/1,322 ms at 10k/20k/40k/80k rows
-  → 10/20/67/97 ms. Both pinned by time tests with 10× budgets. Measured with them: structural edits
-  scale linearly (delete an empty column 0.42/2.4/18.7/32.9 ms at 20k/200k/1M/2.1M cells; a filled one
-  2.6/25.1/157/293 ms), 2.1M unique cells hold 171 MB (≈75 B/cell), and a **save transiently doubles
-  cell memory** because the writer serialises through a second, unshared copy.
-- **Landed (10-29):** pass-through keeps slicers and their caches, timelines and their caches,
-  table-attached query tables, and unknown `extLst` children on the workbook, worksheet, table,
-  PivotTable and pivot cache definition. Part bytes come back byte-identical, rels are re-pointed
-  with their ids preserved, and every kept fragment is keyed to its owner (`table:`, `pivot:`,
-  `pivotcache:`): a deleted, renamed or replaced owner drops its extras, the parts only they reach
-  and the rels in the same save, so no dangling relationship is written. A strict package validator
-  (every rel target exists, every part has a content type, no orphans, no case-only duplicate
-  names, no stale `Override`, no duplicate rel ids) runs inside `write_xlsx` for every save in the
-  crate's tests. The earlier set (#330) still holds: custom XML, external links, connections, sheet
-  query tables, printer settings, controls/ActiveX/OLE/backgrounds, header-footer pictures,
-  workbook and worksheet `extLst`. **Chart sheets are modelled since 11-14** (they used to be kept
-  whole and invisible): the part is read into a sheet of its own kind and written back as a real
-  `chartsheet`, with page setup, margins, header/footer, printer settings and `extLst` kept as
-  fragments; a part whose chart is missing or unmodelled still falls back to the passthrough rather
-  than being half-modelled.
-- **Missing:** chart `extLst` and chart
-  details (a chart part has no stable identity to key a fragment on; chart depth is #4), Strict Open
-  XML content. A renamed table or PivotTable loses its extras by policy — misattaching a query table
-  is worse than dropping it — which is a product decision worth revisiting.
-- **Not verified:** whether Excel opens a re-saved slicer/timeline workbook without a repair prompt
-  (needs the owner's Excel half-day, #1). No Excel run has happened.
-- **Evidence:** `crates/xlsx/src/passthrough.rs` (what is kept, and why the rest isn't);
-  `crates/xlsx/src/testing.rs` (`check_package`); the matrix in
-  [file-format-parity.md](file-format-parity.md).
-- **Impact:** open-edit-save no longer simplifies workbooks with slicers, timelines, query tables —
-  or a Power Pivot data model, which used to vanish without a word.
-- **Estimate:** what is left is chart `extLst` (folded into #4) and Strict Open XML; the Excel half of
-  #1 (slicers/timelines under Excel) remains. [file-format-parity.md](file-format-parity.md)
+  `a_large_sum_does_not_count_a_settled_cell_twice`).
+  The reader's heal exposed five more round-trip losses the old invariant could not see, because
+  it compared the two stores' line maps rather than the lines the sheet means; the fuzz invariant
+  now compares the effective line (hidden-ness plus height, style, outline, collapse) and those
+  five are **fixed 12-08** too. A save dropped the height, style and outline of a row the *filter*
+  hides (they are parked in the filter's saved map, not in the line map — seeds 33, 63, 132, 146,
+  26), and a blank cell of such a row answered with the default style instead of the row's
+  (`blank_style` now reads the parked line). The 200 x 200 soak is down to one failure: seed 134
+  below.
 
 ### 4. Charts lose options on round trip; shallow chart model (F, FF)
 - **Landed (10-29):** the model carries, and reads/writes/draws, axis scaling (min, max, major unit,

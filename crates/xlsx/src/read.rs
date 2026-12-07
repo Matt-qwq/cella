@@ -437,6 +437,12 @@ fn read_package(pkg: Package<'_>, plan: ReadPlan) -> Result<(Workbook, ReadRepor
     }
     wb.active_sheet = file_to_model.get(active_tab).copied().flatten().unwrap_or(0);
 
+    // A row's `hidden` bit means one of two things, and the file cannot say which: the filter hid
+    // it, or a person did. The sheet keeps the first in the filter's bitmap (which Clear Filter
+    // gives back) and the second in the line map. Ask the filtering rules, once the workbook can
+    // format a cell — that is why this runs here and not per sheet.
+    heal_filter_hidden(&mut wb);
+
     // Defined names. Chartex parts refer to their data through hidden `_xlchart.*` names.
     let mut chart_names: Vec<(String, String)> = vec![];
     if let Some(dn) = wb_xml.child("definedNames") {
@@ -638,4 +644,71 @@ pub fn parse_print_titles(text: &str) -> (Option<(u32, u32)>, Option<(u32, u32)>
         }
     }
     (rows, cols)
+}
+
+/// Move every hidden row's bit to where the sheet keeps it: the filter's bitmap when the filter
+/// would hide that row too, the line map when it would not.
+fn heal_filter_hidden(wb: &mut Workbook) {
+    for si in 0..wb.sheets.len() {
+        heal_sheet_filter_hidden(wb, si);
+    }
+}
+
+/// The per-sheet half of [`heal_filter_hidden`].
+///
+/// A file stores a row its filter hides as `hidden="1"`, and the row carries its other attributes
+/// (a height, a whole-row style, an outline level) in the same element — the format has one place
+/// for all of them. The sheet keeps the hidden bit somewhere else: in its filter bitmap, which
+/// answers "hidden?" and `row_top` in constant time and gives the rows back when the filter is
+/// cleared. Read the way the file is written, a million-row filter becomes a million line infos,
+/// which every scroll and every frame then walked (see `FilterHidden`).
+///
+/// A row hidden *by hand* inside a filter's range is the case the format cannot express: the
+/// filter would show it, so it belongs in the line map and stays hidden when the filter clears.
+/// Moving every hidden row into the bitmap hid it in a way no Clear Filter could show, and the
+/// sheet in memory disagreed with the one read back (the command-sequence soak's seed 9).
+fn heal_sheet_filter_hidden(wb: &mut Workbook, si: usize) {
+    let Some(sh) = wb.sheets.get(si) else { return };
+    let ranges = sh.filter_row_ranges();
+    if ranges.is_empty() {
+        return;
+    }
+    let by_a_filter = |row: u32| ranges.iter().any(|(a, b)| row >= *a && row <= *b);
+    let hidden: Vec<u32> = sh.rows.iter().filter(|(_, info)| info.hidden).map(|(row, _)| row).collect();
+    let inside: Vec<u32> = hidden.into_iter().filter(|row| by_a_filter(*row)).collect();
+    if inside.is_empty() {
+        return;
+    }
+    let mut the_filter_hides: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+    if let Some(af) = &sh.autofilter {
+        the_filter_hides.extend(cella_model::filter::hidden_among(wb, sh, af, &inside));
+    }
+    // A second filtered table keeps its own criteria (the first one was promoted to the sheet's
+    // filter on read); its dropdown is as real as the sheet's.
+    for t in &sh.tables {
+        if !t.filter.is_empty() {
+            let af = cella_model::AutoFilter { range: t.filter_range(), criteria: t.filter.clone() };
+            the_filter_hides.extend(cella_model::filter::hidden_among(wb, sh, &af, &inside));
+        }
+    }
+    let moved: Vec<u32> = inside.into_iter().filter(|row| the_filter_hides.contains(row)).collect();
+    let Some(sheet) = std::sync::Arc::get_mut(&mut wb.sheets[si]) else { return };
+    for row in &moved {
+        // Only the bit moves: the height, style and outline level stay where the writer looks for
+        // them. An entry with nothing left but the hidden bit is the bitmap's alone, as before.
+        let emptied = match sheet.rows.get_mut(row) {
+            Some(info) => {
+                info.hidden = false;
+                *info == cella_model::LineInfo::default()
+            }
+            None => false,
+        };
+        if emptied {
+            sheet.rows.remove(row);
+        }
+    }
+    let mut rows: Vec<u32> = sheet.filter_hidden.rows().collect();
+    rows.extend(moved);
+    let saved = sheet.filter_hidden.take_saved();
+    sheet.filter_hidden = cella_model::FilterHidden::build(rows, saved);
 }

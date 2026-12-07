@@ -1689,7 +1689,8 @@ fn a_table_filter_criteria_come_back_as_the_sheets_filter() {
     // range, and `data.filterBy` stores its criteria there.
     s.autofilter =
         Some(AutoFilter { range: rr("A1:A4"), criteria: vec![(0, FilterCriterion::Values { values: vec!["East".into()], blanks: false })] });
-    s.rows.entry(1).or_default().hidden = true;
+    // Row 3 is "West", which the filter hides; row 2 ("East") matches it.
+    s.rows.entry(2).or_default().hidden = true;
 
     let (back, rep) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
     assert!(rep.warnings.is_empty(), "{:?}", rep.warnings);
@@ -1703,11 +1704,38 @@ fn a_table_filter_criteria_come_back_as_the_sheets_filter() {
     );
     let t = b.tables.first().expect("the table survived");
     assert!(t.filter.is_empty(), "the criteria are not also left in the table part: {:?}", t.filter);
-    assert!(b.is_row_hidden(1), "the row the filter hid is still hidden");
-    assert!(b.rows.get(&1).is_none_or(|i| !i.hidden), "and it is hidden by the filter, not by hand");
+    assert!(b.is_row_hidden(2), "the row the filter hid is still hidden");
+    assert!(b.rows.get(&2).is_none_or(|i| !i.hidden), "and it is hidden by the filter, not by hand");
     // Saving the reopened workbook keeps them: the fold and the read are inverses.
     let (again, _) = read_xlsx(&write_xlsx(&back).unwrap()).unwrap();
     assert_eq!(again.sheet(0).unwrap().autofilter.as_ref().map(|a| a.criteria.clone()), Some(af.criteria.clone()));
+}
+
+/// A `hidden="1"` on a row says only that the row is hidden — not who hid it. A row the filter
+/// would *show* was hidden by hand, and stays hidden when the filter is cleared; the reader used
+/// to move every hidden row inside a filter's range into the filter's bitmap, so the sheet read
+/// back hid rows the one in memory showed (the command-sequence soak's seed 9).
+#[test]
+fn a_row_hidden_by_hand_inside_a_filter_range_stays_by_hand() {
+    let mut wb = Workbook::new();
+    let s = wb.sheet_mut(0).unwrap();
+    for (r, v) in [(0u32, "Region"), (1, "East"), (2, "West"), (3, "East")] {
+        s.set_value(at(&format!("A{}", r + 1)), Value::text(v));
+    }
+    s.autofilter =
+        Some(AutoFilter { range: rr("A1:A4"), criteria: vec![(0, FilterCriterion::Values { values: vec!["East".into()], blanks: false })] });
+    // Row 2 is "East": the filter keeps it, so a person hid it.
+    s.rows.entry(1).or_default().hidden = true;
+
+    let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let b = back.sheet(0).unwrap();
+    assert!(b.is_row_hidden(1), "a hand-hidden row is still hidden");
+    assert!(b.rows.get(&1).is_some_and(|i| i.hidden), "the filter would show it, so the hidden bit belongs to the line map, not the filter's bitmap");
+    // And saving it again says the same: the writer writes the line map's bit back.
+    let (again, _) = read_xlsx(&write_xlsx(&back).unwrap()).unwrap();
+    let a = again.sheet(0).unwrap();
+    assert!(a.is_row_hidden(1));
+    assert!(a.rows.get(&1).is_some_and(|i| i.hidden));
 }
 
 /// Stored `colId` offsets are relative to the filter range's first column, so criteria of a filter

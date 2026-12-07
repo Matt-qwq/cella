@@ -75,7 +75,7 @@ use std::time::{Duration, Instant};
 
 use cella_core::{CellRef, RangeRef, Value};
 use cella_engine::calc::Calc;
-use cella_engine::model::{CalcMode, Formula, LineMap, Sheet, Style, StyleId, StyleTable, Workbook};
+use cella_engine::model::{CalcMode, Formula, LineInfo, Sheet, Style, StyleId, StyleTable, Workbook};
 use cella_engine::{EngineError, Session, command_specs, find_command, io};
 use serde_json::{Value as Json, json};
 
@@ -807,9 +807,27 @@ type KeptLine = (u32, bool, u8, bool, Option<Style>, bool, i64);
 /// - a line whose style is the default style is written as `style="0"` and reads back unstyled.
 ///
 /// Sizes compare in the file's units, styles by content (the style table may be renumbered).
-fn kept_lines(map: &LineMap, styles: &StyleTable, rows: bool) -> Vec<KeptLine> {
-    map.iter()
+fn kept_lines(sh: &Sheet, styles: &StyleTable, rows: bool) -> Vec<KeptLine> {
+    // A row the filter hides has no entry in the line map — the bit lives in the filter's bitmap,
+    // and the attributes it gave up are parked in the filter's saved map. The file stores both
+    // kinds of hidden row the same way (`hidden="1"`), so a reload cannot tell a row the filter
+    // hid from one a person hid: what must survive is the line the *sheet* means, hidden or not,
+    // with the height, style, outline and collapse it carries. Which of the two stores keeps the
+    // bit is `heal_filter_hidden`'s business, and the filter tests pin it.
+    let source = if rows { &sh.rows } else { &sh.cols };
+    let mut lines: std::collections::BTreeMap<u32, LineInfo> = source.iter().map(|(line, info)| (line, *info)).collect();
+    if rows {
+        for (line, info) in sh.filter_hidden.saved() {
+            lines.entry(*line).or_insert(*info);
+        }
+        for line in sh.filter_hidden.rows() {
+            lines.entry(line).or_insert_with(|| LineInfo { hidden: true, ..LineInfo::default() });
+        }
+    }
+    lines
+        .into_iter()
         .filter_map(|(line, info)| {
+            let hidden = info.hidden || (rows && sh.filter_hidden.contains(line));
             let style = info.style.filter(|s| *s != StyleId::DEFAULT).map(|s| styles.get(s).clone());
             let outline = info.outline.min(7);
             let custom = rows && info.custom && info.size.is_some();
@@ -819,8 +837,8 @@ fn kept_lines(map: &LineMap, styles: &StyleTable, rows: bool) -> Vec<KeptLine> {
                 Some(px) => px.clamp(0.0, 1790.0).round() as i64,
                 None => -1,
             };
-            let content = info.hidden || outline > 0 || info.collapsed || style.is_some() || custom || size >= 0;
-            content.then_some((line, info.hidden, outline, info.collapsed, style, custom, size))
+            let content = hidden || outline > 0 || info.collapsed || style.is_some() || custom || size >= 0;
+            content.then_some((line, hidden, outline, info.collapsed, style, custom, size))
         })
         .collect()
 }
@@ -845,10 +863,13 @@ fn roundtrip_diff(wb: &Workbook) -> Result<(), String> {
         }
         // Line metadata maps through physical ids now; the file still stores logical lines, so a
         // mapped sheet must reload with the same rows and columns.
-        if kept_lines(&x.rows, &wb.styles, true) != kept_lines(&y.rows, &back.styles, true) {
-            return Err(format!("{}: rows differ after reload", x.name));
+        if kept_lines(x, &wb.styles, true) != kept_lines(y, &back.styles, true) {
+            let (a, b) = (kept_lines(x, &wb.styles, true), kept_lines(y, &back.styles, true));
+            let only_a: Vec<_> = a.iter().filter(|l| !b.contains(l)).take(6).collect();
+            let only_b: Vec<_> = b.iter().filter(|l| !a.contains(l)).take(6).collect();
+            return Err(format!("{}: rows differ after reload: before-only {only_a:?}, after-only {only_b:?}", x.name));
         }
-        if kept_lines(&x.cols, &wb.styles, false) != kept_lines(&y.cols, &back.styles, false) {
+        if kept_lines(x, &wb.styles, false) != kept_lines(y, &back.styles, false) {
             return Err(format!("{}: cols differ after reload", x.name));
         }
     }

@@ -909,72 +909,6 @@ struct RowFlags {
     dynamic_arrays: bool,
 }
 
-/// Drops one row from inclusive spans, splitting the span that holds it, as the model's
-/// `Sheet::filter_row_ranges` drops a table's totals row.
-fn drop_row(spans: &mut Vec<(u32, u32)>, row: u32) {
-    let mut out = Vec::with_capacity(spans.len().saturating_add(1));
-    for (a, b) in spans.drain(..) {
-        if row < a || row > b {
-            out.push((a, b));
-            continue;
-        }
-        if a < row {
-            out.push((a, row.saturating_sub(1)));
-        }
-        if row < b {
-            out.push((row.saturating_add(1), b));
-        }
-    }
-    *spans = out;
-}
-
-/// The rows a save's filters can be read back onto: the ranges `Sheet::filter_row_ranges` names
-/// once the file is opened again. The sheet's AutoFilter reaches the file only when no table
-/// intersects it — a table containing its whole range folds its criteria into the table part,
-/// which reading promotes back to the sheet's filter — and each table's own filter travels in its
-/// part. A sheet filter that only partly overlaps a table is suppressed (there is no element for
-/// it), so a row it hides is not written as hidden: reading the row back would keep it
-/// hand-hidden, a state the model never held and Clear Filter cannot clear ("rows differ after
-/// reload", found by the command-sequence fuzzer: a sheet copied onto itself, a filter, a table
-/// inside its range, an autofill, a three-step undo and a second filter).
-///
-/// `None` when no AutoFilter with criteria is live, and every row the bitmap hides is written
-/// as it always was: a workbook built by hand can hide rows in the bitmap with no filter anywhere
-/// to own them.
-fn written_filter_ranges(sheet: &Sheet) -> Option<Vec<(u32, u32)>> {
-    let af = sheet.autofilter.as_ref()?;
-    if af.criteria.is_empty() {
-        return None;
-    }
-    let mut out = Vec::new();
-    // The fold's own condition: a table that reaches the file, with its filter button, whose range
-    // contains the filter's whole range.
-    let folded = sheet
-        .tables
-        .iter()
-        .any(|t| table_is_written(t) && t.header_row && t.filter_button && t.filter.is_empty() && t.range.contains_range(&af.range));
-    if folded || !sheet.tables.iter().any(|t| t.range.intersects(&af.range)) {
-        let first = af.range.start.row.saturating_add(1);
-        if first <= af.range.end.row {
-            out.push((first, af.range.end.row));
-        }
-    }
-    for t in &sheet.tables {
-        if table_is_written(t)
-            && !t.filter.is_empty()
-            && let Some(d) = t.data_range()
-            && d.start.row <= d.end.row
-        {
-            out.push((d.start.row, d.end.row));
-        }
-        // A totals row is never a filter's, whatever range the sheet's AutoFilter spells.
-        if t.totals_row && t.range.end.row > t.range.start.row {
-            drop_row(&mut out, t.range.end.row);
-        }
-    }
-    Some(out)
-}
-
 /// One pass over a window of a sheet's rows in the order the file writes them: the store's cells
 /// merged with the sparse additions, the sheet's own line info, and the rows a filter hides. The
 /// shared-string pre-pass and the row builder are both this walk, so the table one fills is exactly
@@ -1002,16 +936,11 @@ fn walk_rows<V: RowVisitor>(sheet: &Sheet, window: RangeRef, additions: &BTreeMa
     // The rows a style band covers are written even when nothing is stored there: each of their
     // columns is a styled blank cell (`RowBuilder` emits them; gaps §32, slice 3b).
     let mut band_rows = band_rows(sheet, window).peekable();
-    // Only a row the file's filters can own is written as one a filter hides; see
-    // `written_filter_ranges`.
-    let attributable = written_filter_ranges(sheet);
-    let mut filter_rows = sheet
-        .filter_hidden
-        .rows()
-        .skip_while(|r| *r < window.start.row)
-        .take_while(|r| *r <= window.end.row)
-        .filter(|r| attributable.as_ref().is_none_or(|a| a.iter().any(|&(x, y)| *r >= x && *r <= y)))
-        .peekable();
+    // Every row the filter hides is written as hidden, whether or not a filter element reaches the
+    // file to own it: a row the user cannot see must stay unseen after a save. The reader puts it
+    // back where the file allows — the filter's bitmap when the criteria still hide it, the line
+    // map otherwise — and either way the row is hidden with the attributes it carried.
+    let mut filter_rows = sheet.filter_hidden.rows().skip_while(|r| *r < window.start.row).take_while(|r| *r <= window.end.row).peekable();
     loop {
         let next_store = store.peek().map(|(at, _)| at.row);
         let next_sparse = sparse.peek().map(|(r, _)| **r);
@@ -1028,9 +957,26 @@ fn walk_rows<V: RowVisitor>(sheet: &Sheet, window: RangeRef, additions: &BTreeMa
         } else {
             sheet.rows.get(&row).copied().unwrap_or_default()
         };
-        // A row the filter hides lives in the bitmap, not in the line map.
+        // A row the filter hides lives in the bitmap, not in the line map: the height, style and
+        // outline it carried were parked in the filter's saved map when it was hidden, and they
+        // have to be written back with it (a hidden row keeps its height in the file, and reading
+        // it back gave the model a plain row — the soak's seeds 33/63/132/146 saw a styled hidden
+        // row come back unstyled).
         if next_filter == Some(row) {
             filter_rows.next();
+            // The row may also have a line-map entry — a style set on a hidden row lands there —
+            // and both halves belong to the one row the file stores: the entry's own attributes
+            // first, the parked ones filling whatever it leaves out.
+            if let Some(parked) = sheet.filter_hidden.saved().get(&row) {
+                if info.style.is_none() {
+                    info.style = parked.style;
+                }
+                if info.size.is_none() {
+                    info.size = parked.size;
+                }
+                info.outline = info.outline.max(parked.outline);
+                info.collapsed |= parked.collapsed;
+            }
             info.hidden = true;
         }
         let mut adds: std::iter::Peekable<std::vec::IntoIter<(u32, Additions<'_>)>> = if next_sparse == Some(row) {

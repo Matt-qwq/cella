@@ -18,7 +18,7 @@ use cella_core::CellRef;
 use cella_engine::Session;
 use cella_engine::calc::Calc;
 use cella_engine::io;
-use cella_engine::model::{Sheet, Style, StyleId, Workbook};
+use cella_engine::model::{LineInfo, Sheet, Style, StyleId, Workbook};
 use serde_json::json;
 
 fn at(address: &str) -> CellRef {
@@ -149,12 +149,27 @@ fn a_sheet_default_width_of_zero_keeps_its_columns_through_a_save() {
 /// them), the way kept_cols does for columns.
 #[allow(clippy::type_complexity)]
 fn kept_rows(sheet: &Sheet, styles: &cella_engine::model::StyleTable) -> Vec<(u32, bool, u8, bool, bool, Option<Style>, Option<i64>)> {
-    sheet
-        .rows
-        .iter()
-        .map(|(r, info)| {
+    // A row the filter hides lives in the filter's bitmap, with the attributes it gave up parked in
+    // the filter's saved map; a row a person hid lives in the line map. The file stores both as
+    // `hidden="1"` and a reload cannot tell them apart, so what a save owes the user is the line
+    // the sheet *means*: hidden or not, with its height, style, outline and collapse.
+    let mut lines: std::collections::BTreeMap<u32, LineInfo> = sheet.rows.iter().map(|(line, info)| (line, *info)).collect();
+    for (line, info) in sheet.filter_hidden.saved() {
+        lines.entry(*line).or_insert(*info);
+    }
+    for line in sheet.filter_hidden.rows() {
+        lines.entry(line).or_insert_with(|| LineInfo { hidden: true, ..LineInfo::default() });
+    }
+    lines
+        .into_iter()
+        .filter_map(|(line, info)| {
+            let hidden = info.hidden || sheet.filter_hidden.contains(line);
             let style = info.style.filter(|s| *s != StyleId::DEFAULT).map(|s| styles.get(s).clone());
-            (r, info.hidden, info.outline.min(7), info.collapsed, info.custom, style, info.size.map(|px| px.round() as i64))
+            let outline = info.outline.min(7);
+            let custom = info.custom && info.size.is_some();
+            let size = info.size.map(|px| (f64::from(px.clamp(0.0, 546.0)) * 75.0).round() as i64);
+            let content = hidden || outline > 0 || info.collapsed || style.is_some() || custom || size.is_some();
+            content.then_some((line, hidden, outline, info.collapsed, custom, style, size))
         })
         .collect()
 }
@@ -213,7 +228,6 @@ fn a_sheet_copied_under_its_own_filter_keeps_its_rows_through_a_save() {
 }
 
 #[test]
-#[ignore = "seed 9: a hand-hidden row inside a filter range reads back as the filter's (needs the matcher in the model)"]
 fn rows_hidden_by_hand_beside_a_filter_survive_a_save() {
     // Seed 9 of the 200 x 200 soak, as the shrinker reduced it to four steps: two rows inserted, a
     // block of rows hidden by hand, then a custom filter on another column. What the file wrote for

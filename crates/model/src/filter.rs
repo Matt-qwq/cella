@@ -121,76 +121,91 @@ fn evaluate_rows(
     let mut lower = String::new();
     let mut plain = String::new();
     for row in from..=to {
-        let mut visible = true;
-        for (i, (off, crit)) in af.criteria.iter().enumerate() {
-            let c = CellRef::new(row, af.range.start.col + off);
-            let v = sh.value(c);
-            let ok = match crit {
-                FilterCriterion::Values { blanks, .. } => {
-                    if filter_blank(&v) {
-                        *blanks
-                    } else {
-                        let text = cell_text(wb, sh, c);
-                        let hit = plan.sets.get(i).and_then(Option::as_ref).is_some_and(|set| set.contains(lower_into(&mut lower, &text)));
-                        // A criterion may give the value as typed rather than as displayed ("1000"
-                        // for a cell shown as "1,000"), so the value's own text counts too. A
-                        // General cell shows exactly that text, so only a formatted cell can
-                        // match here and the second formatting is not paid per row.
-                        hit || (!is_general(wb.styles.get(sh.style_id(c)).num_fmt.as_str()) && {
-                            let plain_text = v.display();
-                            plan.sets.get(i).and_then(Option::as_ref).is_some_and(|set| set.contains(lower_into(&mut plain, &plain_text)))
-                        })
-                    }
-                }
-                FilterCriterion::Custom { a, b, and } => {
-                    let text = cell_text(wb, sh, c);
-                    let x = custom_ok(&v, &text, &a.0, &a.1);
-                    match b {
-                        Some(b) => {
-                            let y = custom_ok(&v, &text, &b.0, &b.1);
-                            if *and { x && y } else { x || y }
-                        }
-                        None => x,
-                    }
-                }
-                FilterCriterion::Top10 { bottom, .. } => match (v.as_f64(), col_stats.get(&i)) {
-                    (Some(n), Some((thr, _))) => {
-                        let thr = thr.unwrap_or(n);
-                        if *bottom { n <= thr } else { n >= thr }
-                    }
-                    _ => false,
-                },
-                FilterCriterion::AboveAverage(above) => match (v.as_f64(), col_stats.get(&i)) {
-                    (Some(n), Some((_, avg))) => {
-                        if *above {
-                            n > *avg
-                        } else {
-                            n < *avg
-                        }
-                    }
-                    _ => false,
-                },
-                FilterCriterion::FillColor(col) => wb.styles.get(sh.style_id(c)).fill.fg == *col,
-                FilterCriterion::FontColor(col) => wb.styles.get(sh.style_id(c)).font.color == *col,
-                // Icons are not evaluated here: the row keeps its current visibility.
-                FilterCriterion::Icon { .. } => !sh.is_row_hidden(row),
-            };
-            if !ok {
-                visible = false;
-                break;
-            }
-        }
+        let visible = row_visible(wb, sh, af, col_stats, plan, &mut lower, &mut plain, row);
         hide.push((row, !visible));
     }
     hide
 }
 
-/// The rows of the sheet's own AutoFilter that fail its criteria, `(row, hidden)`, in order.
+/// Whether `row` passes every criterion of `af`: the row's visibility, not its hidden bit.
 ///
-/// The per-criterion Top 10 threshold and average are computed once here, not per row.
-pub fn hidden_rows(wb: &Workbook, sh: &Sheet, af: &AutoFilter) -> Vec<(u32, bool)> {
+/// `lower` and `plain` are scratch strings the caller keeps across rows: a scan of a million rows
+/// must not allocate one per row, and the two cases that compare text both need a folded copy.
+#[allow(clippy::too_many_arguments)]
+fn row_visible(
+    wb: &Workbook,
+    sh: &Sheet,
+    af: &AutoFilter,
+    col_stats: &std::collections::HashMap<usize, (Option<f64>, f64)>,
+    plan: &CriterionPlan,
+    lower: &mut String,
+    plain: &mut String,
+    row: u32,
+) -> bool {
+    for (i, (off, crit)) in af.criteria.iter().enumerate() {
+        let c = CellRef::new(row, af.range.start.col + off);
+        let v = sh.value(c);
+        let ok = match crit {
+            FilterCriterion::Values { blanks, .. } => {
+                if filter_blank(&v) {
+                    *blanks
+                } else {
+                    let text = cell_text(wb, sh, c);
+                    let hit = plan.sets.get(i).and_then(Option::as_ref).is_some_and(|set| set.contains(lower_into(lower, &text)));
+                    // A criterion may give the value as typed rather than as displayed ("1000"
+                    // for a cell shown as "1,000"), so the value's own text counts too. A
+                    // General cell shows exactly that text, so only a formatted cell can
+                    // match here and the second formatting is not paid per row.
+                    hit || (!is_general(wb.styles.get(sh.style_id(c)).num_fmt.as_str()) && {
+                        let plain_text = v.display();
+                        plan.sets.get(i).and_then(Option::as_ref).is_some_and(|set| set.contains(lower_into(plain, &plain_text)))
+                    })
+                }
+            }
+            FilterCriterion::Custom { a, b, and } => {
+                let text = cell_text(wb, sh, c);
+                let x = custom_ok(&v, &text, &a.0, &a.1);
+                match b {
+                    Some(b) => {
+                        let y = custom_ok(&v, &text, &b.0, &b.1);
+                        if *and { x && y } else { x || y }
+                    }
+                    None => x,
+                }
+            }
+            FilterCriterion::Top10 { bottom, .. } => match (v.as_f64(), col_stats.get(&i)) {
+                (Some(n), Some((thr, _))) => {
+                    let thr = thr.unwrap_or(n);
+                    if *bottom { n <= thr } else { n >= thr }
+                }
+                _ => false,
+            },
+            FilterCriterion::AboveAverage(above) => match (v.as_f64(), col_stats.get(&i)) {
+                (Some(n), Some((_, avg))) => {
+                    if *above {
+                        n > *avg
+                    } else {
+                        n < *avg
+                    }
+                }
+                _ => false,
+            },
+            FilterCriterion::FillColor(col) => wb.styles.get(sh.style_id(c)).fill.fg == *col,
+            FilterCriterion::FontColor(col) => wb.styles.get(sh.style_id(c)).font.color == *col,
+            // Icons are not evaluated here: the row keeps its current visibility.
+            FilterCriterion::Icon { .. } => !sh.is_row_hidden(row),
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+/// The per-criterion Top 10 threshold and average, computed once per filter rather than per row.
+fn col_stats(sh: &Sheet, af: &AutoFilter) -> std::collections::HashMap<usize, (Option<f64>, f64)> {
     let r = af.range;
-    let mut col_stats: std::collections::HashMap<usize, (Option<f64>, f64)> = std::collections::HashMap::new();
+    let mut stats: std::collections::HashMap<usize, (Option<f64>, f64)> = std::collections::HashMap::new();
     for (i, (off, c)) in af.criteria.iter().enumerate() {
         if matches!(c, FilterCriterion::Top10 { .. } | FilterCriterion::AboveAverage(_)) {
             let col = r.start.col + off;
@@ -205,10 +220,25 @@ pub fn hidden_rows(wb: &Workbook, sh: &Sheet, af: &AutoFilter) -> Vec<(u32, bool
                 }
                 _ => None,
             };
-            col_stats.insert(i, (thr, avg));
+            stats.insert(i, (thr, avg));
         }
     }
-    evaluate(wb, sh, af, &col_stats)
+    stats
+}
+
+/// The rows of `af`'s range that fail its criteria, `(row, hidden)`, in order.
+pub fn hidden_rows(wb: &Workbook, sh: &Sheet, af: &AutoFilter) -> Vec<(u32, bool)> {
+    evaluate(wb, sh, af, &col_stats(sh, af))
+}
+
+/// Which of `rows` the filter hides — the same answer [`hidden_rows`] gives, for a handful of
+/// rows instead of the whole range. A reader that has a file's hidden rows asks this: the range
+/// can be a million rows long and only the hidden ones need an answer.
+pub fn hidden_among(wb: &Workbook, sh: &Sheet, af: &AutoFilter, rows: &[u32]) -> Vec<u32> {
+    let stats = col_stats(sh, af);
+    let plan = CriterionPlan::new(af);
+    let (mut lower, mut plain) = (String::new(), String::new());
+    rows.iter().copied().filter(|row| !row_visible(wb, sh, af, &stats, &plan, &mut lower, &mut plain, *row)).collect()
 }
 
 /// Excel's `*`/`?` wildcard match, with `~` escaping either; `text` is already lowercased when the

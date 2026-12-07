@@ -435,6 +435,11 @@ impl Sheet {
     pub fn blank_style(&self, c: CellRef) -> StyleId {
         self.band_style(c)
             .or_else(|| self.rows.get(&c.row).and_then(|r| r.style))
+            // A row the filter hides has no line-map entry: hiding parked its height, style and
+            // outline in the filter's saved map, and the cells of that row still show the row's
+            // format — hidden is not unformatted (soak seeds 33/63/132/146: a styled hidden row
+            // read back with a different style than the one it was saved from).
+            .or_else(|| self.filter_hidden.saved().get(&c.row).and_then(|r| r.style))
             .or_else(|| self.cols.get(&c.col).and_then(|r| r.style))
             .unwrap_or_default()
     }
