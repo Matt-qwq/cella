@@ -17,6 +17,47 @@ fn v(s: &Session, a: &str) -> Value {
 /// creating new workbooks", which the desktop app sets from its language (等线 on a Chinese
 /// install, as Excel's own Chinese default does).
 #[test]
+fn a_large_sum_reports_an_error_a_formula_just_became() {
+    // A `SUM` over a big column folds the stored values; a formula cell the band cannot price
+    // (a fresh #DIV/0!) was skipped and the fold answered 0 instead of the error (the
+    // 200-command soak's seed 134).
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A15", "input": "5"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1048576", "input": "=SUM(A1:A1000000)"})).unwrap();
+    assert_eq!(v(&s, "A1048576"), Value::Number(5.0));
+    s.execute("cell.set", json!({"cell": "A15", "input": "=1/0"})).unwrap();
+    assert_eq!(v(&s, "A1048576"), Value::Error(cella_core::CellError::Div0), "a whole-column SUM carries the error");
+}
+
+#[test]
+fn a_large_sum_does_not_count_a_settled_cell_twice() {
+    // The fold commits only a complete walk: a cell it cannot price falls back to the host walk
+    // with the trial thrown away, so the cells before it are not added again (5 + 7, not 17).
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=2+3"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1048576", "input": "=SUM(A1:A1000000)"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "=3+4"})).unwrap();
+    assert_eq!(v(&s, "A1048576"), Value::Number(12.0));
+    s.execute("cell.set", json!({"cell": "A3", "input": "=1+1"})).unwrap();
+    assert_eq!(v(&s, "A1048576"), Value::Number(14.0));
+}
+
+#[test]
+fn a_formula_only_a_dynamic_array_excel_can_write_keeps_its_text() {
+    // The soak found `=XLOOKUP(F17,1:20,1:20)` coming back as `=@XLOOKUP(...)` after a save: the
+    // legacy-intersection pass rewrote a formula whose function the 2007 format cannot even name.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "I13", "values": [["=XLOOKUP(F17,1:20,1:20)"]]})).unwrap();
+    let (wb, _) = cella_xlsx::read_xlsx(&cella_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap()).unwrap();
+    let at = cella_core::CellRef::parse("I13").unwrap();
+    let text = wb.sheet(0).unwrap().cell(at).unwrap().formula.as_ref().unwrap().text_at(at).unwrap_or_default();
+    assert_eq!(text, "XLOOKUP(F17,1:20,1:20)", "a dynamic-array-only formula must not gain an implicit intersection");
+}
+
+#[test]
 fn a_new_workbook_uses_the_default_font_from_the_preferences() {
     let mut s = Session::new();
     s.new_workbook();

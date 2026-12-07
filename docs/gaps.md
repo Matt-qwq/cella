@@ -638,9 +638,16 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   The fix is the criteria matcher in `cella_model` (it lives in `cmd/data.rs` today), so the reader
   can keep a row the filter would have shown in the line map. Pinned by
   `rows_hidden_by_hand_beside_a_filter_survive_a_save` (ignored until then). The same soak found two
-  more: `=XLOOKUP(F16,1:17,1:17)` reads back as `=@XLOOKUP(...)` (seed 178), and
-  `Grades!F1048576 =SUM(F1:F1048575)` is a number in memory and `#DIV/0!` after a reload (seed 134).
-  All three reproduce on a second run of the same soak (395 s vs 387 s, same seeds).
+  more: `=XLOOKUP(F16,1:17,1:17)` reads back as `=@XLOOKUP(...)` (seed 178) — **fixed 12-08**: the
+  legacy-intersection pass now leaves a formula alone when it calls a function no legacy Excel has
+  (`DYNAMIC_ONLY_FUNCTIONS` in `array_formula.rs`), pinned by
+  `a_formula_only_a_dynamic_array_excel_can_write_keeps_its_text`; and
+  `Grades!F1048576 =SUM(F1:F1048575)` is a number in memory and `#DIV/0!` after a reload (seed 134) —
+  still open, and the fold it goes through had a second defect now fixed: a settled fold answered 0
+  over a range holding a freshly computed error and, once it fell back, counted the cells before it
+  twice (pinned by `a_large_sum_reports_an_error_a_formula_just_became` and
+  `a_large_sum_does_not_count_a_settled_cell_twice`). All three reproduce on a second run of the same
+  soak (395 s vs 387 s, same seeds).
 - **Landed (11-13, found by the command-sequence soak at 120 steps):** three ways a sheet with an
   applied filter saved rows that the model did not hold. The filter's hidden rows are a bitmap over
   logical rows, and a row insert or delete moved the line map but not the bitmap (the rows below an

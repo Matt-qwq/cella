@@ -4672,8 +4672,20 @@ impl CellStore {
                 let kind = row.kind_at(band, i);
                 // A formula hands out `None` — its value is the evaluator's — and that test comes
                 // first: one whose cached value is blank has no stored value to look up.
-                let handed = if !settled && row.formula_at(at.col).is_some() {
-                    None
+                // A *settled* formula hands out its cached value when the band can pack it; a
+                // formula the store cannot price (a fresh one, or an error it has no packed slot
+                // for) hands out `None` too, so the caller falls back to the host walk instead of
+                // folding an empty cell. Skipping it silently made a large `SUM` answer 0 over a
+                // range that held a newly computed `#DIV/0!` (found by the 200-command soak).
+                let handed = if row.formula_at(at.col).is_some() {
+                    if settled {
+                        match band.packed_at(row, i, kind) {
+                            Some(Some(packed)) => Some(packed),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
                 } else {
                     match band.packed_at(row, i, kind) {
                         Some(packed) => packed,

@@ -394,6 +394,63 @@ pub(crate) fn apply_legacy(wb: &mut Workbook, cells: Vec<(usize, Vec<CellRef>)>)
     }
 }
 
+/// The functions a legacy (pre-dynamic-array) Excel does not have at all. A formula that calls one
+/// can only have been written by a dynamic-array build, which applies no implicit intersection, so
+/// its reading is never the legacy one.
+///
+/// Deliberately not "every name the file writes with `_xlfn.`": `IFERROR`, `SUMIFS`, `AVERAGEIF`
+/// and the rest arrived with the 2007 format and keep legacy semantics (`IFERROR` inside an array
+/// function is still intersected — `legacy_intersection.rs` pins it).
+const DYNAMIC_ONLY_FUNCTIONS: &[&str] = &[
+    "XLOOKUP",
+    "XMATCH",
+    "FILTER",
+    "SORT",
+    "SORTBY",
+    "UNIQUE",
+    "SEQUENCE",
+    "RANDARRAY",
+    "LET",
+    "LAMBDA",
+    "MAP",
+    "REDUCE",
+    "SCAN",
+    "MAKEARRAY",
+    "BYROW",
+    "BYCOL",
+    "CHOOSECOLS",
+    "CHOOSEROWS",
+    "TAKE",
+    "DROP",
+    "HSTACK",
+    "VSTACK",
+    "TOCOL",
+    "TOROW",
+    "WRAPROWS",
+    "WRAPCOLS",
+    "EXPAND",
+    "TEXTSPLIT",
+    "TEXTBEFORE",
+    "TEXTAFTER",
+    "ISOMITTED",
+    "GROUPBY",
+    "PIVOTBY",
+];
+
+/// Whether the formula calls [`DYNAMIC_ONLY_FUNCTIONS`].
+fn calls_a_future_function(formula: &Formula, at: CellRef) -> bool {
+    let Some(expr) = formula.expr_at(at) else { return false };
+    let mut future = false;
+    expr.walk(&mut |e| {
+        if let Expr::Call(name, _) = e
+            && DYNAMIC_ONLY_FUNCTIONS.contains(&name.as_str())
+        {
+            future = true;
+        }
+    });
+    future
+}
+
 /// Whether the legacy reading of `formula` can differ from the text it was read as: whether
 /// anything in it may produce several values, which is what an `@` intersects.
 ///
@@ -452,6 +509,13 @@ pub(crate) fn may_need_reading_for_test(formula: &Formula, at: CellRef) -> bool 
 /// The dynamic-array reading of a legacy formula, when it differs.
 fn legacy(wb: &Workbook, sheet: usize, at: CellRef, formula: &Formula, names: &mut NameCache, shapes: &mut ShapeTable) -> Option<Formula> {
     if formula.array.is_some() {
+        return None;
+    }
+    // A call the 2007 format cannot even name (`XLOOKUP`, `FILTER`, `LET`) came from a
+    // dynamic-array build, which applies no implicit intersection at all: the text is read as it
+    // is. Without this `=XLOOKUP(F17,1:20,1:20)` came back as `=@XLOOKUP(...)` (the 200-command
+    // soak found it).
+    if calls_a_future_function(formula, at) {
         return None;
     }
     // Nothing to intersect: every reference is one cell, no function it calls can return several

@@ -1613,6 +1613,10 @@ impl Host for PassHost<'_> {
         let settled_owned =
             kind == crate::eval::Agg::Sum && range.width() == 1 && range.height() >= 4096 && !self.iterate && self.settled_in(sheet, range);
         if settled_owned {
+            // A trial fold: a cell the band cannot price hands out `None`, and the fallback below
+            // would then fold everything again — adding to the live accumulator would count the
+            // cells before it twice (the 5 + 7 + 5 = 17 case). Commit only on a complete walk.
+            let mut trial = acc.clone();
             let mut needs_host = false;
             let mut error = None;
             sh.cells.visit_packed_settled(range, &mut |_, packed| {
@@ -1620,7 +1624,7 @@ impl Host for PassHost<'_> {
                     needs_host = true;
                     return false;
                 };
-                match acc.add_packed(kind, packed) {
+                match trial.add_packed(kind, packed) {
                     Ok(()) => true,
                     Err(e) => {
                         error = Some(e);
@@ -1628,6 +1632,9 @@ impl Host for PassHost<'_> {
                     }
                 }
             });
+            if !needs_host {
+                *acc = trial;
+            }
             return (!needs_host).then_some(error.map_or(Ok(()), Err));
         }
         {
