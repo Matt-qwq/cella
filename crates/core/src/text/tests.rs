@@ -305,7 +305,6 @@ fn arabic_ligature_collapses_letters_into_one_glyph() {
             "skipped: the installed Arabic face ligates neither الله nor لا ({:?}); set CRAFT_FONTS_DIR to one that does",
             fixture.shape("الله", Direction::Auto).glyphs().map(|g| g.id).collect::<Vec<_>>()
         );
-        return;
     }
 }
 

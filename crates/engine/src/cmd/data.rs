@@ -1175,8 +1175,6 @@ pub(crate) fn apply_filter(wb: &mut Workbook, sheet: usize) {
 /// Work hoisted out of the filter row loop: the value sets. The display text is formatted inside
 /// the criteria that read it, so a Top 10, an average or a colour filter formats nothing at all —
 /// formatting a million cells for nothing was most of a filter change.
-/// The rows of the filter range the criteria hide, in order.
-
 fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {
     let sheet = s.doc()?.wb.active_sheet;
     edit(s, |cx| {
