@@ -1,6 +1,6 @@
 # Gaps
 
-> **Last reviewed:** 2026-12-01 · **Last updated:** 2026-12-01 · **Change:** 12-01: **§1's pinned corpus landed** — eighteen real-world
+> **Last reviewed:** 2026-12-08 · **Last updated:** 2026-12-08 · **Change:** 12-08: **the list is back on top, and §5's composed accent is fixed.** The feel round (12-01) and the motion round (12-02) are closed and 0.13.0 shipped, so nothing here is on hold any more. §5's open item — the PDF writer splitting an item by source characters, which drew a composing mark twice and extracted it apart from its base — is closed: when no installed face covers the character, the item now shapes with the document's own face, whose shaper composes `e` + U+0301 into one glyph. Verified in a mount namespace with `/usr/share/fonts` emptied (`unshare -m`, then `mount -t tmpfs none /usr/share/fonts`), where the whole crate passes 52/52. 12-01: **§1's pinned corpus landed** — eighteen real-world
 > workbooks pinned by commit and sha256, fetched and verified by `cargo xtask corpus --fetch`
 > ([corpus.md](corpus.md)); what is left is running it where a network exists. 12-01: **the ranked list is on hold in favour of the feel
 > round** — typing latency, IME composition, caret and selection semantics, font rendering and busy feedback
@@ -22,15 +22,14 @@ docs; the summary is in [target-app-parity.md](target-app-parity.md).
 Kinds: **F** feature · **U** UI/UX · **FF** file format · **H** hardware · **L** localization ·
 **P** performance · **S** stability.
 
-## Current focus (2026-12-01): the feel round
+## Current focus (2026-12-08): this list is back on top
 
-**This list is on hold.** Everything below is a true shortfall against Excel and none of it is
-withdrawn — but the next work is not here. It is what a user feels on every keystroke: typing
-latency, IME composition, caret and selection semantics, font rendering, and the feedback a slow
-command gives. That round has its own page, [feel.md](feel.md), its own ruler (`bench_feel`) and its
-own budget (p95 ≤ 16 ms a keystroke). Nothing in this file is picked up before its five slices are
-closed — except a defect that blocks a user (a crash, a lost file, a wrong number), which still
-outranks any plan.
+**The feel and motion rounds are closed** (12-01 and 12-02, [feel.md](feel.md), [motion.md](motion.md))
+and 0.13.0 shipped on 12-02, so nothing here is on hold any more. What outranks the list is
+unchanged: a crash, a lost file or a wrong number. The two `Open` items below were the only ones
+left marked open on 12-01 — §3's hand-hidden row inside a filter and §5's composed mark, and §5 is
+now closed — so the next work is picked from the ranked sections by the owner, with
+[ROADMAP.md](../ROADMAP.md) carrying the wave order (0b stability soak, then the beta exit).
 
 ## Closed by the upstream-adoption round (2026-11-16)
 
@@ -937,7 +936,7 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 - **Estimate:** 0–2 h for beta (30–45 h full). [chart-parity.md](chart-parity.md)
 
 ### 5. Text in non-Latin scripts doesn't render or export (L)
-- **Open (12-02, found by a Linux run with no fonts installed):** the PDF writer splits an item into
+- **Fixed 12-08 (found 12-02 by a Linux run with no fonts installed):** the PDF writer split an item into
   runs by the **source characters** (`face_runs`), not by the shaped clusters. When the document's
   face composes a base and a mark into one glyph ("e" + U+0301 → one glyph) but no installed face
   covers U+0301, the mark's characters still start a fallback run, so the composed glyph is drawn
@@ -945,6 +944,11 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   tests/shaped.rs::a_composed_accent_extracts_as_both_characters` fails only on a machine with no
   face covering U+0301 (every desktop has one), which is why CI never saw it. The fix belongs in the
   split: a character whose cluster is already carried by the run before it must not open a new one.
+  **Done 12-08 in `face_for`**: when the character has no installed face at all, the item is shaped with
+  the document's own face instead of falling to the stored-order path — the shaper composes the base and
+  its mark into one glyph even when the face's `cmap` does not list the mark, so one CID extracts as
+  `e` + U+0301. Reproduced and verified with `/usr/share/fonts` emptied in a mount namespace
+  (`unshare -m`; `mount -t tmpfs none /usr/share/fonts`): the crate goes from 51/52 to **52/52**.
 - **Landed 10-29 (font discovery + PDF embedding):** `cella-core::fonts` finds a font file
   (`CRAFT_FONTS_DIR`, then the platform's font directories, plain `read_dir`, no fontconfig) and
   answers per-character coverage from `cmap`; `cella-pdf` reads TrueType, subsets it (composite

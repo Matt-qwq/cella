@@ -1225,7 +1225,12 @@ impl Page {
             bank.push(FontUse::new(face));
             return Some(bank.len() - 1);
         }
-        None
+        // Nothing on this machine covers the character (a container with no fonts installed). The
+        // document's own face is still the shape to try: a mark its cmap does not list can compose
+        // with the base inside the shaper — Ubuntu sets `e` + U+0301 as one glyph — where the
+        // splitter below would draw the base with a standard font and the mark alone, which paints
+        // the accent twice and extracts `e` and the mark separately.
+        (!bank.is_empty()).then_some(0)
     }
     /// The text split into runs by the face each one needs: a run's face is the banked face that
     /// covers the first character a standard font cannot set, and characters a standard font *can*
