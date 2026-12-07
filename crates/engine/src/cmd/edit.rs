@@ -2374,9 +2374,7 @@ fn contains_ignore_case(hay: &str, needle: &str) -> bool {
 }
 
 /// `*`/`?` wildcard match with `~` escapes.
-pub(crate) fn wildcard(text: &str, pat: &str) -> bool {
-    wildcard_chars(text, &parse_pattern(pat))
-}
+pub(crate) use cella_model::filter::wildcard;
 
 /// The pattern of [`wildcard`], parsed once: each entry is a character and whether `~` escaped it.
 fn parse_pattern(pat: &str) -> Vec<(char, bool)> {

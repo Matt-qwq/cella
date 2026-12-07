@@ -10,9 +10,11 @@ workspace = true
 
 [dependencies]
 cella-core = { workspace = true }
+cella-numfmt = { workspace = true }
 sha2 = { workspace = true }
 cella-formula = { workspace = true }
 flate2 = { workspace = true }
+rayon = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

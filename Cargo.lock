@@ -957,7 +957,9 @@ version = "0.14.0"
 dependencies = [
  "cella-core",
  "cella-formula",
+ "cella-numfmt",
  "flate2",
+ "rayon",
  "serde",
  "serde_json",
  "sha2",
