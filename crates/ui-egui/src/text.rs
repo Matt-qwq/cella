@@ -705,6 +705,14 @@ impl GridText {
                 let mut run = run.clone();
                 let at = *start as u32;
                 run.range = run.range.start.saturating_add(at)..run.range.end.saturating_add(at);
+                // The glyph clusters are byte offsets into the *segment* this face shaped; they
+                // have to move with the run, or the caret map reads them as offsets into the whole
+                // string and the caret cannot reach the last cluster (the shaped-caret tests found
+                // `[7, 3, 1]` for "abc אבג": the Hebrew run's clusters stayed at 0/2/4).
+                for glyph in &mut run.glyphs {
+                    glyph.cluster_start = glyph.cluster_start.saturating_add(at);
+                    glyph.cluster_end = glyph.cluster_end.saturating_add(at);
+                }
                 runs.push(run);
             }
             width += part.width;
