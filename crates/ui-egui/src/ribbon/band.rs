@@ -26,15 +26,15 @@ const GAP: f32 = 2.0;
 const PAD: f32 = 12.0;
 /// The band's height: the reference strip is 74 px, its content running from y 14 to y 64.
 pub(super) const BAND_H: f32 = PAD * 2.0 + ROW_H[0] + GAP + ROW_H[1];
-/// An icon-only cell.
-const ICON_W: f32 = 24.0;
+/// An icon-only cell: a 16 px glyph with room either side.
+const ICON_W: f32 = 22.0;
 /// The width of a caret drawn inside its cell.
-const CARET_W: f32 = 12.0;
+const CARET_W: f32 = 11.0;
 /// The caret segment of a split cell.
 const SPLIT_W: f32 = 14.0;
 /// The hairline between two groups, and the room either side of it.
 const SEP_W: f32 = 1.0;
-const SEP_GAP: f32 = 6.0;
+const SEP_GAP: f32 = 5.0;
 /// The label type size: the reference's labels are 11 px.
 const LABEL: f32 = 11.0;
 /// Space kept at both ends of the band.
@@ -189,13 +189,21 @@ pub(crate) struct Band<'a> {
     origin: Pos2,
     x: f32,
     groups: usize,
+    /// The right edge of the last cell actually painted, so the » button can sit beside the
+    /// content instead of at the far edge of a gap.
+    drawn_right: f32,
+    /// The right edge past which a cell is not drawn at all (the » zone). `INFINITY` when the
+    /// whole band fits. Set by the ribbon for this frame; the limit itself comes from the last
+    /// frame's measurement.
+    limit: f32,
 }
 
 impl<'a> Band<'a> {
     /// Starts a band at the cursor. `prefix` is the armed keytip prefix ("" when none).
     pub(crate) fn new(ui: &'a mut Ui, prefix: &str) -> Self {
         let origin = pos2(ui.cursor().min.x + EDGE, ui.cursor().min.y);
-        Self { ui, prefix: prefix.to_string(), origin, x: origin.x, groups: 0 }
+        let limit = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::new("ribbon_band_limit"))).unwrap_or(f32::INFINITY);
+        Self { ui, prefix: prefix.to_string(), origin, x: origin.x, groups: 0, drawn_right: origin.x, limit }
     }
 
     /// One group: `f` fills its rows left to right, then the hairline after it is drawn.
@@ -209,15 +217,20 @@ impl<'a> Band<'a> {
             self.ui.painter().line_segment([pos2(line, top), pos2(line, bottom)], Stroke::new(SEP_W, t.ribbon_border));
             x = line + SEP_W + SEP_GAP;
         }
-        let mut g = Group { ui: &mut *self.ui, prefix: &self.prefix, origin: pos2(x, self.origin.y + PAD), row_x: [x, x], cells: 0 };
+        let limit = self.limit;
+        let mut g =
+            Group { ui: &mut *self.ui, prefix: &self.prefix, origin: pos2(x, self.origin.y + PAD), row_x: [x, x], cells: 0, limit, drawn_right: x };
         f(&mut g);
         self.x = g.row_x[0].max(g.row_x[1]);
+        self.drawn_right = self.drawn_right.max(g.drawn_right);
         self.groups += 1;
     }
 
     /// Reserve the band in the parent layout, so a scroll area knows how wide it is.
     pub(crate) fn finish(self) -> Rect {
         let w = self.x - self.origin.x + EDGE;
+        let drawn = self.drawn_right;
+        self.ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("ribbon_band_end"), drawn));
         self.ui.allocate_space(vec2(w, BAND_H)).1
     }
 }
@@ -229,6 +242,10 @@ pub(crate) struct Group<'u, 'p> {
     origin: Pos2,
     row_x: [f32; 2],
     cells: u32,
+    /// See [`Band::limit`]: past this x a cell is dropped whole.
+    limit: f32,
+    /// The right edge of the rightmost cell this group painted.
+    drawn_right: f32,
 }
 
 impl Group<'_, '_> {
@@ -249,7 +266,7 @@ impl Group<'_, '_> {
         let segment = if c.split_segment() { SPLIT_W } else { 0.0 };
         match c.kind {
             Kind::Icon => ICON_W + caret + segment,
-            Kind::Verb => ICON_W + 2.0 + self.label_width(c.label) + caret + segment + 4.0,
+            Kind::Verb => ICON_W + 2.0 + self.label_width(c.label) + caret + segment + 3.0,
             Kind::Primary => (self.label_width(c.label) + 14.0).max(ICON_W + 8.0) + if c.caret { 4.0 } else { 0.0 },
             Kind::Field => c.width.unwrap_or(120.0),
         }
@@ -317,10 +334,42 @@ impl Group<'_, '_> {
     }
 
     fn place(&mut self, c: Cell<'_>) -> (Response, Option<Response>) {
-        let span = c.kind == Kind::Primary;
         let w = self.cell_width(&c);
+        self.place_at(&c, w)
+    }
+
+    /// Two cells in one column: both take the wider of the two widths, so row 0 and row 1 keep the
+    /// same column edges (the reference has 排序 over 筛选 and 冻结 over 查找). The widths still come
+    /// from the labels, so a longer translation widens the column instead of overlapping it.
+    pub(crate) fn pair(&mut self, top: Cell<'_>, bottom: Cell<'_>) -> ((Response, Response), (Response, Response)) {
+        let w = self.cell_width(&top).max(self.cell_width(&bottom));
+        let a = self.halves(&top, w);
+        let b = self.halves(&bottom, w);
+        (a, b)
+    }
+
+    /// A cell placed at `w`, as `(main, caret)`. A cell without a caret segment answers its own
+    /// caret, as `split` does, so a caller never has to unwrap a missing half.
+    fn halves(&mut self, c: &Cell<'_>, w: f32) -> (Response, Response) {
+        let (main, arrow) = self.place_at(c, w);
+        match arrow {
+            Some(a) => (main, a),
+            None => (main.clone(), main),
+        }
+    }
+
+    fn place_at(&mut self, c: &Cell<'_>, w: f32) -> (Response, Option<Response>) {
+        let span = c.kind == Kind::Primary;
         let r = self.take(c.row, w, span);
         let id = self.next_id(c.cmd);
+        // A cell that would run into the » zone is dropped whole: half a glyph beside the button
+        // reads as a rendering fault, and the command is in the » menu anyway.
+        if r.right() > self.limit {
+            let nowhere = Rect::from_min_size(pos2(-1.0e4, -1.0e4), vec2(1.0, 1.0));
+            let dead = self.ui.interact(nowhere, id, Sense::hover());
+            return (dead.clone(), Some(dead));
+        }
+        self.drawn_right = self.drawn_right.max(r.right());
         let (main, arrow) = if c.split_segment() {
             let main = Rect::from_min_size(r.min, vec2((r.width() - SPLIT_W).max(1.0), r.height()));
             let arrow = Rect::from_min_max(pos2(main.right(), r.top()), r.max);
@@ -339,8 +388,8 @@ impl Group<'_, '_> {
             let mid = a.rect.left();
             self.ui.painter().line_segment([pos2(mid, r.top() + 3.0), pos2(mid, r.bottom() - 3.0)], Stroke::new(1.0, t.separator));
         }
-        self.paint(&c, r, hot);
-        self.name(&c, &main);
+        self.paint(c, r, hot);
+        self.name(c, &main);
         // The caret half is named for what it opens, when the caller says that is something else.
         let arrow_tip = match c.arrow {
             Some(label) => crate::widgets::tr(self.ui, label),
@@ -350,7 +399,7 @@ impl Group<'_, '_> {
             let enabled = self.ui.is_enabled();
             a.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, arrow_tip));
         }
-        self.keytip(&c, r);
+        self.keytip(c, r);
         let tip = tooltip_text(self.ui, c.hint());
         (main.on_hover_text(tip.clone()), arrow.map(|a| a.on_hover_text(arrow_tip)))
     }
@@ -469,6 +518,36 @@ mod tests {
     }
 
     #[test]
+    fn a_paired_column_gives_both_rows_the_same_edges() {
+        let out = in_band(|g, out| {
+            let top = Cell::new(Icon::Filter, "data.filter").label("Filter").tip("Filter");
+            let bottom = Cell::new(Icon::Sum, "formulas.autoSum").row(1).label("Sum").tip("Sum");
+            let ((a, _), (b, _)) = g.pair(top, bottom);
+            out.push((a.rect, b.rect, g.row_x));
+        });
+        let (a, b, row_x) = out[0];
+        assert_eq!(a.left(), b.left(), "the two rows start the column together");
+        assert_eq!(a.width(), b.width(), "both cells take the wider of the two widths");
+        assert_eq!(row_x[0], row_x[1], "the rows are still level after the pair");
+    }
+
+    #[test]
+    fn a_paired_column_grows_with_the_longer_label() {
+        // The column is measured from the text, not a fixed number: a longer translation widens
+        // both rows instead of overlapping the cell beside it.
+        let out = in_band(|g, out| {
+            let short = Cell::new(Icon::Filter, "data.filter").label("Filter").tip("Filter");
+            let long = Cell::new(Icon::Sum, "formulas.autoSum").row(1).label("AutoSum (whole column)").tip("Sum");
+            let ((a, _), (b, _)) = g.pair(short, long);
+            out.push((a.rect.width(), b.rect.width(), g.label_width("AutoSum (whole column)"), g.label_width("Filter")));
+        });
+        let (both, also, long_label, short_label) = out[0];
+        assert_eq!(both, also);
+        assert!(long_label > short_label, "the test needs labels of different lengths");
+        assert!(both >= ICON_W + 2.0 + long_label, "the column must hold the longer label: {both} vs {long_label}");
+    }
+
+    #[test]
     fn a_cells_tooltip_falls_back_to_its_label_then_its_command() {
         let cell = Cell::new(Icon::Bold, "home.bold");
         assert_eq!(cell.hint(), "home.bold");
@@ -511,11 +590,11 @@ mod tests {
             let mut band = Band::new(ui, "");
             let start = band.x;
             band.group(|g| {
-                g.take(0, 24.0, false);
+                g.take(0, ICON_W, false);
             });
             widths.push(band.x - start);
             band.group(|g| {
-                g.take(0, 24.0, false);
+                g.take(0, ICON_W, false);
             });
             widths.push(band.x - start);
             band.finish();

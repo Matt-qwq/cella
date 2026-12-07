@@ -47,7 +47,9 @@ fn open_filter_menu(language: cella_ui_egui::i18n::Language) -> Harness {
 fn the_filter_menu_speaks_chinese() {
     let h = open_filter_menu(cella_ui_egui::i18n::Language::Zh);
     for label in ["↑  升序排序", "↓  降序排序", "筛选", "（全选）", "清除筛选", "应用"] {
-        assert!(h.query_by_label(label).is_some(), "the filter menu should show {label}");
+        // `筛选` is also the band's Filter button since the WPS-shaped Home put a verb on it, so
+        // the query is for any node with that label; the other five exist only in this menu.
+        assert!(h.query_all_by_label(label).next().is_some(), "the filter menu should show {label}");
     }
     assert!(h.query_by_label("Clear Filter").is_none(), "no English left in the menu");
 }

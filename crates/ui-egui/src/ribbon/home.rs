@@ -36,8 +36,21 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
     let prefix = app.keytips.prefix().unwrap_or_default().to_string();
     let mut band = Band::new(ui, &prefix);
 
-    // Clipboard: the two actions people press all day, with cut and copy under them.
+    // Clipboard: the format painter, then paste, with cut and copy beside them — the reference's
+    // order.
     band.group(|g| {
+        let fp_on = app.session.format_painter.is_some();
+        let painter = lang.tr("Format Painter");
+        let fp = g.cell(Cell::new(Icon::Brush, "edit.formatPainter").label(painter).primary().on(fp_on).tip("Format Painter"));
+        if fp.double_clicked() {
+            act(app, "edit.formatPainter", json!({"sticky": true}));
+        } else if fp.clicked() {
+            if fp_on {
+                app.session.format_painter = None;
+            } else {
+                act(app, "edit.formatPainter", json!({}));
+            }
+        }
         let label = lang.tr("Paste");
         let paste = g.cell(Cell::new(Icon::Paste, "edit.paste").label(label).primary().caret().tip("Paste"));
         // A keytip-opened menu stays anchored to the button when the pointer click that cancels
@@ -71,18 +84,6 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
         });
         if paste.clicked() {
             app.paste_from_clipboard();
-        }
-        let fp_on = app.session.format_painter.is_some();
-        let painter = lang.tr("Format Painter");
-        let fp = g.cell(Cell::new(Icon::Brush, "edit.formatPainter").label(painter).primary().on(fp_on).tip("Format Painter"));
-        if fp.double_clicked() {
-            act(app, "edit.formatPainter", json!({"sticky": true}));
-        } else if fp.clicked() {
-            if fp_on {
-                app.session.format_painter = None;
-            } else {
-                act(app, "edit.formatPainter", json!({}));
-            }
         }
         // Cut and copy are icons on the top row, as in the reference: they need no label to be
         // recognised, and leaving the second row empty keeps the group narrow.
@@ -199,6 +200,26 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
                 }
             },
         );
+        // The reference ends the font row with the eraser: one click clears the formats, the caret
+        // holds the other things to clear.
+        let clear_label = lang.tr("Clear Formats");
+        let (clear, clear_menu) = g.split(Cell::new(Icon::Eraser, "edit.clearFormats").row(1).split().tip(clear_label));
+        if clear.clicked() {
+            act(app, "edit.clearFormats", json!({}));
+        }
+        egui::Popup::menu(&clear_menu).show(|ui| {
+            menu_items(
+                app,
+                ui,
+                &[
+                    ("Clear All", "edit.clearAll", json!({})),
+                    ("Clear Formats", "edit.clearFormats", json!({})),
+                    ("Clear Contents", "edit.clearContents", json!({})),
+                    ("Clear Comments and Notes", "edit.clearComments", json!({})),
+                    ("Clear Hyperlinks", "edit.clearHyperlinks", json!({})),
+                ],
+            );
+        });
     });
 
     // Alignment: horizontal on top, vertical and the block actions under it.
@@ -221,6 +242,11 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
         let inc = lang.tr("Increase Indent");
         if g.cell(Cell::new(Icon::IndentInc, "home.increaseIndent").tip(inc)).clicked() {
             act(app, "home.increaseIndent", json!({}));
+        }
+        let wrap_label = lang.tr("Wrap");
+        let wrap = g.cell(Cell::new(Icon::Wrap, "home.wrapText").label(wrap_label).on(st.align.wrap).tip("Wrap Text"));
+        if wrap.clicked() {
+            act(app, "home.wrapText", json!({}));
         }
         let orient = g.cell(Cell::new(Icon::Orientation, "home.orientation").caret().tip("Orientation"));
         let forced = invoke(app, "home.orientation");
@@ -251,11 +277,7 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
                 act(app, id, json!({}));
             }
         }
-        let wrap = g.cell(Cell::new(Icon::Wrap, "home.wrapText").row(1).on(st.align.wrap).tip("Wrap Text"));
-        if wrap.clicked() {
-            act(app, "home.wrapText", json!({}));
-        }
-        let (merge, merge_menu) = g.split(Cell::new(Icon::Merge, "home.mergeCenter").row(1).split().tip("Merge & Center"));
+        let (merge, merge_menu) = g.split(Cell::new(Icon::Merge, "home.mergeCenter").row(1).split().label(lang.tr("Merge")).tip("Merge & Center"));
         if merge.clicked() {
             act(app, "home.mergeCenter", json!({}));
         }
@@ -304,99 +326,73 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
         }
     });
 
-    // Styles: the headline gallery carries its name; the two under it are icons, because three
-    // long names do not fit a 1280 px window and their tooltips name them anyway.
+    // Insert: rows and columns on top, worksheets under them, as the reference has them.
     band.group(|g| {
-        let cf_label = lang.tr("Conditional Formatting");
-        let cf = g.cell(Cell::new(Icon::CondFormat, "home.conditionalFormat").label(cf_label).primary().caret().tip("Conditional Formatting"));
-        egui::Popup::menu(&cf).show(|ui| cf_menu(app, ui));
-        let ft = g.cell(Cell::new(Icon::FormatTable, "table.style").row(1).caret().tip("Format as Table"));
-        egui::Popup::menu(&ft).show(|ui| table_gallery(app, ui, "home.formatAsTable"));
-        let cs = g.cell(Cell::new(Icon::CellStyles, "home.newCellStyle").row(1).caret().tip("Cell Styles"));
-        egui::Popup::menu(&cs).show(|ui| cell_style_gallery(app, ui));
-    });
-
-    // Cells: insert, delete and format, each one click with its variants behind the caret.
-    band.group(|g| {
-        let insert = g.cell(Cell::new(Icon::Insert, "dialog:insertCells").label(lang.tr("Insert")).tip("Insert Cells").caret());
-        egui::Popup::menu(&insert).show(|ui| {
+        // The English band has to stay inside the default window; the Chinese one is narrow enough
+        // for the reference's fuller name, so the two catalogues word this button differently.
+        let rows_label = if lang == crate::i18n::Language::Zh { lang.tr("Rows & Columns") } else { lang.tr("Rows") };
+        let rows_cell = Cell::new(Icon::Insert, "home.insertRows").label(rows_label).tip("Insert Sheet Rows").caret();
+        let sheet_cell = Cell::new(Icon::Sheet, "home.insertSheet").row(1).label(lang.tr("Sheet")).tip("Insert Sheet").caret();
+        // One column, so the two rows share an edge however long the translations are.
+        let ((rows, _), (sheet, _)) = g.pair(rows_cell, sheet_cell);
+        egui::Popup::menu(&rows).show(|ui| {
             menu_items(
                 app,
                 ui,
                 &[
-                    ("Insert Cells…", "dialog:insertCells", json!({})),
                     ("Insert Sheet Rows", "home.insertRows", json!({})),
                     ("Insert Sheet Columns", "home.insertColumns", json!({})),
-                    ("Insert Sheet", "home.insertSheet", json!({})),
-                ],
-            );
-        });
-        // Its name says what it deletes: the menu holds rows, columns and the whole sheet, and a
-        // bare "Delete" would also answer a query meant for the sheet-tab menu's item.
-        let delete = g.cell(Cell::new(Icon::Delete, "dialog:deleteCells").label(lang.tr("Delete")).tip("Delete Cells").row(1).caret());
-        egui::Popup::menu(&delete).show(|ui| {
-            menu_items(
-                app,
-                ui,
-                &[
-                    ("Delete Cells…", "dialog:deleteCells", json!({})),
+                    ("Insert Cells…", "dialog:insertCells", json!({})),
+                    ("-", "", json!(null)),
                     ("Delete Sheet Rows", "home.deleteRows", json!({})),
                     ("Delete Sheet Columns", "home.deleteColumns", json!({})),
-                    ("Delete Sheet", "home.deleteSheet", json!({})),
-                ],
-            );
-        });
-        let format = g.cell(Cell::new(Icon::Format, "home.formatCells").label(lang.tr("Format")).caret());
-        let protect_label = if app.active_sheet_protected() { "Unprotect Sheet…" } else { "Protect Sheet…" };
-        egui::Popup::menu(&format).show(|ui| {
-            menu_items(
-                app,
-                ui,
-                &[
+                    ("Delete Cells…", "dialog:deleteCells", json!({})),
+                    ("-", "", json!(null)),
                     ("Row Height…", "dialog:rowHeight", json!({})),
                     ("AutoFit Row Height", "home.autofitRowHeight", json!({})),
                     ("Column Width…", "dialog:columnWidth", json!({})),
                     ("AutoFit Column Width", "home.autofitColumnWidth", json!({})),
-                    ("Default Width…", "dialog:defaultWidth", json!({})),
                     ("-", "", json!(null)),
-                    ("Hide Rows", "home.hideRows", json!({})),
-                    ("Hide Columns", "home.hideColumns", json!({})),
-                    ("Unhide Rows", "home.unhideRows", json!({})),
-                    ("Unhide Columns", "home.unhideColumns", json!({})),
-                    ("Hide Sheet", "sheet.hide", json!({})),
-                    ("Unhide Sheet…", "sheet.unhide", json!({})),
-                    ("-", "", json!(null)),
+                    ("Format Cells…", "dialog:formatCells", json!({})),
+                ],
+            );
+        });
+        egui::Popup::menu(&sheet).show(|ui| {
+            menu_items(
+                app,
+                ui,
+                &[
+                    ("Insert Sheet", "home.insertSheet", json!({})),
                     ("Rename Sheet", "dialog:renameSheet", json!({})),
                     ("Move or Copy Sheet…", "dialog:moveSheet", json!({})),
                     ("-", "", json!(null)),
-                    (protect_label, "dialog:protectSheet", json!({})),
-                    ("Lock Cell", "home.lockCell", json!({})),
-                    ("Format Cells…", "dialog:formatCells", json!({})),
+                    ("Hide Sheet", "sheet.hide", json!({})),
+                    ("Unhide Sheet…", "sheet.unhide", json!({})),
                 ],
             );
         });
     });
 
-    // Editing: sum, fill and clear on top; sort and find under them.
+    // Format: conditional formatting on top, the two style galleries under it.
     band.group(|g| {
-        let (sum, sum_menu) = g.split(Cell::new(Icon::Sum, "formulas.autoSum").split().tip("AutoSum"));
-        if sum.clicked() {
-            act(app, "formulas.autoSum", json!({}));
-        }
-        egui::Popup::menu(&sum_menu).show(|ui| {
-            for f in ["SUM", "AVERAGE", "COUNT", "MAX", "MIN"] {
-                if ui.button(f).clicked() {
-                    act(app, "formulas.autoSum", json!({"function": f}));
-                }
-            }
-            ui.separator();
-            if ui.button(tr(ui, "More Functions…")).clicked() {
-                app.open_dialog("insertFunction", json!({}));
-            }
-        });
+        let cf_label = lang.tr("Conditional Formatting");
+        let cf_cell = Cell::new(Icon::CondFormat, "home.conditionalFormat").label(cf_label).tip("Conditional Formatting").caret();
+        let ft_cell = Cell::new(Icon::FormatTable, "table.style").row(1).label(lang.tr("Table Styles")).tip("Format as Table").caret();
+        let ((cf, _), (ft, _)) = g.pair(cf_cell, ft_cell);
+        egui::Popup::menu(&cf).show(|ui| cf_menu(app, ui));
+        egui::Popup::menu(&ft).show(|ui| table_gallery(app, ui, "home.formatAsTable"));
+        let cs = g.cell(Cell::new(Icon::CellStyles, "home.newCellStyle").row(1).label(lang.tr("Cell Styles")).tip("Cell Styles").caret());
+        egui::Popup::menu(&cs).show(|ui| cell_style_gallery(app, ui));
+    });
+
+    // Data: fill, sort and freeze on top; sum, filter and find under them — the reference's order.
+    // Each pair shares a column, so row 0 and row 1 keep the same edges.
+    band.group(|g| {
         // Named for the half that runs: the caret lists the other directions (a bare "Fill" is
         // also the Format pane's section header, and the pane asks for that name).
-        let fill = g.cell(Cell::new(Icon::FillDown, "edit.fillDown").caret().tip("Fill Down"));
+        let fill_cell = Cell::new(Icon::FillDown, "edit.fillDown").label(lang.tr("Fill")).tip("Fill Down").caret();
+        let sum_cell = Cell::new(Icon::Sum, "formulas.autoSum").row(1).split().label(lang.tr("Sum")).tip("AutoSum");
+        let ((fill, _), (sum, sum_menu)) = g.pair(fill_cell, sum_cell);
         egui::Popup::menu(&fill).show(|ui| {
             menu_items(
                 app,
@@ -411,21 +407,24 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
                 ],
             );
         });
-        let clear = g.cell(Cell::new(Icon::Eraser, "edit.clearAll").caret().tip("Clear"));
-        egui::Popup::menu(&clear).show(|ui| {
-            menu_items(
-                app,
-                ui,
-                &[
-                    ("Clear All", "edit.clearAll", json!({})),
-                    ("Clear Formats", "edit.clearFormats", json!({})),
-                    ("Clear Contents", "edit.clearContents", json!({})),
-                    ("Clear Comments and Notes", "edit.clearComments", json!({})),
-                    ("Clear Hyperlinks", "edit.clearHyperlinks", json!({})),
-                ],
-            );
+        if sum.clicked() {
+            act(app, "formulas.autoSum", json!({}));
+        }
+        egui::Popup::menu(&sum_menu).show(|ui| {
+            for f in ["SUM", "AVERAGE", "COUNT", "MAX", "MIN"] {
+                if ui.button(f).clicked() {
+                    act(app, "formulas.autoSum", json!({"function": f}));
+                }
+            }
+            ui.separator();
+            if ui.button(tr(ui, "More Functions…")).clicked() {
+                app.open_dialog("insertFunction", json!({}));
+            }
         });
-        let sort = g.cell(Cell::new(Icon::SortFilter, "data.sortAscending").row(1).caret().tip("Sort & Filter"));
+
+        let sort_cell = Cell::new(Icon::SortAsc, "data.sortAscending").label(lang.tr("Sort")).tip("Sort & Filter").caret();
+        let filter_cell = Cell::new(Icon::Filter, "data.filter").row(1).label(lang.tr("Filter")).tip("Filter").caret();
+        let ((sort, _), (filter, _)) = g.pair(sort_cell, filter_cell);
         egui::Popup::menu(&sort).show(|ui| {
             menu_items(
                 app,
@@ -434,14 +433,38 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
                     ("Sort A to Z", "data.sortAscending", json!({})),
                     ("Sort Z to A", "data.sortDescending", json!({})),
                     ("Custom Sort…", "dialog:sort", json!({})),
-                    ("-", "", json!(null)),
-                    ("Filter", "data.filter", json!({})),
-                    ("Show All", "data.clearFilter", json!({})),
-                    ("Reapply", "data.reapply", json!({})),
                 ],
             );
         });
-        let find = g.cell(Cell::new(Icon::Find, "dialog:find").row(1).caret().tip("Find & Select"));
+        egui::Popup::menu(&filter).show(|ui| {
+            menu_items(
+                app,
+                ui,
+                &[
+                    ("Filter", "data.filter", json!({})),
+                    ("Show All", "data.clearFilter", json!({})),
+                    ("Reapply", "data.reapply", json!({})),
+                    ("-", "", json!(null)),
+                    ("Advanced Filter…", "dialog:advancedFilter", json!({})),
+                ],
+            );
+        });
+
+        let freeze_cell = Cell::new(Icon::Freeze, "view.freezePanes").label(lang.tr("Freeze")).tip("Freeze Panes").caret();
+        let find_cell = Cell::new(Icon::Find, "dialog:find").row(1).label(lang.tr("Find")).tip("Find & Select").caret();
+        let ((freeze, _), (find, _)) = g.pair(freeze_cell, find_cell);
+        egui::Popup::menu(&freeze).show(|ui| {
+            menu_items(
+                app,
+                ui,
+                &[
+                    ("Freeze Panes", "view.freezePanes", json!({})),
+                    ("Freeze Top Row", "view.freezeTopRow", json!({})),
+                    ("Freeze First Column", "view.freezeFirstColumn", json!({})),
+                    ("Unfreeze Panes", "view.unfreezePanes", json!({})),
+                ],
+            );
+        });
         egui::Popup::menu(&find).show(|ui| {
             menu_items(
                 app,
@@ -544,7 +567,9 @@ fn number_combo(app: &mut SheetApp, g: &mut Group, st: &Style) {
 /// outside 1 to 409), Escape or clicking away reverts; the arrow opens the standard sizes.
 fn size_box(app: &mut SheetApp, ui: &mut Ui, frame: Rect, current: &str) {
     let t = Tokens::get(ui.ctx());
-    let field = egui::Id::new("cella.font_size_box");
+    // Per host `Ui`: the same band is drawn again inside the » popup, and a fixed id would move
+    // between layers (egui asserts on that, and two live text edits would share state).
+    let field = ui.make_persistent_id("cella.font_size_box");
     let draft = field.with("draft");
     let mut text = ui.data_mut(|d| d.get_temp::<String>(draft)).unwrap_or_else(|| current.to_string());
     let bg = ui.painter().add(egui::Shape::Noop);

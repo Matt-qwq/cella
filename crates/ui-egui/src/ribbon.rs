@@ -221,6 +221,8 @@ fn title_galleys(
 
 /// Gap kept between the title and the controls beside it.
 const TITLE_GAP: f32 = 12.0;
+/// Room the » button and its backing strip take at the right end of an overflowed band.
+const MORE_W: f32 = 38.0;
 
 /// The widest the centred title may be without reaching the controls that end at `left_end` or
 /// start at `right_start`.
@@ -319,6 +321,14 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
             ui.painter()
                 .line_segment([pos2(area.left(), area.bottom().floor()), pos2(area.right(), area.bottom().floor())], Stroke::new(1.0, t.separator));
             let tab = app.ui.ribbon_tab.clone();
+            // The band stops at whole cells: a cell that would cross the » zone is not painted at
+            // all, so a label is never sliced in half next to the button. Whether that zone exists
+            // is known only after the band has been measured, so it comes from the last frame —
+            // one frame of lag while the window is being dragged, and nothing else.
+            let overflow_key = egui::Id::new(("ribbon_overflow", tab.as_str()));
+            let last_overflowed: bool = ui.ctx().data(|d| d.get_temp(overflow_key).unwrap_or(false));
+            let limit = if last_overflowed { area.right() - MORE_W } else { f32::INFINITY };
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("ribbon_band_limit"), limit));
             let mut overflowed = false;
             ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
                 let out = egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
@@ -334,10 +344,20 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                 });
                 overflowed = out.content_size.x > out.inner_rect.width() + 1.0;
             });
+            ui.ctx().data_mut(|d| d.insert_temp(overflow_key, overflowed));
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("ribbon_band_limit"), f32::INFINITY));
             if overflowed {
-                let r = Rect::from_min_size(pos2(area.right() - 30.0, area.top() + 6.0), vec2(24.0, area.height() - 12.0));
+                // Sit beside the last cell that was drawn, so dropping a cell that would not fit
+                // leaves no empty stretch before the button.
+                let drawn = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::new("ribbon_band_end"))).unwrap_or(area.right());
+                let left = (drawn + 8.0).min(area.right() - 30.0).max(area.left());
+                let r = Rect::from_min_size(pos2(left, area.top() + 6.0), vec2(24.0, area.height() - 12.0));
                 // A backing strip so the last group's labels do not run under the button.
-                ui.painter().rect_filled(Rect::from_min_size(pos2(r.left() - 8.0, area.top() + 1.0), vec2(38.0, area.height() - 2.0)), 9.0, t.window);
+                ui.painter().rect_filled(
+                    Rect::from_min_size(pos2(r.left() - 8.0, area.top() + 1.0), vec2(MORE_W, area.height() - 2.0)),
+                    9.0,
+                    t.window,
+                );
                 let more = ui.put(r, egui::Button::new(egui::RichText::new("»").size(17.0)).fill(t.window).stroke(Stroke::new(1.0, t.ribbon_border)));
                 more.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, app.ui.language.tr("More commands on this tab")));
                 let tip = app.ui.language.tr("More commands on this tab");
