@@ -826,14 +826,17 @@ fn devanagari() -> Vec<(String, u32)> {
 }
 
 /// Linux directories that hold CJK fonts across distributions: Debian/Ubuntu (`opentype/noto`,
-/// `truetype/wqy`), Fedora (`google-noto-cjk`), Arch (`noto-cjk`, `wenquanyi`), ChromeOS's Linux
+/// `truetype/wqy`), Fedora (`google-noto-cjk`, and the `google-noto-sans-cjk-vf-fonts` variable
+/// collection newer releases ship instead), Arch (`noto-cjk`, `wenquanyi`), ChromeOS's Linux
 /// container (`chromeos/notocjk`, #1762), plus local and
 /// flat layouts. Flatpak exposes the same host layouts through read-only font mounts.
-const LINUX_CJK_DIRS: [&str; 22] = [
+const LINUX_CJK_DIRS: [&str; 26] = [
     // Flatpak mounts host fonts here without a broad filesystem permission. Keep the same
     // distribution layouts as below; /usr/share/fonts inside the sandbox belongs to the runtime.
     "/run/host/fonts/opentype/noto",
     "/run/host/fonts/google-noto-cjk",
+    "/run/host/fonts/google-noto-sans-cjk-vf-fonts",
+    "/run/host/fonts/wqy-microhei-fonts",
     "/run/host/fonts/noto-cjk",
     "/run/host/fonts/truetype/noto",
     "/run/host/fonts/noto",
@@ -845,6 +848,8 @@ const LINUX_CJK_DIRS: [&str; 22] = [
     "/run/host/user-fonts",
     "/usr/share/fonts/opentype/noto",
     "/usr/share/fonts/google-noto-cjk",
+    "/usr/share/fonts/google-noto-sans-cjk-vf-fonts",
+    "/usr/share/fonts/wqy-microhei-fonts",
     "/usr/share/fonts/noto-cjk",
     "/usr/share/fonts/truetype/noto",
     "/usr/share/fonts/noto",
@@ -871,6 +876,7 @@ fn cjk_han_japanese() -> Vec<(String, u32)> {
     for d in LINUX_CJK_DIRS {
         v.push((format!("{d}/NotoSansCJKjp-Regular.otf"), 0));
         v.push((format!("{d}/NotoSansCJK-Regular.ttc"), 0)); // JP face
+        v.push((format!("{d}/NotoSansCJK-VF.ttc"), 0)); // variable collection (Fedora): JP face
     }
     v
 }
@@ -889,6 +895,7 @@ fn cjk_han_simplified() -> Vec<(String, u32)> {
     for d in LINUX_CJK_DIRS {
         v.push((format!("{d}/NotoSansCJKsc-Regular.otf"), 0));
         v.push((format!("{d}/NotoSansCJK-Regular.ttc"), 2)); // SC face
+        v.push((format!("{d}/NotoSansCJK-VF.ttc"), 2)); // variable collection (Fedora): SC face
     }
     for d in LINUX_CJK_DIRS {
         v.push((format!("{d}/wqy/wqy-microhei.ttc"), 0));
@@ -909,6 +916,7 @@ fn cjk_hangul() -> Vec<(String, u32)> {
     for d in LINUX_CJK_DIRS {
         v.push((format!("{d}/NotoSansCJKkr-Regular.otf"), 0));
         v.push((format!("{d}/NotoSansCJK-Regular.ttc"), 1)); // KR face
+        v.push((format!("{d}/NotoSansCJK-VF.ttc"), 1)); // variable collection (Fedora): KR face
     }
     v
 }
@@ -1375,6 +1383,20 @@ mod tests {
         let chinese = cjk_han_simplified();
         assert!(chinese.contains(&("/run/host/fonts/truetype/wqy/wqy-microhei.ttc".into(), 0)));
         assert!(chinese.contains(&("/run/host/fonts/wenquanyi/wqy-microhei.ttc".into(), 0)));
+    }
+
+    #[test]
+    fn cjk_fallback_probes_fedora_font_packages() {
+        // Current Fedora ships Noto Sans CJK only as a variable collection in
+        // `google-noto-sans-cjk-vf-fonts` (one .ttc, JP 0 / KR 1 / SC 2 / TC 3 / HK 4) and WenQuanYi
+        // Micro Hei directly under `wqy-microhei-fonts`. The older `google-noto-cjk` and
+        // `truetype/wqy` layouts these lists used to rely on are not installed, which left a Fedora
+        // box with an interface of tofu boxes while the text was read correctly.
+        for (candidates, face) in [(cjk_han_japanese(), 0), (cjk_han_simplified(), 2), (cjk_hangul(), 1)] {
+            let path = "/usr/share/fonts/google-noto-sans-cjk-vf-fonts/NotoSansCJK-VF.ttc";
+            assert!(candidates.contains(&(path.to_string(), face)), "missing Fedora CJK candidate {path}, face {face}");
+        }
+        assert!(cjk_han_simplified().contains(&("/usr/share/fonts/wqy-microhei-fonts/wqy-microhei.ttc".into(), 0)));
     }
 
     #[test]
