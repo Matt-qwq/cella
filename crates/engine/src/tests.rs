@@ -17,6 +17,41 @@ fn v(s: &Session, a: &str) -> Value {
 /// creating new workbooks", which the desktop app sets from its language (等线 on a Chinese
 /// install, as Excel's own Chinese default does).
 #[test]
+fn a_stale_fold_does_not_skip_a_formula_the_same_pass_computed() {
+    // The 200-command soak's seed 134, shrunk to fourteen steps. `edit.autoFill` writes formulas
+    // whose values the pass computes; the settled fold read the *store* for the column, which still
+    // held the value from before the pass, so `F1048576 =SUM(F1:F1048575)` answered 652.75 while
+    // `F16` had become `#DIV/0!`. A fold may only run when the range holds no cell the pass
+    // evaluates (see `PassHost::settled_in`).
+    let mut s = Session::new();
+    s.new_workbook();
+    s.run("file.new", json!({"sample": "grades"})).unwrap();
+    for (id, p) in [
+        ("home.deleteColumns", json!({"cols":"A:A"})),
+        ("home.insertSheet", json!({"before":0,"name":"Sheet9"})),
+        ("sheet.activate", json!({"sheet":1})),
+        ("home.insertColumns", json!({"cols":"A:A"})),
+        ("formulas.autoSum", json!({"range":"D:F"})),
+        ("cell.set", json!({"cell":"A16","input":"=G18:I20"})),
+        ("home.deleteRows", json!({"rows":"20:21"})),
+        ("edit.clearComments", json!({"range":"E1"})),
+        ("cell.set", json!({"cell":"F45","input":"FALSE"})),
+        ("edit.autoFill", json!({"mode":"alternate","source":"G18:I19","target":"G18:J21"})),
+        ("sheet.move", json!({"copy":true,"sheet":"Sheet9","to":2})),
+        ("edit.undo", json!({"steps":3})),
+        ("edit.undo", json!({"steps":3})),
+        ("edit.autoFill", json!({"mode":"values","source":"F8:F15","target":"F8:G21"})),
+    ] {
+        s.execute(id, p).ok();
+    }
+    let d = s.doc().expect("a document");
+    let sh = d.wb.sheet(1).expect("Grades");
+    let at = CellRef::parse("F1048576").expect("a cell");
+    assert_eq!(sh.cell(at).and_then(|c| c.formula.as_ref().and_then(|f| f.text_at(at))).as_deref(), Some("SUM(F1:F1048575)"));
+    assert_eq!(sh.value(at), Value::Error(cella_core::CellError::Div0), "the sum carries the error a formula in its range just became");
+}
+
+#[test]
 fn a_large_sum_reports_an_error_a_formula_just_became() {
     // A `SUM` over a big column folds the stored values; a formula cell the band cannot price
     // (a fresh #DIV/0!) was skipped and the fold answered 0 instead of the error (the

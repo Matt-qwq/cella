@@ -645,10 +645,16 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   in `crates/xlsx/src/tests/roundtrip.rs`. The same soak found two more: `=XLOOKUP(F16,1:17,1:17)`
   reads back as `=@XLOOKUP(...)` (seed 178) — **fixed 12-08** as above; and
   `Grades!F1048576 =SUM(F1:F1048575)` is a number in memory and `#DIV/0!` after a reload (seed 134) —
-  still open, and the fold it goes through had a second defect now fixed: a settled fold answered 0
-  over a range holding a freshly computed error and, once it fell back, counted the cells before it
-  twice (pinned by `a_large_sum_reports_an_error_a_formula_just_became` and
-  `a_large_sum_does_not_count_a_settled_cell_twice`).
+  **fixed 12-08**: a formula the pass evaluates keeps its previous value in the store until results
+  are written back, and `PassHost::settled_in` accepted a cell whose slot already held a value as
+  "settled" — so a fold read the store and answered the number from before the edit while the cell
+  had become an error. A fold now runs only when the range holds no cell this pass evaluates.
+  Pinned by `a_stale_fold_does_not_skip_a_formula_the_same_pass_computed` (the soak's fourteen-step
+  shrink; red first: `Number(652.75)` against `#DIV/0!`). The same fold had two more defects fixed
+  on the way: it answered 0 over a range holding a freshly computed error and, once it fell back,
+  counted the cells before it twice (pinned by `a_large_sum_reports_an_error_a_formula_just_became`
+  and `a_large_sum_does_not_count_a_settled_cell_twice`). The 200 x 200 soak is clean: 0 invariant
+  failures, 301 s.
   The reader's heal exposed five more round-trip losses the old invariant could not see, because
   it compared the two stores' line maps rather than the lines the sheet means; the fuzz invariant
   now compares the effective line (hidden-ness plus height, style, outline, collapse) and those

@@ -810,20 +810,24 @@ impl PassHost<'_> {
     /// `Cell` a cell — 90 ms for a whole-column read, and a pass whose three aggregates each read
     /// one paid it three times.
     fn settled_in(&self, sheet: usize, range: RangeRef) -> bool {
+        // A cell this pass evaluates keeps its *previous* value in the store until the pass writes
+        // the results back at the end of the round, so a fold that reads the store may only run
+        // when the range holds no cell this pass evaluates — the store still answers with the value
+        // from before the edit (soak seed 134: a `SUM` over a column answered 652.75 while a
+        // formula in that column had just become `#DIV/0!`). A slot with a value has been computed
+        // in this very round, which is exactly the "settled" case this check used to accept.
         let cells = u64::from(range.height()) * u64::from(range.width());
         if cells <= self.trees.len() as u64 {
             for row in range.start.row..=range.end.row {
                 for col in range.start.col..=range.end.col {
-                    if let Some(slot) = self.trees.slot((sheet, CellRef::new(row, col)))
-                        && self.slot_value(slot).is_none()
-                    {
+                    if self.trees.slot((sheet, CellRef::new(row, col))).is_some() {
                         return false;
                     }
                 }
             }
             return true;
         }
-        self.trees.iter().all(|(slot, key)| key.0 != sheet || !range.contains(key.1) || self.slot_value(slot).is_some())
+        self.trees.iter().all(|(_, key)| key.0 != sheet || !range.contains(key.1))
     }
     /// Accumulates the run of chain formulas that starts at `k` (whose slot is `slot`), when `k`
     /// is one, and says whether it calculated `k`.
