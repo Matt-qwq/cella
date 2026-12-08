@@ -27,16 +27,21 @@ const PAD: f32 = 12.0;
 /// The band's height: the reference strip is 74 px, its content running from y 14 to y 64.
 pub(super) const BAND_H: f32 = PAD * 2.0 + ROW_H[0] + GAP + ROW_H[1];
 /// An icon-only cell: a 16 px glyph with room either side.
-const ICON_W: f32 = 22.0;
+const ICON_W: f32 = 21.0;
 /// The width of a caret drawn inside its cell.
 const CARET_W: f32 = 11.0;
 /// The caret segment of a split cell.
 const SPLIT_W: f32 = 14.0;
 /// The hairline between two groups, and the room either side of it.
 const SEP_W: f32 = 1.0;
-const SEP_GAP: f32 = 5.0;
+const SEP_GAP: f32 = 4.0;
 /// The label type size: the reference's labels are 11 px.
 const LABEL: f32 = 11.0;
+
+/// Every field-like control in the band is this tall, centred in its row: the font box, the size
+/// box and the style box used to take their row whole or shrink it by a pixel each, so the three
+/// sat at three heights in one line.
+pub(super) const CONTROL_H: f32 = 22.0;
 /// Space kept at both ends of the band.
 const EDGE: f32 = 6.0;
 
@@ -410,8 +415,8 @@ impl Group<'_, '_> {
         if c.kind == Kind::Field {
             let visuals = self.ui.style().visuals.clone();
             let looks = if hot { &visuals.widgets.hovered } else { &visuals.widgets.inactive };
-            let shape =
-                egui::epaint::RectShape::new(r.shrink2(vec2(0.0, 1.0)), looks.corner_radius, looks.weak_bg_fill, looks.bg_stroke, StrokeKind::Inside);
+            let r = Rect::from_center_size(r.center(), vec2(r.width(), CONTROL_H));
+            let shape = egui::epaint::RectShape::new(r, egui::CornerRadius::same(4), looks.weak_bg_fill, looks.bg_stroke, StrokeKind::Inside);
             self.ui.painter().add(shape);
             self.ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, c.label, theme::ui_font(12.5), colour);
             let chevron = Rect::from_center_size(pos2(r.right() - 11.0, r.center().y), vec2(10.0, 10.0));

@@ -236,19 +236,23 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
             }
         }
         let dec = lang.tr("Decrease Indent");
-        if g.cell(Cell::new(Icon::IndentDec, "home.decreaseIndent").tip(dec)).clicked() {
+        if g.cell(Cell::new(Icon::IndentDec, "home.decreaseIndent").row(1).tip(dec)).clicked() {
             act(app, "home.decreaseIndent", json!({}));
         }
         let inc = lang.tr("Increase Indent");
-        if g.cell(Cell::new(Icon::IndentInc, "home.increaseIndent").tip(inc)).clicked() {
+        if g.cell(Cell::new(Icon::IndentInc, "home.increaseIndent").row(1).tip(inc)).clicked() {
             act(app, "home.increaseIndent", json!({}));
         }
         let wrap_label = lang.tr("Wrap");
-        let wrap = g.cell(Cell::new(Icon::Wrap, "home.wrapText").label(wrap_label).on(st.align.wrap).tip("Wrap Text"));
+        // Icon with a tooltip, not icon + the word: on the second row the label pushed the whole
+        // band past the default 1440 px window in English, and "Wrap" repeated what the tooltip
+        // and the keytip already say.
+        let _ = &wrap_label;
+        let wrap = g.cell(Cell::new(Icon::Wrap, "home.wrapText").row(1).on(st.align.wrap).tip("Wrap Text"));
         if wrap.clicked() {
             act(app, "home.wrapText", json!({}));
         }
-        let orient = g.cell(Cell::new(Icon::Orientation, "home.orientation").caret().tip("Orientation"));
+        let orient = g.cell(Cell::new(Icon::Orientation, "home.orientation").row(1).caret().tip("Orientation"));
         let forced = invoke(app, "home.orientation");
         egui::Popup::menu(&orient).open_memory(popup_command(forced, orient.clicked())).show(|ui| {
             menu_items(
@@ -567,6 +571,8 @@ fn number_combo(app: &mut SheetApp, g: &mut Group, st: &Style) {
 /// outside 1 to 409), Escape or clicking away reverts; the arrow opens the standard sizes.
 fn size_box(app: &mut SheetApp, ui: &mut Ui, frame: Rect, current: &str) {
     let t = Tokens::get(ui.ctx());
+    // The same height and corner as every other field in the band (see `band::CONTROL_H`).
+    let frame = Rect::from_center_size(frame.center(), vec2(frame.width(), super::band::CONTROL_H));
     // Per host `Ui`: the same band is drawn again inside the » popup, and a fixed id would move
     // between layers (egui asserts on that, and two live text edits would share state).
     let field = ui.make_persistent_id("cella.font_size_box");
