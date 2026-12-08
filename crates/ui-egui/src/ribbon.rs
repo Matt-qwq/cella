@@ -221,9 +221,6 @@ fn title_galleys(
 
 /// Gap kept between the title and the controls beside it.
 const TITLE_GAP: f32 = 12.0;
-/// Room the » button and its backing strip take at the right end of an overflowed band.
-const MORE_W: f32 = 38.0;
-
 /// The widest the centred title may be without reaching the controls that end at `left_end` or
 /// start at `right_start`.
 fn title_max_width(center_x: f32, left_end: f32, right_start: f32) -> f32 {
@@ -321,59 +318,77 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
             ui.painter()
                 .line_segment([pos2(area.left(), area.bottom().floor()), pos2(area.right(), area.bottom().floor())], Stroke::new(1.0, t.separator));
             let tab = app.ui.ribbon_tab.clone();
-            // The band stops at whole cells: a cell that would cross the » zone is not painted at
-            // all, so a label is never sliced in half next to the button. Whether that zone exists
-            // is known only after the band has been measured, so it comes from the last frame —
-            // one frame of lag while the window is being dragged, and nothing else.
-            let overflow_key = egui::Id::new(("ribbon_overflow", tab.as_str()));
-            let last_overflowed: bool = ui.ctx().data(|d| d.get_temp(overflow_key).unwrap_or(false));
-            let limit = if last_overflowed { area.right() - MORE_W } else { f32::INFINITY };
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("ribbon_band_limit"), limit));
-            let mut overflowed = false;
+            // A band wider than the window scrolls sideways, the way WPS's does: every control
+            // keeps its size, the band is clipped at the edges, and a chevron on each side that
+            // has more content moves it by half a window. A `»` menu that re-laid the band out in
+            // a popup made the commands jump between two layouts; a scroll keeps one.
+            let scroll_key = egui::Id::new(("ribbon_scroll", tab.as_str()));
+            let mut offset: f32 = ui.ctx().data(|d| d.get_temp(scroll_key).unwrap_or(0.0));
+            let (mut content_w, mut view_w) = (0.0, 0.0);
             ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-                let out = egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-                    if flat_band(&tab) {
-                        tab_content(app, ui);
-                    } else {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-                            ui.add_space(4.0);
+                let out = egui::ScrollArea::horizontal()
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .horizontal_scroll_offset(offset)
+                    .show(ui, |ui| {
+                        if flat_band(&tab) {
                             tab_content(app, ui);
-                        });
-                    }
-                });
-                overflowed = out.content_size.x > out.inner_rect.width() + 1.0;
-            });
-            ui.ctx().data_mut(|d| d.insert_temp(overflow_key, overflowed));
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("ribbon_band_limit"), f32::INFINITY));
-            if overflowed {
-                // Sit beside the last cell that was drawn, so dropping a cell that would not fit
-                // leaves no empty stretch before the button.
-                let drawn = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::new("ribbon_band_end"))).unwrap_or(area.right());
-                let left = (drawn + 8.0).min(area.right() - 30.0).max(area.left());
-                let r = Rect::from_min_size(pos2(left, area.top() + 6.0), vec2(24.0, area.height() - 12.0));
-                // A backing strip so the last group's labels do not run under the button.
-                ui.painter().rect_filled(
-                    Rect::from_min_size(pos2(r.left() - 8.0, area.top() + 1.0), vec2(MORE_W, area.height() - 2.0)),
-                    9.0,
-                    t.window,
-                );
-                let more = ui.put(r, egui::Button::new(egui::RichText::new("»").size(17.0)).fill(t.window).stroke(Stroke::new(1.0, t.ribbon_border)));
-                more.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, app.ui.language.tr("More commands on this tab")));
-                let tip = app.ui.language.tr("More commands on this tab");
-                let more = more.on_hover_text(tip);
-
-                egui::Popup::menu(&more).show(|ui| {
-                    ui.set_max_width((area.width() - 48.0).max(360.0));
-                    ui.label(egui::RichText::new(app.ui.language.tr("All commands on this tab")).small().weak());
-                    egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = vec2(2.0, 6.0);
-                            tab_content(app, ui);
-                        });
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+                                ui.add_space(4.0);
+                                tab_content(app, ui);
+                            });
+                        }
                     });
-                });
+                content_w = out.content_size.x;
+                view_w = out.inner_rect.width();
+                // What the wheel or the trackpad did last frame is the offset this frame starts
+                // from, so the chevrons and the wheel never fight over it.
+                offset = out.state.offset.x;
+            });
+            let max = (content_w - view_w).max(0.0);
+            offset = offset.clamp(0.0, max);
+            if max > 1.0 {
+                let step = (view_w * 0.5).max(120.0);
+                let mut moved = false;
+                let chevron = |ui: &mut Ui, left: bool, offset: f32| -> Option<f32> {
+                    let w = 18.0;
+                    let r = Rect::from_min_size(
+                        pos2(if left { area.left() + 2.0 } else { area.right() - w - 2.0 }, area.top() + 4.0),
+                        vec2(w, area.height() - 8.0),
+                    );
+                    let resp = ui.interact(r, egui::Id::new(("ribbon_scroll_btn", tab.as_str(), left)), egui::Sense::click());
+                    let hint = if left { "Scroll the ribbon left" } else { "Scroll the ribbon right" };
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, app.ui.language.tr(hint)));
+                    let hovered = resp.hovered();
+                    ui.painter().rect_filled(r, 9.0, if hovered { t.hover } else { t.window });
+                    ui.painter().rect_stroke(r, 9.0, Stroke::new(1.0, t.ribbon_border), egui::StrokeKind::Inside);
+                    ui.painter().text(
+                        r.center(),
+                        Align2::CENTER_CENTER,
+                        if left { "\u{2039}" } else { "\u{203a}" },
+                        theme::ui_font(16.0),
+                        if hovered { t.text } else { t.text_dim },
+                    );
+                    resp.clicked().then(|| if left { (offset - step).max(0.0) } else { (offset + step).min(max) })
+                };
+                if offset > 0.5
+                    && let Some(next) = chevron(ui, true, offset)
+                {
+                    offset = next;
+                    moved = true;
+                }
+                if offset < max - 0.5
+                    && let Some(next) = chevron(ui, false, offset)
+                {
+                    offset = next;
+                    moved = true;
+                }
+                if moved {
+                    ui.ctx().request_repaint();
+                }
             }
+            ui.ctx().data_mut(|d| d.insert_temp(scroll_key, offset));
         });
 }
 

@@ -1,5 +1,6 @@
-//! The ribbon at the window sizes people actually run: the band fits, or the » button appears and
-//! lists the controls the band had to drop.
+//! The ribbon at the window sizes people actually run: a band wider than the window scrolls
+//! sideways with a chevron on the side that has more content, the way WPS's does, instead of
+//! re-laying the controls out in a `»` menu.
 //!
 //! A UI change that widens the band (another label, another group) has to fail here rather than in
 //! a screenshot taken on one machine at one size. The Chinese catalogue is the shipped interface
@@ -13,8 +14,9 @@ use egui_kittest::kittest::Queryable;
 
 type Harness = egui_kittest::Harness<'static, SheetApp>;
 
-/// The accessible name the overflow button gives itself (ribbon.rs).
-const MORE: &str = "More commands on this tab";
+/// The accessible names the band's scroll chevrons give themselves (ribbon.rs).
+const RIGHT: &str = "Scroll the ribbon right";
+const LEFT: &str = "Scroll the ribbon left";
 
 fn harness(w: f32, h: f32, language: Language) -> Harness {
     let mut session = Session::new();
@@ -37,39 +39,32 @@ fn harness(w: f32, h: f32, language: Language) -> Harness {
     harness
 }
 
-/// The last group's first control, in the language's own words: it is on a wide band and in the »
-/// menu on a narrow one. The accessible name is the tooltip, which is `Freeze Panes`.
-fn tail(language: Language) -> &'static str {
-    match language {
-        Language::Zh => "冻结窗格",
-        Language::En => "Freeze Panes",
-    }
-}
-
 #[test]
-fn a_band_that_does_not_fit_offers_the_overflow_button() {
+fn a_band_that_does_not_fit_scrolls_sideways() {
     for (w, h) in [(640.0, 480.0), (800.0, 600.0), (1024.0, 640.0), (1280.0, 720.0)] {
         let harness = harness(w, h, Language::En);
-        assert!(harness.query_by_label(MORE).is_some(), "{w}x{h}: the band is wider than the window, so » must be shown");
-        assert!(harness.query_by_label(tail(Language::En)).is_none(), "{w}x{h}: the last group is dropped from the band");
+        assert!(harness.query_by_label(RIGHT).is_some(), "{w}x{h}: the band is wider than the window, so it scrolls right");
+        assert!(harness.query_by_label(LEFT).is_none(), "{w}x{h}: nothing is scrolled away yet, so there is no left chevron");
     }
 }
 
 #[test]
-fn the_overflow_button_lists_what_the_band_dropped() {
+fn the_chevron_scrolls_the_band() {
     let mut harness = harness(640.0, 480.0, Language::En);
-    assert!(harness.query_by_label(tail(Language::En)).is_none(), "the last group does not fit at 640 px");
-    harness.get_by_label(MORE).click();
-    harness.run_steps(4);
-    assert!(harness.query_by_label(tail(Language::En)).is_some(), "the » menu holds the controls that did not fit");
+    harness.get_by_label(RIGHT).click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label(LEFT).is_some(), "after scrolling right there is content to the left, so the left chevron appears");
+    harness.get_by_label(LEFT).click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label(LEFT).is_none(), "scrolling back to the start takes the left chevron away");
 }
 
 #[test]
 fn a_wide_window_keeps_the_whole_band() {
     for (w, h) in [(1440.0, 900.0), (1920.0, 1080.0), (2560.0, 1440.0), (3440.0, 1440.0)] {
         let harness = harness(w, h, Language::En);
-        assert!(harness.query_by_label(MORE).is_none(), "{w}x{h}: the band fits, so there is no » button");
-        assert!(harness.query_by_label(tail(Language::En)).is_some(), "{w}x{h}: the last group is on the band");
+        assert!(harness.query_by_label(RIGHT).is_none(), "{w}x{h}: the band fits, so there is nothing to scroll");
+        assert!(harness.query_by_label(LEFT).is_none(), "{w}x{h}: and nothing is scrolled away");
     }
 }
 
@@ -78,6 +73,6 @@ fn the_chinese_band_fits_the_default_window() {
     // The shipped Chinese interface is narrower than the English one: it still fits 1440 px, which
     // is the window the app opens at.
     let harness = harness(1440.0, 900.0, Language::Zh);
-    assert!(harness.query_by_label("本标签页的更多命令").is_none(), "1440 px: the Chinese band fits, so there is no » button");
-    assert!(harness.query_by_label(tail(Language::Zh)).is_some(), "1440 px: the last group is on the band");
+    assert!(harness.query_by_label("向右滚动功能区").is_none(), "1440 px: the Chinese band fits, so it does not scroll");
+    assert!(harness.query_by_label("向左滚动功能区").is_none(), "1440 px: and nothing is scrolled away");
 }

@@ -3,6 +3,8 @@
 pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
         "Paste" => "粘贴",
+        "Scroll the ribbon left" => "向左滚动功能区",
+        "Scroll the ribbon right" => "向右滚动功能区",
         "Paste Values" => "粘贴值",
         "Paste Formulas" => "粘贴公式",
         "Paste Formatting" => "粘贴格式",
