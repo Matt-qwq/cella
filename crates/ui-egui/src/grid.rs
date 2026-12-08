@@ -1306,9 +1306,11 @@ pub(crate) fn horizontal_scrollbar(app: &mut SheetApp, ui: &mut egui::Ui, track:
     // A right-to-left sheet scrolls towards the left, so its thumb starts at the right end.
     let dir = if geo.rtl { -1.0 } else { 1.0 };
     let thumb_left = if geo.rtl { track.right() - thumb_w - offset } else { track.left() + offset };
-    let thumb = Rect::from_min_size(pos2(thumb_left, track.top() + 3.0), vec2(thumb_w, (track.height() - 6.0).max(0.0)));
+    // A 6 px thumb, centred: the sheet tab bar is a quiet strip, and a full-height bar reads as
+    // a second panel edge.
+    let thumb = Rect::from_min_size(pos2(thumb_left, track.center().y - 3.0), vec2(thumb_w, 6.0));
     ui.painter().rect_filled(track, 0.0, t.tab_bar);
-    ui.painter().rect_filled(thumb, 4.0, if resp.hovered() || resp.dragged() { t.text_dim } else { t.text_disabled });
+    ui.painter().rect_filled(thumb, 3.0, if resp.hovered() || resp.dragged() { t.text_dim } else { t.header_line });
     let mut next = scroll;
     if resp.dragged() && travel > 0.0 {
         next += dir * resp.drag_delta().x / travel * extent;

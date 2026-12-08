@@ -260,7 +260,9 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
             let tabs_rect = Rect::from_min_size(ui.cursor().min, vec2(row_w, TABS_H - 2.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(tabs_rect), |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
+                    // A 6 px gap between tabs, 12 px inside each: the strip reads as a row of
+                    // words with air between them, not as one long run.
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     ui.add_space(8.0);
                     if app.chrome.file_tab {
                         file_menu(app, ui);
@@ -274,9 +276,9 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                         let font = theme::ui_font(13.5);
                         let label = app.ui.language.tr(tab);
                         let tw = ui.painter().layout_no_wrap(label.to_string(), font.clone(), t.text).size().x;
-                        let (r, resp) = ui.allocate_exact_size(vec2(tw + 22.0, 30.0), Sense::click());
+                        let (r, resp) = ui.allocate_exact_size(vec2(tw + 24.0, 30.0), Sense::click());
                         if resp.hovered() && !active {
-                            ui.painter().rect_filled(r.shrink2(vec2(2.0, 4.0)), 5.0, t.hover);
+                            ui.painter().rect_filled(r.shrink2(vec2(0.0, 4.0)), 5.0, t.hover);
                         }
                         let color = if contextual {
                             t.accent
@@ -287,8 +289,10 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                         };
                         ui.painter().text(r.center(), Align2::CENTER_CENTER, label, if active { theme::ui_bold(13.5) } else { font }, color);
                         if active {
-                            let ul = Rect::from_center_size(pos2(r.center().x, r.bottom() - 3.0), vec2(tw.clamp(20.0, 40.0), 3.0));
-                            ui.painter().rect_filled(ul, 1.5, t.accent);
+                            // A 2 px rule under the word, the width of the word plus 6: a
+                            // marker, not a block.
+                            let ul = Rect::from_center_size(pos2(r.center().x, r.bottom() - 4.0), vec2(tw + 6.0, 2.0));
+                            ui.painter().rect_filled(ul, 1.0, t.accent);
                         }
                         if resp.clicked() {
                             if active && !collapsed {

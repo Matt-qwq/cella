@@ -214,7 +214,7 @@ impl<'a> Band<'a> {
             let line = x + SEP_GAP;
             let top = self.origin.y + PAD + 2.0;
             let bottom = self.origin.y + PAD + ROW_H[0] + GAP + ROW_H[1] - 2.0;
-            self.ui.painter().line_segment([pos2(line, top), pos2(line, bottom)], Stroke::new(SEP_W, t.ribbon_border));
+            self.ui.painter().line_segment([pos2(line, top), pos2(line, bottom)], Stroke::new(SEP_W, t.separator));
             x = line + SEP_W + SEP_GAP;
         }
         let limit = self.limit;

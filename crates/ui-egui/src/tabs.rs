@@ -540,7 +540,8 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                     // Accessibility: the issue count, opening the same Check Accessibility dialog
                     // the Review tab does (Excel shows this entry in its status bar too).
                     let (label, issues) = accessibility_status(app);
-                    let color = if issues == 0 { t.text_dim } else { t.danger };
+                    // The count is a hint, not an error: red belongs to things that block a save.
+                    let color = if issues == 0 { t.text_dim } else { t.text };
                     let entry = egui::Button::new(egui::RichText::new(label).font(theme::ui_font(12.5)).color(color)).frame(false);
                     if ui.add(entry).on_hover_text(app.ui.language.tr("Check Accessibility")).clicked() {
                         app.open_dialog("accessibility", json!({}));
