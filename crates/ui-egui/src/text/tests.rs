@@ -597,12 +597,13 @@ fn numbers_need_no_shaping_even_in_a_right_to_left_paragraph() {
     // A plain left-to-right sheet still takes the unshaped fast path for all of them.
     assert!(!needs_shaping("1-2", Direction::Auto));
 }
-/// A CJK line's galley is taller than the Latin one's -- egui takes the box from the fallback face
-/// -- but the baseline it is drawn on comes from the cell's own font, so a Latin and a CJK line of
-/// the same font land on the same baseline. That is what Excel does: 11 pt 宋体 and 11 pt Calibri
-/// autofit to the same 15 pt row (measured in Excel 16 and WPS on 2026-12-02).
+/// A cell's line is placed by its **ink**, not by the cell font's ascent and descent and not by
+/// the galley's box. A CJK face puts its ink *above* the box the Latin font sized (13 px over a
+/// baseline the Latin box had 11 px over), so box- or baseline-placing left Chinese text touching
+/// the top of the row and clipped in a short one. Both lines' ink now ends on the same bottom edge,
+/// which is what WPS shows.
 #[test]
-fn a_cjk_line_and_a_latin_line_share_the_baseline_of_the_cell_font() {
+fn a_cjk_line_and_a_latin_line_sit_in_the_same_box() {
     use cella_engine::model::VAlign;
     // The same two calls the app makes at start: discover the installed faces, then install the
     // families that chain them.
@@ -625,16 +626,20 @@ fn a_cjk_line_and_a_latin_line_share_the_baseline_of_the_cell_font() {
     // epaint rounds a row to whole pixels, so the two may differ by a fraction of one.
     assert!((cjk.height() - latin.height()).abs() < 0.5, "one row height for both scripts: {} vs {}", cjk.height(), latin.height());
     assert!((cjk.height() - cell_h).abs() < 0.5, "and it is the cell font's box: {} vs {cell_h}", cjk.height());
-    let (asc, desc) = font_metrics(&ctx, &font);
     let rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(120.0, 20.0));
+    let bottom = rect.bottom() - 0.5;
     let place = |line: &Line| {
-        let baseline = galley_baseline(&line.galley);
-        crate::grid::cell_text_y(VAlign::Bottom, rect, baseline, asc, desc, 1.0) + baseline
+        let ink = galley_ink(&line.galley);
+        let y = crate::grid::cell_text_y(VAlign::Bottom, rect, ink, 1.0);
+        (y + ink.1, y + galley_baseline(&line.galley))
     };
-    let (a, b) = (place(&latin), place(&cjk));
-    assert!((a - b).abs() < 0.5, "the same baseline for both scripts: {a} vs {b}");
-    assert!((a - (rect.bottom() - 0.5 - desc)).abs() < 0.5, "and it is the bottom edge minus the descent: {a}");
+    let (ink_bottom_latin, b_latin) = place(&latin);
+    let (ink_bottom_cjk, b_cjk) = place(&cjk);
+    assert!((ink_bottom_latin - bottom).abs() < 0.5, "the Latin ink ends at the bottom edge: {ink_bottom_latin}");
+    assert!((ink_bottom_cjk - bottom).abs() < 0.5, "and so does the CJK one: {ink_bottom_cjk}");
+    assert!(b_cjk >= b_latin - 0.5, "the CJK baseline sits no higher than the Latin one: {b_cjk} vs {b_latin}");
 }
+
 /// A wrapped CJK paragraph spaces its lines by the cell font's row height, the same box a Latin
 /// paragraph gets. epaint would otherwise take the row from the fallback face, and a Chinese
 /// paragraph would be ~40 % airier than the same text in Excel.

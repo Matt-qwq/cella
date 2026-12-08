@@ -1346,20 +1346,22 @@ pub(crate) fn wrapped_cell_text_y(valign: VAlign, rect: Rect, gh: f32, z: f32) -
     }
 }
 
-pub(crate) fn cell_text_y(valign: VAlign, rect: Rect, baseline_in_galley: f32, asc: f32, desc: f32, z: f32) -> f32 {
+/// Where the top of an unwrapped line goes in a cell: the line's **ink box** is placed, not its
+/// box and not the cell font's ascent/descent.
+///
+/// The galley box is the cell font's line and the ink can leave it — a CJK fallback face puts its
+/// ink 13 px over a baseline the Latin box had 11 px over, so `身` starts 2 px above the box's top.
+/// Aligning the box (or the cell font's baseline) therefore left Chinese text touching the top of
+/// the cell, and clipped in a short row; WPS centres what it draws, and so does this now.
+pub(crate) fn cell_text_y(valign: VAlign, rect: Rect, ink: (f32, f32), z: f32) -> f32 {
     let pad_top = 1.0 * z;
     let pad_bottom = 0.5 * z;
-    // The baseline is placed from the *cell font's* ascent and descent, not from the tallest face
-    // the line happened to use. Excel lays a row out that way: 11 pt 宋体 and 11 pt Calibri autofit
-    // to the same 15 pt row. egui's galley instead takes its box from the fallback face when a CJK
-    // run is in it (21-22 px against a 20 px row at 11 pt), so the old code -- and any code that
-    // trusted the galley's height -- put such a line high in the row and clipped it in a short one.
-    let baseline = match valign {
-        VAlign::Top => rect.top() + pad_top + asc,
-        VAlign::Center | VAlign::Justify | VAlign::Distributed => rect.center().y + (asc - desc) / 2.0,
-        VAlign::Bottom => rect.bottom() - pad_bottom - desc,
-    };
-    baseline - baseline_in_galley
+    let (ink_top, ink_bottom) = ink;
+    match valign {
+        VAlign::Top => rect.top() + pad_top - ink_top,
+        VAlign::Center | VAlign::Justify | VAlign::Distributed => rect.center().y - (ink_top + ink_bottom) / 2.0,
+        VAlign::Bottom => rect.bottom() - pad_bottom - ink_bottom,
+    }
 }
 
 /// Where to put a `TextShape` holding a galley of `size` turned by `angle` (egui radians, so
@@ -1822,10 +1824,10 @@ pub(crate) fn paint_quadrant(
             _ => text_left + pad + indent,
         };
         let gh = line.height();
-        // The line's baseline as the layout put it inside the galley, and the cell font's own box.
+        // The baseline inside the galley (subpixel text and the underline need it); where the line
+        // *ink* goes is the alignment's business, not the cell font's.
         let baseline_in_galley = crate::text::galley_baseline(&line.galley);
-        let (asc, desc) = crate::text::font_metrics(p.ctx(), &font);
-        let y = cell_text_y(st.align.v, *rect, baseline_in_galley, asc, desc, z);
+        let y = cell_text_y(st.align.v, *rect, crate::text::galley_ink(&line.galley), z);
         let cp = p.with_clip_rect(clip.intersect(p.clip_rect()));
         if rotated {
             let angle = -(st.align.rotation as f32).to_radians();
@@ -5272,24 +5274,42 @@ mod tests {
     #[test]
     fn cell_text_y_moves_monotonically_in_standard_and_tall_rows() {
         let rect_std = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 20.0));
-        let (baseline, asc, desc, z) = (14.0, 12.0, 3.0, 1.0);
+        let (ink, z) = ((2.0, 13.0), 1.0);
 
-        let y_top_std = cell_text_y(VAlign::Top, rect_std, baseline, asc, desc, z);
-        let y_center_std = cell_text_y(VAlign::Center, rect_std, baseline, asc, desc, z);
-        let y_bottom_std = cell_text_y(VAlign::Bottom, rect_std, baseline, asc, desc, z);
+        let y_top_std = cell_text_y(VAlign::Top, rect_std, ink, z);
+        let y_center_std = cell_text_y(VAlign::Center, rect_std, ink, z);
+        let y_bottom_std = cell_text_y(VAlign::Bottom, rect_std, ink, z);
 
         assert!(y_top_std < y_center_std, "Top ({y_top_std}) must be higher than Center ({y_center_std})");
         assert!(y_center_std < y_bottom_std, "Center ({y_center_std}) must be higher than Bottom ({y_bottom_std})");
 
         // A tall row moves Bottom down and leaves Top where it was.
         let rect_tall = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 40.0));
-        let y_top_tall = cell_text_y(VAlign::Top, rect_tall, baseline, asc, desc, z);
-        let y_center_tall = cell_text_y(VAlign::Center, rect_tall, baseline, asc, desc, z);
-        let y_bottom_tall = cell_text_y(VAlign::Bottom, rect_tall, baseline, asc, desc, z);
+        let y_top_tall = cell_text_y(VAlign::Top, rect_tall, ink, z);
+        let y_center_tall = cell_text_y(VAlign::Center, rect_tall, ink, z);
+        let y_bottom_tall = cell_text_y(VAlign::Bottom, rect_tall, ink, z);
 
         assert!((y_top_tall - y_top_std).abs() < 0.01, "Top does not move with the row");
         assert!(y_center_tall > y_center_std && y_bottom_tall > y_bottom_std, "the rest do");
         assert!(y_top_tall < y_center_tall && y_center_tall < y_bottom_tall);
+    }
+
+    /// The ink is what gets centred: a line whose ink reaches above its galley (a CJK face) still
+    /// sits inside the row, and one taller than the row is clipped the same amount top and bottom.
+    #[test]
+    fn cell_text_y_centres_the_ink_not_the_box() {
+        let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 20.0));
+        // `身` in a Calibri 11 cell: the glyph's ink runs from 2 px above the box to 13 px down.
+        let y = cell_text_y(VAlign::Center, rect, (-2.0, 13.0), 1.0);
+        let top_gap = y + (-2.0) - rect.top();
+        let bottom_gap = rect.bottom() - (y + 13.0);
+        assert!(top_gap >= 0.0 && bottom_gap >= 0.0, "the ink stays inside the row: {top_gap} / {bottom_gap}");
+        assert!((top_gap - bottom_gap).abs() < 0.01, "and is centred: {top_gap} vs {bottom_gap}");
+        // Taller than the row: clipped symmetrically rather than at the top alone.
+        let y = cell_text_y(VAlign::Center, rect, (-2.0, 18.0), 1.0);
+        let top_gap = y + (-2.0) - rect.top();
+        let bottom_gap = rect.bottom() - (y + 18.0);
+        assert!((top_gap - bottom_gap).abs() < 0.01, "symmetrical clipping: {top_gap} vs {bottom_gap}");
     }
 
     #[test]
@@ -5309,26 +5329,6 @@ mod tests {
         let gh_overflow = 60.0;
         let y_top_ovf = wrapped_cell_text_y(VAlign::Top, rect, gh_overflow, z);
         assert!(y_top_ovf >= rect.top());
-    }
-
-    /// The baseline is placed from the cell font's ascent and descent, so a line drawn with a
-    /// taller fallback face (a CJK one) lands on the same baseline as the Latin one. The galley's
-    /// own height no longer moves the text: its baseline offset is what is subtracted.
-    #[test]
-    fn cell_text_y_puts_the_baseline_where_the_cell_font_says() {
-        let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 20.0));
-        let (asc, desc, z) = (12.0, 3.0, 1.0);
-        // A Latin line's galley puts its baseline 12 px down; a CJK line's, 16 px down (taller box).
-        let latin = cell_text_y(VAlign::Bottom, rect, 12.0, asc, desc, z);
-        let cjk = cell_text_y(VAlign::Bottom, rect, 16.0, asc, desc, z);
-        assert!((latin + 12.0 - (rect.bottom() - 0.5 - desc)).abs() < 0.01, "the Latin baseline ends at the bottom edge: {}", latin + 12.0);
-        assert!((cjk + 16.0 - (rect.bottom() - 0.5 - desc)).abs() < 0.01, "and so does the CJK one: {}", cjk + 16.0);
-        assert!(cjk < latin, "the taller box starts higher, got {cjk} vs {latin}");
-
-        let top = cell_text_y(VAlign::Top, rect, 12.0, asc, desc, z);
-        assert!((top + 12.0 - (rect.top() + 1.0 + asc)).abs() < 0.01, "Top puts the ascent below the edge: {}", top + 12.0);
-        let center = cell_text_y(VAlign::Center, rect, 12.0, asc, desc, z);
-        assert!((center + 12.0 - (rect.center().y + (asc - desc) / 2.0)).abs() < 0.01, "Center centres the box: {}", center + 12.0);
     }
 
     #[test]

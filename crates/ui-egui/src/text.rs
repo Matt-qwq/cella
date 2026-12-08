@@ -313,6 +313,26 @@ fn cell_job(text: &str, font: &FontId, color: Color32, line_height: f32) -> egui
 
 /// The baseline's position inside a laid-out galley, in points: the first row's offset plus the
 /// first glyph's baseline. Zero for a galley with no glyph at all.
+/// The ink box of a line, `(top, bottom)`, in the galley's own coordinates: the first pixel the
+/// glyphs touch and the last one they leave.
+///
+/// A glyph may reach **above** its galley's box: a CJK face puts its ink 13 px over a baseline the
+/// Latin box had 11 px over, so `身` starts 2 px above the top of a box that is only 17.9 px tall.
+/// Placing a line by its box therefore leaves those glyphs at, or past, the top of the cell —
+/// placing it by this box centres what is actually drawn.
+pub fn galley_ink(galley: &Galley) -> (f32, f32) {
+    let mut top = f32::INFINITY;
+    let mut bottom = f32::NEG_INFINITY;
+    for row in &galley.rows {
+        for g in &row.glyphs {
+            let t = row.pos.y + g.pos.y + g.uv_rect.offset.y;
+            top = top.min(t);
+            bottom = bottom.max(t + g.uv_rect.size.y);
+        }
+    }
+    if top.is_finite() && bottom >= top { (top, bottom) } else { (0.0, galley.size().y) }
+}
+
 pub fn galley_baseline(galley: &Galley) -> f32 {
     galley.rows.first().map_or(0.0, |row| row.pos.y + row.glyphs.first().map_or(0.0, |g| g.pos.y))
 }
