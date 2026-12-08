@@ -5,12 +5,39 @@ use serde_json::json;
 
 use crate::SheetApp;
 use crate::theme;
+use egui::vec2;
+
+/// One row of a list in a dialog: the label at the left, a full-width hover and, when selected,
+/// the accent's soft fill with its dark ink. `Button::selectable` centres its text and fills the
+/// whole row in the accent, which reads as a pressed button rather than a list selection.
+fn list_row(ui: &mut egui::Ui, selected: bool, label: &str) -> bool {
+    let t = theme::Tokens::get(ui.ctx());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), egui::Sense::click());
+    if selected {
+        ui.painter().rect_filled(rect.shrink2(vec2(0.0, 1.0)), 4.0, t.accent_soft);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect.shrink2(vec2(0.0, 1.0)), 4.0, t.hover);
+    }
+    ui.painter().text(
+        egui::pos2(rect.left() + 8.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        theme::ui_font(13.0),
+        if selected { t.accent_dark } else { t.text },
+    );
+    let info = label.to_string();
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, info.clone()));
+    resp.clicked()
+}
 
 pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool) {
     // `d.tab` stays the English name (it is what `open_dialog` and tests pass); only the drawn
     // labels are translated. The Fill tab is keyed by context: the Alignment tab's "Fill" is a
     // different word in some languages.
     let lang = app.ui.language;
+    // Tabs as words with an accent rule under the current one: the same marker the ribbon uses,
+    // rather than a row of chips that read as buttons.
+    let t = theme::Tokens::get(ui.ctx());
     ui.horizontal(|ui| {
         for (tab, key) in [
             ("Number", "Number"),
@@ -20,7 +47,25 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
             ("Fill", "Format Cells|Fill"),
             ("Protection", "Protection"),
         ] {
-            if ui.selectable_label(d.tab == tab, lang.tr(key)).clicked() {
+            let label = lang.tr(key);
+            let galley = ui.painter().layout_no_wrap(label.to_string(), theme::ui_font(13.0), t.text);
+            let (r, resp) = ui.allocate_exact_size(vec2(galley.size().x + 16.0, 28.0), egui::Sense::click());
+            if resp.hovered() && d.tab != tab {
+                ui.painter().rect_filled(r.shrink2(vec2(0.0, 2.0)), 5.0, t.hover);
+            }
+            let active = d.tab == tab;
+            let colour = if active { t.text } else { t.text_dim };
+            let font = if active { theme::ui_bold(13.0) } else { theme::ui_font(13.0) };
+            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, label, font, colour);
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, label.to_string()));
+            if active {
+                ui.painter().rect_filled(
+                    egui::Rect::from_center_size(egui::pos2(r.center().x, r.bottom() - 3.0), vec2(galley.size().x + 6.0, 2.0)),
+                    1.0,
+                    t.accent,
+                );
+            }
+            if resp.clicked() {
                 d.tab = tab.to_string();
             }
         }
@@ -33,11 +78,12 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
             let mut code = st.num_fmt.as_str().to_string();
             ui.columns(2, |cols| {
                 cols[0].label(egui::RichText::new(lang.tr("Category:")).strong());
+                cols[0].spacing_mut().interact_size.y = 20.0;
                 for name in
                     ["General", "Number", "Currency", "Accounting", "Short Date", "Long Date", "Time", "Percentage", "Fraction", "Scientific", "Text"]
                 {
                     let c = cella_engine::cmd::format::format_code_for(name).to_string();
-                    if cols[0].selectable_label(code == c, lang.tr(name)).clicked() {
+                    if list_row(&mut cols[0], code == c, lang.tr(name)) {
                         code = c;
                     }
                 }
@@ -48,28 +94,31 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                 cols[1].add_space(8.0);
                 cols[1].label(lang.tr("Type (custom format code):"));
                 cols[1].text_edit_singleline(&mut code);
-                for c in [
-                    "0",
-                    "0.00",
-                    "#,##0",
-                    "#,##0.00",
-                    "#,##0;[Red]-#,##0",
-                    "0%",
-                    "0.00%",
-                    "0.00E+00",
-                    "# ?/?",
-                    "m/d/yyyy",
-                    "d-mmm-yy",
-                    "mmmm d, yyyy",
-                    "h:mm AM/PM",
-                    "h:mm:ss",
-                    "[h]:mm:ss",
-                    "@",
-                ] {
-                    if cols[1].small_button(c).clicked() {
-                        code = c.to_string();
+                cols[1].spacing_mut().interact_size.y = 20.0;
+                egui::ScrollArea::vertical().max_height(230.0).auto_shrink([false, true]).show(&mut cols[1], |ui| {
+                    for c in [
+                        "0",
+                        "0.00",
+                        "#,##0",
+                        "#,##0.00",
+                        "#,##0;[Red]-#,##0",
+                        "0%",
+                        "0.00%",
+                        "0.00E+00",
+                        "# ?/?",
+                        "m/d/yyyy",
+                        "d-mmm-yy",
+                        "mmmm d, yyyy",
+                        "h:mm AM/PM",
+                        "h:mm:ss",
+                        "[h]:mm:ss",
+                        "@",
+                    ] {
+                        if list_row(ui, code == c, c) {
+                            code = c.to_string();
+                        }
                     }
-                }
+                });
             });
             st.num_fmt = cella_engine::model::NumFmt::new(&code);
         }

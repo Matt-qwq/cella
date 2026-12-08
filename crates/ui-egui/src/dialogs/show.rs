@@ -148,15 +148,29 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
         "pasteSpecial" => 480.0,
         _ => 380.0,
     };
-    let window = egui::Window::new(app.ui.language.tr(&d.title))
+    let t = crate::theme::Tokens::get(ctx);
+    // The dialog's own surface: the app's window colour, a 10 px corner, a hairline border and a
+    // shadow with an offset, so it sits above the sheet instead of looking pasted on it.
+    let frame = egui::Frame::window(&ctx.style_of(egui::Theme::Light))
+        .fill(t.menu_bg)
+        .stroke(egui::Stroke::new(1.0, t.separator))
+        .corner_radius(10.0)
+        .inner_margin(egui::Margin::same(14))
+        .shadow(egui::epaint::Shadow { offset: [0, 12], blur: 32, spread: 0, color: t.shadow });
+    let window = egui::Window::new(egui::RichText::new(app.ui.language.tr(&d.title)).size(15.0).strong())
         .id(egui::Id::new("dialog").with(&d.name))
+        .frame(frame)
+        // The header is drawn below, in the app's own type and surface: egui's title bar carries
+        // its own grey strip, which read as a second product pasted into this one.
+        .title_bar(false)
+        // Without a title bar egui only moves the window from a drag area it knows about.
+        .drag_area(egui::WindowDrag::Anywhere)
         .collapsible(false)
         .resizable(false)
         .default_width(width)
         // A default position, not an anchor: egui anchors can't be dragged, and dialogs move by their title bar.
         .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(ctx.content_rect().center() + vec2(0.0, -40.0))
-        .open(&mut win_open);
+        .default_pos(ctx.content_rect().center() + vec2(0.0, -40.0));
     let window = match d.name.as_str() {
         "insertPicture" => window.default_height(240.0),
         "advancedFilter" => window.default_height(0.0),
@@ -164,6 +178,40 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
     };
     window.show(ctx, |ui| {
         ui.set_min_width(width - 20.0);
+        // Header: title at the left, ✕ at the right, a hairline under both; dragging it moves the
+        // window, the job egui's title bar did.
+        {
+            let t = crate::theme::Tokens::get(ui.ctx());
+            // Click only: the window's own drag area handles moving it, and a drag sense here would
+            // swallow that gesture.
+            let (rect, drag) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), egui::Sense::click());
+            if drag.double_clicked() {
+                let max = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
+            }
+            ui.painter().text(
+                rect.left_center() + vec2(0.0, -2.0),
+                egui::Align2::LEFT_CENTER,
+                app.ui.language.tr(&d.title),
+                crate::theme::ui_bold(15.0),
+                t.text,
+            );
+            let close_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - 11.0, rect.center().y - 2.0), vec2(22.0, 22.0));
+            let close = ui.interact(close_rect, ui.id().with("dialog_close"), egui::Sense::click());
+            let close_label = crate::i18n::current(ui.ctx()).tr("Close");
+            close.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, close_label));
+            let c = if close.hovered() { t.text } else { t.text_dim };
+            if close.hovered() {
+                ui.painter().rect_filled(close_rect, 5.0, t.hover);
+            }
+            crate::icons::paint(ui.painter(), close_rect.shrink(4.0), crate::icons::Icon::Close, c);
+            if close.clicked() {
+                win_open = false;
+            }
+            let line = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.bottom() - 1.0), vec2(rect.width(), 1.0));
+            ui.painter().rect_filled(line, 0.0, t.separator);
+            ui.add_space(8.0);
+        }
         match d.name.as_str() {
             "formatCells" => format_cells(app, ui, &mut d, &mut confirm),
             "dataValidation" => data_validation_form(ui, &mut d, &mut confirm, &mut open),
@@ -473,20 +521,34 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
 }
 
 pub(super) fn ok_cancel(ui: &mut egui::Ui, confirm: &mut bool, open: &mut bool) {
-    ui.add_space(8.0);
+    ui.add_space(12.0);
     // A row as tall as the buttons: a right-to-left layout straight in the window takes all the
     // height it is offered, which stretched every form dialog to the screen's height.
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let lang = crate::i18n::current(ui.ctx());
+            let t = crate::theme::Tokens::get(ui.ctx());
+            // One pair of buttons for every dialog: OK filled in the accent, Cancel a ghost beside
+            // it, both 28 px tall with the same 6 px corner.
             let ok = ui.add(
-                egui::Button::new(egui::RichText::new(format!("   {}   ", lang.tr("OK"))).color(Color32::WHITE))
-                    .fill(crate::theme::Tokens::get(ui.ctx()).accent),
+                egui::Button::new(egui::RichText::new(lang.tr("OK")).size(13.0).color(Color32::WHITE))
+                    .fill(t.accent)
+                    .stroke(egui::Stroke::NONE)
+                    .corner_radius(6.0)
+                    .min_size(vec2(72.0, 28.0)),
             );
             if ok.clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
                 *confirm = true;
             }
-            if ui.button(format!(" {} ", lang.tr("Cancel"))).clicked() {
+            ui.add_space(8.0);
+            let cancel = ui.add(
+                egui::Button::new(egui::RichText::new(lang.tr("Cancel")).size(13.0).color(t.text))
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(egui::Stroke::new(1.0, t.input_border))
+                    .corner_radius(6.0)
+                    .min_size(vec2(72.0, 28.0)),
+            );
+            if cancel.clicked() {
                 *open = false;
             }
         })

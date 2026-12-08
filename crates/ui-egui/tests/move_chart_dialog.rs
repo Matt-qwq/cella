@@ -98,7 +98,7 @@ fn a_floating_chart_moves_onto_a_new_chart_sheet_with_the_name_the_dialog_holds(
     h.get_by_label("New sheet").click();
     h.run_steps(2);
     assert_eq!(h.state().dialog.as_ref().unwrap().command, Some("chart.moveToSheet"));
-    h.get_by_label("   OK   ").click();
+    h.get_by_label("OK").click();
     h.run_steps(4);
     assert!(h.state().dialog.is_none(), "OK closes the dialog");
     let wb = &h.state().session.doc().unwrap().wb;
@@ -124,7 +124,7 @@ fn a_chart_sheets_chart_goes_back_onto_the_chosen_worksheet_as_an_object() {
     // The dropdown offers worksheets only: the chart sheet that is going away is not on it.
     assert_eq!(dialog_values(&h)["sheets"], json!(["Sheet1", "Notes"]));
     control(&mut h, "ui.dialog.set", json!({"field": "sheet", "value": "Notes"}));
-    h.get_by_label("   OK   ").click();
+    h.get_by_label("OK").click();
     h.run_steps(4);
     assert!(h.state().dialog.is_none(), "OK closes the dialog");
     let wb = &h.state().session.doc().unwrap().wb;
@@ -162,7 +162,7 @@ fn a_name_another_sheet_has_is_refused_inline_and_ok_changes_nothing() {
     assert_eq!(h.state().dialog.as_ref().unwrap().values["name"], json!("Notes"));
     assert!(h.query_by_label_contains("already taken").is_some(), "the refusal is shown in the dialog");
     // OK is disabled, so the click leaves the workbook alone and the dialog open to be fixed.
-    h.get_by_label("   OK   ").click();
+    h.get_by_label("OK").click();
     h.run_steps(4);
     assert!(h.state().dialog.is_some(), "the dialog stays open");
     let wb = &h.state().session.doc().unwrap().wb;
@@ -179,7 +179,7 @@ fn a_choice_the_chart_cannot_make_shows_the_engine_message_and_keeps_the_dialog(
     // come back, so the engine refuses and the dialog stays open to pick the other choice.
     h.get_by_label("Object in").click();
     h.run_steps(2);
-    h.get_by_label("   OK   ").click();
+    h.get_by_label("OK").click();
     h.run_steps(4);
     assert!(h.state().dialog.is_some(), "the dialog stays open");
     let message = h.state().message.clone().expect("the engine's message is shown");
@@ -193,7 +193,7 @@ fn a_choice_the_chart_cannot_make_shows_the_engine_message_and_keeps_the_dialog(
 fn cancel_changes_nothing() {
     let (mut h, id) = harness();
     open_from_ribbon(&mut h, id);
-    h.get_by_label(" Cancel ").click();
+    h.get_by_label("Cancel").click();
     h.run_steps(4);
     assert!(h.state().dialog.is_none(), "Cancel closes the dialog");
     let wb = &h.state().session.doc().unwrap().wb;

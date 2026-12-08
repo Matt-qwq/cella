@@ -654,6 +654,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Calculated Field…" => "计算字段…",
         "Calculation Options" => "计算选项",
         "Cancel" => "取消",
+        "Cancel edit" => "取消编辑",
         "Category:" => "分类：",
         "Cell Color" => "单元格颜色",
         "Cell Styles" => "单元格样式",

@@ -194,7 +194,7 @@ fn format_cells_number_tab_applies_the_chosen_category() {
 
     h.get_by_role_and_label(Role::Button, "Percentage").click();
     h.run_steps(3);
-    h.get_by_role_and_label(Role::Button, "   OK   ").click();
+    h.get_by_role_and_label(Role::Button, "OK").click();
     h.run_steps(4);
     assert_eq!(code(&h), "0.00%", "OK applies the Percentage category");
     assert!(shows(&h, "123450.00%"), "the cell shows 1234.5 as 123450.00 percent: {:?}", painted(&h));

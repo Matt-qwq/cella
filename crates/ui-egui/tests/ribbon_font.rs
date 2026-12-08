@@ -406,7 +406,7 @@ fn the_format_cells_font_tab_shows_the_cells_style_and_applies_what_is_ticked() 
     let draft: Style = serde_json::from_value(h.state().dialog.as_ref().unwrap().values["style"].clone()).unwrap();
     assert!(draft.font.size > 14.0, "clicking further along the slider grows the size: {}", draft.font.size);
 
-    h.get_by_label("   OK   ").click();
+    h.get_by_label("OK").click();
     h.run_steps(3);
     let got = style(&h);
     assert!(h.state().dialog.is_none(), "OK closes the dialog");

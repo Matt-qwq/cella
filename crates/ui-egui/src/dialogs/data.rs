@@ -401,11 +401,27 @@ pub(super) fn compare_ranges(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dial
     ui.horizontal(|ui| {
         let ready = d.values.get("left").and_then(Json::as_str).is_some_and(|t| !t.trim().is_empty())
             && d.values.get("right").and_then(Json::as_str).is_some_and(|t| !t.trim().is_empty());
-        let ok = ui.add_enabled(ready, egui::Button::new(format!("   {}   ", lang.tr("OK"))).fill(crate::theme::Tokens::get(ui.ctx()).accent));
+        let t = crate::theme::Tokens::get(ui.ctx());
+        let ok = ui.add_enabled(
+            ready,
+            egui::Button::new(egui::RichText::new(lang.tr("OK")).size(13.0).color(egui::Color32::WHITE))
+                .fill(t.accent)
+                .stroke(egui::Stroke::NONE)
+                .corner_radius(6.0)
+                .min_size(vec2(72.0, 28.0)),
+        );
         if ok.clicked() {
             *confirm = true;
         }
-        if ui.button(format!(" {} ", lang.tr("Cancel"))).clicked() {
+        ui.add_space(8.0);
+        let cancel = ui.add(
+            egui::Button::new(egui::RichText::new(lang.tr("Cancel")).size(13.0).color(t.text))
+                .fill(egui::Color32::TRANSPARENT)
+                .stroke(egui::Stroke::new(1.0, t.input_border))
+                .corner_radius(6.0)
+                .min_size(vec2(72.0, 28.0)),
+        );
+        if cancel.clicked() {
             *open = false;
             app.ui.picking = None;
         }

@@ -139,7 +139,7 @@ fn the_formula_bar_tooltips_speak_chinese() {
     for chinese in ["取消", "输入", "插入函数", "展开编辑栏"] {
         assert!(tips.iter().any(|t| t.contains(chinese)), "no {chinese:?} in the formula bar's tooltips: {tips:?}");
     }
-    for english in ["Cancel", "Enter", "Insert Function"] {
+    for english in ["Cancel edit", "Enter", "Insert Function"] {
         assert!(!tips.iter().any(|t| t == english), "{english:?} is still English: {tips:?}");
     }
     // Open, the same button folds the bar away: its tip says so, in Chinese too.
@@ -150,7 +150,7 @@ fn the_formula_bar_tooltips_speak_chinese() {
 
     let mut h = harness(Services::default());
     let tips = formula_bar_tooltips(&mut h);
-    for english in ["Cancel", "Enter", "Insert Function", "Expand formula bar"] {
+    for english in ["Cancel edit", "Enter", "Insert Function", "Expand formula bar"] {
         assert!(tips.iter().any(|t| t == english), "no {english:?} in the English build: {tips:?}");
     }
     h.state_mut().ui.formula_bar_expanded = true;

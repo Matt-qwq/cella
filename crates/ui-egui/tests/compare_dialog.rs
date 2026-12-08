@@ -43,7 +43,7 @@ fn the_pick_button_takes_the_range_from_the_sheet() {
     assert_eq!(right.as_deref(), Some("D1:E2"));
     h.state_mut().ui.picking = None;
     // OK compares them: the pair of rows that differ is marked on the first range.
-    h.get_by_label("   OK   ").click();
+    h.get_by_label("OK").click();
     h.run_steps(8);
     assert!(h.state().dialog.is_none(), "the dialog closes on OK");
 }
