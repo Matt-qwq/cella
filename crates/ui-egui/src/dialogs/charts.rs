@@ -254,7 +254,7 @@ pub(super) fn move_chart(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let ok = ui.add_enabled(
                 refusal.is_none(),
-                egui::Button::new(egui::RichText::new(lang.tr("OK")).size(13.0).color(Color32::WHITE))
+                egui::Button::new(egui::RichText::new(lang.tr("OK")).size(13.0).color(if t.dark { Color32::BLACK } else { Color32::WHITE }))
                     .fill(t.accent)
                     .stroke(egui::Stroke::NONE)
                     .corner_radius(6.0)

@@ -551,7 +551,7 @@ pub(super) fn ok_cancel(ui: &mut egui::Ui, confirm: &mut bool, open: &mut bool) 
             // One pair of buttons for every dialog: OK filled in the accent, Cancel a ghost beside
             // it, both 28 px tall with the same 6 px corner.
             let ok = ui.add(
-                egui::Button::new(egui::RichText::new(lang.tr("OK")).size(13.0).color(Color32::WHITE))
+                egui::Button::new(egui::RichText::new(lang.tr("OK")).size(13.0).color(if t.dark { Color32::BLACK } else { Color32::WHITE }))
                     .fill(t.accent)
                     .stroke(egui::Stroke::NONE)
                     .corner_radius(6.0)

@@ -1310,7 +1310,8 @@ pub(crate) fn horizontal_scrollbar(app: &mut SheetApp, ui: &mut egui::Ui, track:
     // a second panel edge.
     let thumb = Rect::from_min_size(pos2(thumb_left, track.center().y - 3.0), vec2(thumb_w, 6.0));
     ui.painter().rect_filled(track, 0.0, t.tab_bar);
-    ui.painter().rect_filled(thumb, 3.0, if resp.hovered() || resp.dragged() { t.text_dim } else { t.header_line });
+    let idle = if t.dark { t.text_disabled } else { t.header_line };
+    ui.painter().rect_filled(thumb, 3.0, if resp.hovered() || resp.dragged() { t.text_dim } else { idle });
     let mut next = scroll;
     if resp.dragged() && travel > 0.0 {
         next += dir * resp.drag_delta().x / travel * extent;
@@ -4467,7 +4468,7 @@ fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
                                     egui::Align2::LEFT_CENTER,
                                     label,
                                     crate::theme::ui_font(13.0),
-                                    if active { t.accent_dark } else { t.text },
+                                    t.text,
                                 );
                                 if resp.clicked() {
                                     op = i;
@@ -4589,11 +4590,15 @@ fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
                         ui.add_space(12.0);
                         // OK: filled, 13px medium; Cancel: ghost.
                         let ok = ui.add(
-                            egui::Button::new(egui::RichText::new(crate::widgets::tr(ui, "OK")).size(13.0).color(egui::Color32::WHITE))
-                                .fill(t.accent)
-                                .stroke(egui::Stroke::NONE)
-                                .corner_radius(6.0)
-                                .min_size(vec2(64.0, 28.0)),
+                            egui::Button::new(egui::RichText::new(crate::widgets::tr(ui, "OK")).size(13.0).color(if t.dark {
+                                egui::Color32::BLACK
+                            } else {
+                                egui::Color32::WHITE
+                            }))
+                            .fill(t.accent)
+                            .stroke(egui::Stroke::NONE)
+                            .corner_radius(6.0)
+                            .min_size(vec2(64.0, 28.0)),
                         );
                         let cancel = ui.add(
                             egui::Button::new(egui::RichText::new(crate::widgets::tr(ui, "Cancel")).size(13.0).color(t.text))

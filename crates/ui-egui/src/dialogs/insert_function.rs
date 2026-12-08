@@ -32,7 +32,11 @@ pub(super) fn insert_function(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dia
         for (i, f) in hits.iter().enumerate() {
             let name = locale.function_name(f["name"].as_str().unwrap_or(""));
             let category = language.tr(function_category_label(f["category"].as_str().unwrap_or("")));
-            let r = ui.add(egui::Button::selectable(i == d.list_index, format!("{name:<18} {category}")).min_size(vec2(480.0, 20.0)));
+            let t = crate::theme::Tokens::get(ui.ctx());
+            // The row's own ink: egui's selected style paints the text dark on the accent's soft
+            // fill in the dark theme, where it needs to stay body colour.
+            let text = egui::RichText::new(format!("{name:<18} {category}")).color(t.text);
+            let r = ui.add(egui::Button::selectable(i == d.list_index, text).min_size(vec2(480.0, 20.0)));
             if r.clicked() {
                 d.list_index = i;
             }

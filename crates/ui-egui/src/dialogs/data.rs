@@ -404,7 +404,7 @@ pub(super) fn compare_ranges(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dial
         let t = crate::theme::Tokens::get(ui.ctx());
         let ok = ui.add_enabled(
             ready,
-            egui::Button::new(egui::RichText::new(lang.tr("OK")).size(13.0).color(egui::Color32::WHITE))
+            egui::Button::new(egui::RichText::new(lang.tr("OK")).size(13.0).color(if t.dark { egui::Color32::BLACK } else { egui::Color32::WHITE }))
                 .fill(t.accent)
                 .stroke(egui::Stroke::NONE)
                 .corner_radius(6.0)

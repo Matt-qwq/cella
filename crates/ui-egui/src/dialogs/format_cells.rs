@@ -23,7 +23,8 @@ fn list_row(ui: &mut egui::Ui, selected: bool, label: &str) -> bool {
         egui::Align2::LEFT_CENTER,
         label,
         theme::ui_font(13.0),
-        if selected { t.accent_dark } else { t.text },
+        // The fill says "selected"; the text stays body colour, which reads on both themes.
+        t.text,
     );
     let info = label.to_string();
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, info.clone()));
