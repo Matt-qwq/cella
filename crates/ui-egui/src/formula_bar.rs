@@ -15,7 +15,7 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     let h = if expanded { 72.0 } else { 30.0 };
     egui::Panel::top("formula_bar")
         .exact_size(h)
-        .frame(egui::Frame::NONE.fill(t.window).inner_margin(egui::Margin { left: 8, right: 8, top: 3, bottom: 3 }))
+        .frame(egui::Frame::NONE.fill(t.window).inner_margin(egui::Margin { left: 8, right: 8, top: 4, bottom: 4 }))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -35,10 +35,13 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
                 ui.add_space(4.0);
                 // The formula field.
                 let avail = ui.available_width() - 24.0;
-                let field = Rect::from_min_size(ui.cursor().min, vec2(avail, h - 6.0));
+                // Collapsed it matches the buttons (22); expanded it fills the panel, since that is
+                // where a long formula is edited.
+                let field_h = if expanded { h - 8.0 } else { 22.0 };
+                let field = Rect::from_min_size(ui.cursor().min, vec2(avail, field_h));
                 ui.painter().rect_filled(field, 4.0, t.input_bg);
                 ui.painter().rect_stroke(field, 4.0, Stroke::new(1.0, t.input_border), StrokeKind::Inside);
-                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field.shrink2(vec2(6.0, 3.0))));
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field.shrink2(vec2(6.0, 2.0))));
                 let id = egui::Id::new("cella.formula_bar");
                 let read_only = active_spill_anchor(app).is_some();
                 if app.editor.is_some() {
@@ -59,7 +62,7 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
                         app.begin_edit(None, true);
                     }
                 }
-                ui.allocate_space(vec2(avail, h - 6.0));
+                ui.allocate_space(vec2(avail, field_h));
                 let chevron = if expanded { Icon::ChevronUp } else { Icon::Chevron };
                 // The button folds the bar away once it is open, so its tip names what it does.
                 let tip = if expanded { "Collapse formula bar" } else { "Expand formula bar" };
@@ -119,10 +122,10 @@ fn name_box(app: &mut SheetApp, ui: &mut egui::Ui, t: &Tokens) {
     let id = egui::Id::new("cella.name_box");
     let shown = app.name_box_text();
     let mut text = app.name_box.clone().unwrap_or(shown.clone());
-    let rect = Rect::from_min_size(ui.cursor().min, vec2(118.0, 24.0));
+    let rect = Rect::from_min_size(ui.cursor().min, vec2(118.0, 22.0));
     ui.painter().rect_filled(rect, 4.0, t.input_bg);
     ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.0, t.input_border), StrokeKind::Inside);
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(rect.min + vec2(6.0, 3.0), vec2(96.0, 18.0))));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(rect.min + vec2(6.0, 2.0), vec2(96.0, 18.0))));
     let resp = child.add(TextEdit::singleline(&mut text).id(id).frame(egui::Frame::NONE).font(theme::ui_font(13.0)).desired_width(96.0));
     if resp.gained_focus() {
         app.name_box = Some(shown.clone());
