@@ -1575,6 +1575,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Millions" => "百万",
         "Minus" => "负",
         "No Fill" => "无填充",
+        "No matching values" => "没有匹配的值",
         "Outside End" => "数据标签外",
         "Plus" => "正",
         "Select a series first." => "请先选择一个系列。",
