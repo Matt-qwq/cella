@@ -34,6 +34,7 @@ fn main() {
     let mut sheet_group: Option<String> = None;
     let mut script: Option<String> = None;
     let mut filter_menu: Option<(usize, u32)> = None;
+    let mut filter_tab: Option<u8> = None;
     let mut right_click: Option<(f32, f32)> = None;
     let mut fake_link: Option<String> = None;
     let mut wait_fonts = false;
@@ -115,7 +116,11 @@ fn main() {
             // layout can be looked at the way the grid draws it.
             "--filter-menu" => {
                 filter_menu = args.get(i + 1).and_then(|v| v.split_once(',')).and_then(|(c, r)| Some((c.parse().ok()?, r.parse().ok()?)));
-                i += 2;
+                i += 1;
+            }
+            "--filter-tab" => {
+                filter_tab = args.get(i + 1).and_then(|v| v.parse().ok());
+                i += 1;
             }
             "--script" => {
                 i += 1;
@@ -203,6 +208,9 @@ fn main() {
     let mut harness =
         egui_kittest::Harness::builder().with_size(egui::vec2(size.0, size.1)).with_pixels_per_point(scale).with_max_steps(12).wgpu().build_ui_state(
             move |ui, app: &mut SheetApp| {
+                if let Some(tab) = filter_tab {
+                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("filter_tab", 0u32)), tab));
+                }
                 let ctx = ui.ctx().clone();
                 app.logic(&ctx);
                 app.ui(ui);

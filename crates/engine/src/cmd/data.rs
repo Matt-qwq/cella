@@ -19,6 +19,15 @@ pub fn specs() -> Vec<CommandSpec> {
         )),
         cmd!("data.sortDescending", "Sort Z to A", ["Data", "Sort & Filter"], None, "{range?, column?}", has_doc, |s, p| quick_sort(s, p, false)),
         cmd!(
+            "data.sortByColor",
+            "Sort by Color",
+            ["Data", "Sort & Filter"],
+            None,
+            "{range?, column?, by?: \"cellColor\"|\"fontColor\", order?: [\"#RRGGBB\"], desc?}",
+            has_doc,
+            sort_by_color
+        ),
+        cmd!(
             "data.sort",
             "Sort…",
             ["Data", "Sort & Filter"],
@@ -216,6 +225,9 @@ struct SortKey {
     desc: bool,
     by: String,
     list: Option<Vec<String>>,
+    /// For a colour sort: the colours in the order they are to be stacked (0xRRGGBB, and `u32::MAX`
+    /// for "no fill"). A colour not listed sorts after the listed ones.
+    colour_rank: Option<Vec<u32>>,
 }
 
 /// One line's key at one level, read from the sheet once and compared from memory: the value, the
@@ -255,7 +267,65 @@ fn quick_sort(s: &mut Session, p: &Json, asc: bool) -> Result<Json> {
     let d = s.doc()?;
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
     let header = guess_header(&d.wb, sh, r);
-    do_sort(s, sheet, r, header, vec![SortKey { col, desc: !asc, by: "values".into(), list: None }], false, false)
+    do_sort(s, sheet, r, header, vec![SortKey { col, desc: !asc, by: "values".into(), list: None, colour_rank: None }], false, false)
+}
+
+/// The fill colours present in a filtered column, in the order they first appear, with how many
+/// rows hold each. The colour tab of the filter dropdown lists them; `Color::Auto` (no fill) is
+/// last, the way WPS puts it under the swatches.
+pub fn filter_fill_colours(wb: &Workbook, sheet: usize, col: u32) -> Vec<(cella_model::style::Color, u32)> {
+    let Some(sh) = wb.sheet(sheet) else { return vec![] };
+    let Some(af) = &sh.autofilter else { return vec![] };
+    let theme = &wb.theme;
+    let mut seen: Vec<(cella_model::style::Color, u32)> = Vec::new();
+    for row in af.range.start.row + 1..=af.range.end.row.min(af.range.start.row + 1_000_000) {
+        let c = CellRef::new(row, col);
+        let fill = wb.styles.get(sh.style_id(c)).fill.fg;
+        // The same resolved colour is one entry: a theme slot and its explicit twin are one swatch.
+        let key = fill.resolve(theme).map(|[r, g, b]| u32::from_be_bytes([0, r, g, b]));
+        match seen.iter_mut().find(|(k, _)| k.resolve(theme).map(|[r, g, b]| u32::from_be_bytes([0, r, g, b])) == key) {
+            Some((_, n)) => *n = n.saturating_add(1),
+            None => {
+                if seen.len() >= 64 {
+                    break;
+                }
+                seen.push((fill, 1));
+            }
+        }
+    }
+    seen
+}
+
+/// `data.sortByColor`: stack the rows of the filter range by the colour of one column, in the
+/// order the colours are given (or, without one, the order they first appear in the column).
+fn sort_by_color(s: &mut Session, p: &Json) -> Result<Json> {
+    let (sheet, r) = sort_target(s, p)?;
+    let col = col_param(p.get("column"), r.start.col).unwrap_or(s.doc()?.selection.active.col).clamp(r.start.col, r.end.col);
+    let d = s.doc()?;
+    let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
+    let header = guess_header(&d.wb, sh, r);
+    let by = if str_param(p, "by") == Some("fontColor") { "fontColor" } else { "cellColor" };
+    let theme = &d.wb.theme;
+    let mut rank: Vec<u32> = Vec::new();
+    for hex in p.get("order").and_then(Json::as_array).map(Vec::as_slice).unwrap_or_default() {
+        if let Some([r8, g8, b8]) = hex.as_str().and_then(cella_model::style::Color::from_hex).and_then(|c| c.resolve(theme)) {
+            let v = u32::from_be_bytes([0, r8, g8, b8]);
+            if !rank.contains(&v) {
+                rank.push(v);
+            }
+        }
+    }
+    // Everything the caller did not order goes after it, by first appearance in the column.
+    for (c, _) in filter_fill_colours(&d.wb, sheet, col) {
+        if let Some([r8, g8, b8]) = c.resolve(theme) {
+            let v = u32::from_be_bytes([0, r8, g8, b8]);
+            if !rank.contains(&v) {
+                rank.push(v);
+            }
+        }
+    }
+    let keys = vec![SortKey { col, desc: bool_param(p, "desc").unwrap_or(false), by: by.to_string(), list: None, colour_rank: Some(rank) }];
+    do_sort(s, sheet, r, header, keys, false, false)
 }
 
 fn sort(s: &mut Session, p: &Json) -> Result<Json> {
@@ -286,6 +356,7 @@ fn sort(s: &mut Session, p: &Json) -> Result<Json> {
             desc: k.get("order").and_then(Json::as_str) == Some("desc"),
             by: k.get("by").and_then(Json::as_str).unwrap_or("values").to_string(),
             list: k.get("customList").and_then(Json::as_array).map(|l| l.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()),
+            colour_rank: None,
         });
     }
     if keys.is_empty() {
@@ -534,7 +605,15 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
                 };
                 let (va, vb) = (&sa.value, &sb.value);
                 let o = if k.by != "values" {
-                    sa.color.cmp(&sb.color)
+                    match &k.colour_rank {
+                        // The colours the sort was given, in that order; one it was not given (or
+                        // "no fill") goes last.
+                        Some(rank) => {
+                            let pos = |c: u32| rank.iter().position(|x| *x == c).unwrap_or(usize::MAX);
+                            pos(sa.color).cmp(&pos(sb.color))
+                        }
+                        None => sa.color.cmp(&sb.color),
+                    }
                 } else if k.list.is_some() {
                     sa.list.cmp(&sb.list)
                 } else if case && va.is_text() && vb.is_text() {
@@ -1109,6 +1188,10 @@ fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
         let a = (c.get("op").and_then(Json::as_str).unwrap_or("=").to_string(), c.get("value").map(super::edit::json_to_input).unwrap_or_default());
         let b = c.get("op2").and_then(Json::as_str).map(|o| (o.to_string(), c.get("value2").map(super::edit::json_to_input).unwrap_or_default()));
         Some(FilterCriterion::Custom { a, b, and: c.get("and").and_then(Json::as_bool).unwrap_or(true) })
+    } else if let Some(c) = p.get("fillColor").and_then(Json::as_str).and_then(cella_model::style::Color::from_hex) {
+        Some(FilterCriterion::FillColor(c))
+    } else if let Some(c) = p.get("fontColor").and_then(Json::as_str).and_then(cella_model::style::Color::from_hex) {
+        Some(FilterCriterion::FontColor(c))
     } else if let Some(t) = p.get("top") {
         Some(FilterCriterion::Top10 {
             bottom: t.get("bottom").and_then(Json::as_bool).unwrap_or(false),
@@ -1204,7 +1287,7 @@ pub const FILTER_VALUES_MAX: usize = 1_000;
 
 /// Distinct display values of a filter column (for the dropdown list), and whether the column has
 /// more than [`FILTER_VALUES_MAX`] of them.
-pub fn filter_values(wb: &Workbook, sheet: usize, col: u32) -> (Vec<(String, bool)>, bool) {
+pub fn filter_values(wb: &Workbook, sheet: usize, col: u32) -> (Vec<(String, bool, u32)>, bool) {
     let Some(sh) = wb.sheet(sheet) else { return (vec![], false) };
     let Some(af) = &sh.autofilter else { return (vec![], false) };
     let off = col.saturating_sub(af.range.start.col);
@@ -1227,14 +1310,17 @@ pub fn filter_values(wb: &Workbook, sheet: usize, col: u32) -> (Vec<(String, boo
             _ => true,
         };
         let key = if blank { sort_key(&Value::Empty) } else { sort_key(&v) };
-        seen.entry((key, t)).or_insert(on);
+        // The count is what WPS prints after each value, and what "duplicates" / "unique" are
+        // decided on: a value that appears once is unique, one that appears more is a duplicate.
+        let entry = seen.entry((key, t)).or_insert((on, 0u32));
+        entry.1 = entry.1.saturating_add(1);
         if seen.len() > FILTER_VALUES_MAX {
             // One past the cap tells us the column has more; the extra value is not listed.
             truncated = true;
             break;
         }
     }
-    let mut out: Vec<(String, bool)> = seen.into_iter().map(|((_, t), on)| (t, on)).collect();
+    let mut out: Vec<(String, bool, u32)> = seen.into_iter().map(|((_, t), (on, n))| (t, on, n)).collect();
     if truncated {
         out.truncate(FILTER_VALUES_MAX);
     }
@@ -2276,9 +2362,9 @@ mod tests {
         assert_eq!(r["hiddenRows"], json!(2));
         let (vals, _more) = filter_values(&s.doc().unwrap().wb, 0, 1);
         // The `=""` result joins (Blanks) instead of showing as its own empty entry.
-        assert!(!vals.iter().any(|(t, _)| t.is_empty()), "{vals:?}");
-        let blanks: Vec<_> = vals.into_iter().filter(|(t, _)| t == "(Blanks)").collect();
-        assert_eq!(blanks, vec![("(Blanks)".to_string(), true)]);
+        assert!(!vals.iter().any(|(t, _, _)| t.is_empty()), "{vals:?}");
+        let blanks: Vec<_> = vals.into_iter().filter(|(t, _, _)| t == "(Blanks)").collect();
+        assert_eq!(blanks, vec![("(Blanks)".to_string(), true, 2)], "two rows are blank: the empty cell and the =\"\" one");
     }
 
     #[test]
@@ -2879,5 +2965,55 @@ mod tests {
         let sh = s.doc().unwrap().wb.active().unwrap().clone();
         assert_eq!(sh.validations.len(), 3);
         assert!(check_validation(&s.doc().unwrap().wb, 0, CellRef::parse("A2").unwrap(), "0").is_some());
+    }
+}
+
+#[cfg(test)]
+mod colour_filter_tests {
+    use super::*;
+
+    fn s_with_colours() -> Session {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1:B5", "values": [["name", "n"], ["red", 1], ["green", 2], ["red", 3], ["blue", 4]]}))
+            .unwrap();
+        s.execute("data.filter", json!({"range": "A1:B5"})).unwrap();
+        s.execute("home.fillColor", json!({"range": "A2:A3", "color": "#FF0000"})).unwrap();
+        s.execute("home.fillColor", json!({"range": "A4", "color": "#00FF00"})).unwrap();
+        s.execute("home.fillColor", json!({"range": "A5", "color": "#FF0000"})).unwrap();
+        s
+    }
+
+    #[test]
+    fn the_colour_list_counts_each_fill_in_first_appearance_order() {
+        let s = s_with_colours();
+        let wb = s.doc().unwrap().wb.clone();
+        let list = filter_fill_colours(&wb, 0, 0);
+        let red = cella_model::style::Color::rgb(0xFF, 0, 0);
+        let green = cella_model::style::Color::rgb(0, 0xFF, 0);
+        // The header is not part of the body, so its "no fill" is not a swatch.
+        assert_eq!(list, vec![(red, 3), (green, 1)]);
+    }
+
+    /// `CellRef` rows are 0-based: row 0 is the header, the body is rows 1..=4. The fills were put
+    /// on Excel rows 2–5, so in 0-based terms the green fill sits on row 3 and the rest are red.
+    #[test]
+    fn sorting_by_colour_stacks_the_colours_in_the_order_given() {
+        let mut s = s_with_colours();
+        s.execute("data.sortByColor", json!({"column": "A", "by": "cellColor", "order": ["#00FF00", "#FF0000"]})).unwrap();
+        let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+        let text = |r: u32| sh.value(CellRef::new(r, 0)).as_text().map(str::to_string).unwrap_or_default();
+        // The green-filled row ("red", row 3) goes first, then the red ones in their own order.
+        assert_eq!((text(1), text(2), text(3), text(4)), ("red".into(), "red".into(), "green".into(), "blue".into()));
+        assert_eq!(sh.value(CellRef::new(0, 0)), Value::from("name"), "the header row stays put");
+    }
+
+    #[test]
+    fn a_fill_colour_filter_hides_the_rows_of_other_colours() {
+        let mut s = s_with_colours();
+        let r = s.execute("data.filterBy", json!({"column": "A", "fillColor": "#FF0000"})).unwrap();
+        assert_eq!(r["hiddenRows"], json!(1), "only the green-filled body row hides");
+        s.execute("data.filterBy", json!({"column": "A", "clear": true})).unwrap();
+        assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().filter_hidden.count(), 0);
     }
 }

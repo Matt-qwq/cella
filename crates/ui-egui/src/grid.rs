@@ -4061,12 +4061,14 @@ fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
         }
     }
     let wb = app.session.active().map(|d| d.wb.clone()).unwrap_or(wb);
+    // The sheet the menu works on, re-bound to the workbook the commands below may replace.
+    let Some(sh) = wb.sheet(si) else { return };
     // The list is built once per sheet revision, not once per frame: an id column is a value per
     // row, and formatting a million of them for a menu that shows a thousand took most of a second
     // on every frame the menu stayed open.
     let revision = app.session.active().map(|d| (d.uid, d.revision)).unwrap_or((0, 0));
     let values_key = egui::Id::new(("filter_values", si, col, revision));
-    let (values, more_values): (Vec<(String, bool)>, bool) = ui.ctx().data_mut(|d| match d.get_temp(values_key) {
+    let (values, more_values): (Vec<(String, bool, u32)>, bool) = ui.ctx().data_mut(|d| match d.get_temp(values_key) {
         Some(v) => v,
         None => {
             let v = cella_engine::cmd::data::filter_values(&wb, si, col);
@@ -4087,7 +4089,7 @@ fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
     let response = area.show(ui.ctx(), |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             let t = crate::theme::Tokens::get(ui.ctx());
-            ui.set_width(262.0);
+            ui.set_width(268.0);
             ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
             // The sort row: flat icon buttons over the list, as WPS draws them, not two framed
             // buttons stacked over the values.
@@ -4101,113 +4103,355 @@ fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
                     let _ = app.run("data.sortDescending", json!({"column": col_to_letters(col)}));
                     close = true;
                 }
+                if sort(ui, crate::widgets::tr(ui, "Colour Sort")) {
+                    let _ = app.run("data.sortByColor", json!({"column": col_to_letters(col), "by": "cellColor"}));
+                    close = true;
+                }
             });
             ui.separator();
-            let mut checks: Vec<(String, bool)> = ui.ctx().data_mut(|d| d.get_temp::<Vec<(String, bool)>>(key)).unwrap_or(values.clone());
+            // WPS's tab strip: the values, the fills, the conditions, and clearing the column.
+            let tab_key = egui::Id::new(("filter_tab", col));
+            let mut tab: u8 = ui.ctx().data(|d| d.get_temp(tab_key).unwrap_or(0));
+            // Whether the column's first filled cell is a number decides "Text" or "Number" filters.
+            let numeric = {
+                let mut numeric = false;
+                if let Some(af) = sh.autofilter.as_ref() {
+                    for r in af.range.start.row + 1..=af.range.end.row.min(af.range.start.row + 32) {
+                        let v = sh.value(CellRef::new(r, col));
+                        if !v.is_empty() {
+                            numeric = v.is_number();
+                            break;
+                        }
+                    }
+                }
+                numeric
+            };
+            ui.horizontal(|ui| {
+                if ui.selectable_label(tab == 0, crate::widgets::tr(ui, "By Values")).clicked() {
+                    tab = 0;
+                }
+                if ui.selectable_label(tab == 1, crate::widgets::tr(ui, "By Colour")).clicked() {
+                    tab = 1;
+                }
+                let cond = if numeric { crate::widgets::tr(ui, "Number Filters") } else { crate::widgets::tr(ui, "Text Filters") };
+                if ui.selectable_label(tab == 2, cond).clicked() {
+                    tab = 2;
+                }
+                if ui.add(egui::Button::new(egui::RichText::new(crate::widgets::tr(ui, "Clear Filter")).size(12.0)).frame(false)).clicked() {
+                    let _ = app.run("data.filterBy", json!({"column": col_to_letters(col), "clear": true}));
+                    close = true;
+                }
+            });
+            ui.separator();
+            let mut checks: Vec<(String, bool, u32)> = ui.ctx().data_mut(|d| d.get_temp::<Vec<(String, bool, u32)>>(key)).unwrap_or(values.clone());
             // A search narrows the list; Select All and Apply then only cover the matches.
             let mut search: String = ui.ctx().data_mut(|d| d.get_temp(search_key)).unwrap_or_default();
-            // The search box WPS draws: a magnifier inside a bordered field, and a placeholder that
-            // says what several words do ("contains any of these").
-            let mut field: Option<egui::Response> = None;
-            egui::Frame::group(ui.style())
-                .fill(t.input_bg)
-                .stroke(egui::Stroke::new(1.0, t.input_border))
-                .corner_radius(4.0)
-                .inner_margin(egui::Margin::symmetric(6, 2))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("\u{1f50d}").size(12.0).color(t.text_dim));
-                        let edit = egui::TextEdit::singleline(&mut search)
-                            .frame(egui::Frame::NONE)
-                            .hint_text(crate::widgets::tr(ui, "Contains any keyword, separated by spaces"))
-                            .desired_width(f32::INFINITY);
-                        field = Some(ui.add(edit));
+            let apply: Option<serde_json::Value>;
+            // Enter is Excel's OK: it applies what the tab shows, but only when that is a filter
+            // rather than an empty selection (which would hide every row).
+            let can_apply: bool;
+            if tab == 0 {
+                // The search box WPS draws: a magnifier inside a bordered field, and a placeholder
+                // that says what several words do ("contains any of these").
+                let mut field: Option<egui::Response> = None;
+                egui::Frame::group(ui.style())
+                    .fill(t.input_bg)
+                    .stroke(egui::Stroke::new(1.0, t.input_border))
+                    .corner_radius(4.0)
+                    .inner_margin(egui::Margin::symmetric(6, 2))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("\u{1f50d}").size(12.0).color(t.text_dim));
+                            let edit = egui::TextEdit::singleline(&mut search)
+                                .frame(egui::Frame::NONE)
+                                .hint_text(crate::widgets::tr(ui, "Contains any keyword, separated by spaces"))
+                                .desired_width(f32::INFINITY);
+                            field = Some(ui.add(edit));
+                        });
                     });
+                if !was_open && let Some(field) = &field {
+                    field.request_focus();
+                }
+                let words: Vec<String> = search.split_whitespace().map(|w| w.to_lowercase()).collect();
+                // The blank-cells entry is chrome, not a cell's text: it is drawn and searched in the
+                // interface language, while the engine keeps spelling it the way the filter stores it.
+                let blanks = crate::widgets::tr(ui, FILTER_BLANKS).to_lowercase();
+                let matches = |v: &str| {
+                    if words.is_empty() {
+                        return true;
+                    }
+                    let v = v.to_lowercase();
+                    words.iter().any(|w| v.contains(w) || (v == FILTER_BLANKS && blanks.contains(w)))
+                };
+                let matching: Vec<usize> = (0..checks.len()).filter(|i| matches(&checks[*i].0)).collect();
+                let all = matching.iter().all(|i| checks[*i].1);
+                // WPS's quick row: select all of what is listed, invert it, or keep only the values
+                // that repeat (duplicates) or appear once (unique).
+                ui.horizontal(|ui| {
+                    // The count is drawn beside the box, not inside its label: the accessible name
+                    // has to be the same "Select All" a test or a screen reader looks for.
+                    let mut all_new = all;
+                    if ui.checkbox(&mut all_new, crate::widgets::tr(ui, "Select All")).changed() {
+                        for &i in &matching {
+                            checks[i].1 = all_new;
+                        }
+                    }
+                    ui.label(egui::RichText::new(format!("({})", matching.len())).small().color(t.text_dim));
+                    let quick =
+                        |ui: &mut egui::Ui, label: &str| ui.add(egui::Button::new(egui::RichText::new(label).size(12.0)).frame(false)).clicked();
+                    if quick(ui, crate::widgets::tr(ui, "Invert")) {
+                        for &i in &matching {
+                            checks[i].1 = !checks[i].1;
+                        }
+                    }
+                    if quick(ui, crate::widgets::tr(ui, "Duplicates")) {
+                        for &i in &matching {
+                            checks[i].1 = checks[i].2 > 1;
+                        }
+                    }
+                    if quick(ui, crate::widgets::tr(ui, "Unique")) {
+                        for &i in &matching {
+                            checks[i].1 = checks[i].2 == 1;
+                        }
+                    }
                 });
-            if !was_open && let Some(field) = &field {
-                field.request_focus();
-            }
-            let words: Vec<String> = search.split_whitespace().map(|w| w.to_lowercase()).collect();
-            // The blank-cells entry is chrome, not a cell's text: it is drawn and searched in the
-            // interface language, while the engine keeps spelling it the way the filter stores it.
-            let blanks = crate::widgets::tr(ui, FILTER_BLANKS).to_lowercase();
-            let matches = |v: &str| {
-                if words.is_empty() {
-                    return true;
-                }
-                let v = v.to_lowercase();
-                words.iter().any(|w| v.contains(w) || (v == FILTER_BLANKS && blanks.contains(w)))
-            };
-            let matching: Vec<usize> = (0..checks.len()).filter(|i| matches(&checks[*i].0)).collect();
-            let all = matching.iter().all(|i| checks[*i].1);
-            // WPS's quick row: select all of what is listed, or invert it.
-            ui.horizontal(|ui| {
-                // The count is drawn beside the box, not inside its label: the accessible name has
-                // to be the same "Select All" a test or a screen reader looks for.
-                let mut all_new = all;
-                if ui.checkbox(&mut all_new, crate::widgets::tr(ui, "Select All")).changed() {
-                    for &i in &matching {
-                        checks[i].1 = all_new;
+                ui.separator();
+                let row_h = ui.spacing().interact_size.y.max(18.0);
+                let blanks_label = crate::widgets::tr(ui, FILTER_BLANKS).to_string();
+                egui::ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show_rows(ui, row_h, matching.len(), |ui, range| {
+                    for &i in &matching[range] {
+                        let (v, on, n) = &mut checks[i];
+                        // Every other entry is a cell's own text, which reads the same in both languages.
+                        let label = if v == FILTER_BLANKS { blanks_label.as_str() } else { v.as_str() };
+                        ui.horizontal(|ui| {
+                            ui.checkbox(on, label);
+                            // WPS prints how many rows hold the value; it is also what the duplicates
+                            // and unique buttons decide on.
+                            ui.label(egui::RichText::new(format!("({n})")).small().color(t.text_dim));
+                        });
                     }
+                });
+                if more_values {
+                    let note = crate::widgets::tr(ui, "Only the first {n} values are listed.")
+                        .replace("{n}", &cella_engine::cmd::data::FILTER_VALUES_MAX.to_string());
+                    ui.label(egui::RichText::new(note).small());
                 }
-                ui.label(egui::RichText::new(format!("({})", matching.len())).small().color(t.text_dim));
-                if ui.add(egui::Button::new(egui::RichText::new(crate::widgets::tr(ui, "Invert")).size(12.0)).frame(false)).clicked() {
-                    for &i in &matching {
-                        checks[i].1 = !checks[i].1;
+                let visible: Vec<(String, bool, u32)> = checks.iter().map(|(v, on, n)| (v.clone(), *on && matches(v), *n)).collect();
+                can_apply = visible.iter().any(|(_, on, _)| *on);
+                apply = Some(if visible.iter().all(|(_, on, _)| *on) {
+                    json!({"column": col_to_letters(col), "clear": true})
+                } else {
+                    let blanks = visible.iter().any(|(v, on, _)| v == FILTER_BLANKS && *on);
+                    let vals: Vec<String> = visible.iter().filter(|(v, on, _)| *on && v != FILTER_BLANKS).map(|(v, _, _)| v.clone()).collect();
+                    json!({"column": col_to_letters(col), "values": vals, "blanks": blanks})
+                });
+            } else if tab == 1 {
+                // The fills the column holds, as swatches: one of them is the column's filter.
+                let colours_key = egui::Id::new(("filter_colours", si, col, revision));
+                let colours: Vec<(Color, u32)> = ui.ctx().data_mut(|d| match d.get_temp(colours_key) {
+                    Some(v) => v,
+                    None => {
+                        let v = cella_engine::cmd::data::filter_fill_colours(&wb, si, col);
+                        d.insert_temp(colours_key, v.clone());
+                        v
                     }
+                });
+                let pick_key = egui::Id::new(("filter_pick", col));
+                let mut pick: Option<Option<u32>> = ui.ctx().data(|d| d.get_temp(pick_key).unwrap_or(None));
+                egui::ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
+                    for (c, n) in &colours {
+                        let rgb = c.resolve(&wb.theme);
+                        let key_rgb = rgb.map(|[r, g, b]| u32::from_be_bytes([0, r, g, b]));
+                        let selected = pick == Some(key_rgb);
+                        ui.horizontal(|ui| {
+                            if ui.radio(selected, "").clicked() {
+                                pick = Some(key_rgb);
+                            }
+                            let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
+                            match rgb {
+                                Some([r, g, b]) => {
+                                    ui.painter().rect_filled(rect, 2.0, egui::Color32::from_rgb(r, g, b));
+                                    ui.painter().rect_stroke(rect, 2.0, egui::Stroke::new(1.0, t.input_border), egui::StrokeKind::Inside);
+                                }
+                                None => {
+                                    ui.painter().rect_stroke(rect, 2.0, egui::Stroke::new(1.0, t.input_border), egui::StrokeKind::Inside);
+                                }
+                            }
+                            let label = match rgb {
+                                Some([r, g, b]) => format!("#{r:02X}{g:02X}{b:02X}"),
+                                None => crate::widgets::tr(ui, "No Fill").to_string(),
+                            };
+                            ui.label(label);
+                            ui.label(egui::RichText::new(format!("({n})")).small().color(t.text_dim));
+                        });
+                    }
+                });
+                ui.ctx().data_mut(|d| d.insert_temp(pick_key, pick));
+                can_apply = pick.is_some();
+                apply = Some(match pick {
+                    Some(Some(rgb)) => json!({"column": col_to_letters(col), "fillColor": format!("#{rgb:06X}")}),
+                    Some(None) => json!({"column": col_to_letters(col), "fillColor": "auto"}),
+                    None => json!({"column": col_to_letters(col), "clear": true}),
+                });
+            } else {
+                // The conditions of WPS's text/number tab, and the custom pair joined by and/or.
+                const TEXT_OPS: &[(&str, &str)] = &[
+                    ("Equals…", "="),
+                    ("Does Not Equal…", "<>"),
+                    ("Begins With…", "beginsWith"),
+                    ("Ends With…", "endsWith"),
+                    ("Contains…", "contains"),
+                    ("Does Not Contain…", "notContains"),
+                ];
+                const NUM_OPS: &[(&str, &str)] = &[
+                    ("Equals…", "="),
+                    ("Does Not Equal…", "<>"),
+                    ("Greater Than…", ">"),
+                    ("Greater Than Or Equal To…", ">="),
+                    ("Less Than…", "<"),
+                    ("Less Than Or Equal To…", "<="),
+                ];
+                let ops: &[(&str, &str)] = if numeric { NUM_OPS } else { TEXT_OPS };
+                let op_key = egui::Id::new(("filter_op", col));
+                let mut op: usize = ui.ctx().data(|d| d.get_temp(op_key).unwrap_or(0));
+                let a_key = egui::Id::new(("filter_cond_a", col));
+                let b_key = egui::Id::new(("filter_cond_b", col));
+                let mut a: String = ui.ctx().data(|d| d.get_temp(a_key).unwrap_or_default());
+                let mut b: String = ui.ctx().data(|d| d.get_temp(b_key).unwrap_or_default());
+                let and_key = egui::Id::new(("filter_cond_and", col));
+                let mut and: bool = ui.ctx().data(|d| d.get_temp(and_key).unwrap_or(true));
+                ui.horizontal_wrapped(|ui| {
+                    for (i, (label, _)) in ops.iter().enumerate() {
+                        if ui.selectable_label(op == i, crate::widgets::tr(ui, label)).clicked() {
+                            op = i;
+                        }
+                    }
+                    if numeric && ui.selectable_label(op == ops.len(), crate::widgets::tr(ui, "Between…")).clicked() {
+                        op = ops.len();
+                    }
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(crate::widgets::tr(ui, "Value"));
+                    ui.add(egui::TextEdit::singleline(&mut a).desired_width(f32::INFINITY));
+                });
+                let between = numeric && op == ops.len();
+                if between {
+                    ui.horizontal(|ui| {
+                        ui.label(crate::widgets::tr(ui, "and"));
+                        ui.add(egui::TextEdit::singleline(&mut b).desired_width(f32::INFINITY));
+                    });
+                } else if a.is_empty() {
+                    ui.label(egui::RichText::new(crate::widgets::tr(ui, "Type a value to filter by")).small().color(t.text_dim));
                 }
-            });
-            ui.separator();
-            let row_h = ui.spacing().interact_size.y.max(18.0);
-            let blanks_label = crate::widgets::tr(ui, FILTER_BLANKS).to_string();
-            egui::ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show_rows(ui, row_h, matching.len(), |ui, range| {
-                for &i in &matching[range] {
-                    let (v, on) = &mut checks[i];
-                    // Every other entry is a cell's own text, which reads the same in both languages.
-                    let label = if v == FILTER_BLANKS { blanks_label.as_str() } else { v.as_str() };
-                    ui.checkbox(on, label);
-                }
-            });
-            if more_values {
-                let note = crate::widgets::tr(ui, "Only the first {n} values are listed.")
-                    .replace("{n}", &cella_engine::cmd::data::FILTER_VALUES_MAX.to_string());
-                ui.label(egui::RichText::new(note).small());
+                let _ = and;
+                let _ = &mut and;
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(op_key, op);
+                    d.insert_temp(a_key, a.clone());
+                    d.insert_temp(b_key, b.clone());
+                    d.insert_temp(and_key, and);
+                });
+                can_apply = !a.is_empty();
+                apply = Some(if a.is_empty() {
+                    json!({"column": col_to_letters(col), "clear": true})
+                } else if between {
+                    json!({"column": col_to_letters(col), "custom": {"op": ">=", "value": a, "op2": "<=", "value2": b, "and": true}})
+                } else {
+                    json!({"column": col_to_letters(col), "custom": {"op": ops.get(op).map(|(_, o)| *o).unwrap_or("="), "value": a}})
+                });
             }
             ui.ctx().data_mut(|d| {
                 d.insert_temp(key, checks.clone());
                 d.insert_temp(search_key, search.clone());
+                d.insert_temp(tab_key, tab);
             });
-            let checks: Vec<(String, bool)> = checks.iter().map(|(v, on)| (v.clone(), *on && matches(v))).collect();
             ui.separator();
             ui.horizontal(|ui| {
-                let clear = ui.add(egui::Button::new(egui::RichText::new(crate::widgets::tr(ui, "Clear Filter")).size(12.0)).frame(false));
-                if clear.clicked() {
-                    let _ = app.run("data.filterBy", json!({"column": col_to_letters(col), "clear": true}));
+                // WPS's footer: the column's analysis and an export of the filtered rows on the left,
+                // OK (primary) and Cancel on the right.
+                let stats_key = egui::Id::new(("filter_stats", col));
+                let stats: Option<(u64, f64, f64, f64)> = ui.ctx().data(|d| d.get_temp(stats_key));
+                if ui.add(egui::Button::new(egui::RichText::new(crate::widgets::tr(ui, "Analyse")).size(12.0)).frame(false)).clicked() {
+                    let mut count = 0u64;
+                    let (mut sum, mut min, mut max) = (0.0f64, f64::INFINITY, f64::NEG_INFINITY);
+                    if let Some(af) = sh.autofilter.as_ref() {
+                        for r in af.range.start.row + 1..=af.range.end.row {
+                            if sh.is_row_hidden(r) {
+                                continue;
+                            }
+                            let v = sh.value(CellRef::new(r, col));
+                            if let cella_engine::core::Value::Number(n) = v {
+                                count += 1;
+                                sum += n;
+                                min = min.min(n);
+                                max = max.max(n);
+                            }
+                        }
+                    }
+                    ui.ctx().data_mut(|d| d.insert_temp(stats_key, (count, sum, min, max)));
+                }
+                if ui.add(egui::Button::new(egui::RichText::new(crate::widgets::tr(ui, "Export")).size(12.0)).frame(false)).clicked() {
+                    // The visible rows of the filter, values only, on a sheet of their own.
+                    let mut rows: Vec<serde_json::Value> = Vec::new();
+                    if let Some(af) = sh.autofilter.as_ref() {
+                        for r in af.range.start.row..=af.range.end.row {
+                            if r > af.range.start.row && sh.is_row_hidden(r) {
+                                continue;
+                            }
+                            let mut line: Vec<serde_json::Value> = Vec::new();
+                            for c in af.range.start.col..=af.range.end.col {
+                                // Plain inputs, the shape `range.setValues` reads: the value's own
+                                // serialisation would write its enum tags into the cells.
+                                line.push(match sh.value(CellRef::new(r, c)) {
+                                    cella_engine::core::Value::Empty => serde_json::Value::Null,
+                                    cella_engine::core::Value::Number(n) => {
+                                        serde_json::Number::from_f64(n).map(serde_json::Value::Number).unwrap_or(serde_json::Value::Null)
+                                    }
+                                    cella_engine::core::Value::Text(t) => serde_json::Value::String(t.to_string()),
+                                    cella_engine::core::Value::Bool(b) => serde_json::Value::Bool(b),
+                                    cella_engine::core::Value::Error(e) => serde_json::Value::String(e.as_str().to_string()),
+                                    cella_engine::core::Value::Array(_) => serde_json::Value::Null,
+                                });
+                            }
+                            rows.push(serde_json::Value::Array(line));
+                        }
+                    }
+                    let _ = app.run("home.insertSheet", json!({"name": crate::widgets::tr(ui, "Filtered Rows")}));
+                    let _ = app.run("range.setValues", json!({"range": "A1", "values": rows}));
                     close = true;
                 }
+                if let Some((count, sum, min, max)) = stats {
+                    let avg = if count > 0 { sum / count as f64 } else { 0.0 };
+                    let (min, max) = if count > 0 { (min, max) } else { (0.0, 0.0) };
+                    // One label per figure, so a screen reader (and a test) reads "Count" and its
+                    // number rather than a sentence of them.
+                    for (label, value) in [
+                        ("Count", format!("{count}")),
+                        ("Sum", format!("{sum}")),
+                        ("Average", format!("{avg:.2}")),
+                        ("Min", format!("{min}")),
+                        ("Max", format!("{max}")),
+                    ] {
+                        ui.label(egui::RichText::new(crate::widgets::tr(ui, label)).small().color(t.text_dim));
+                        ui.label(egui::RichText::new(value).small().color(t.text));
+                    }
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // WPS puts OK on the right, primary, with Cancel beside it.
                     let ok = ui.add(
                         egui::Button::new(egui::RichText::new(crate::widgets::tr(ui, "OK")).color(egui::Color32::WHITE))
                             .fill(t.accent)
                             .min_size(vec2(52.0, 22.0)),
                     );
                     let cancel = ui.add(egui::Button::new(crate::widgets::tr(ui, "Cancel")).min_size(vec2(52.0, 22.0)));
-                    // Nothing checked would hide every row, so Enter (unlike a click on OK) does nothing then.
-                    let any = checks.iter().any(|(_, on)| *on);
-                    ui.ctx().data_mut(|d| d.insert_temp(buttons_key, vec![clear.id, ok.id, cancel.id]));
+                    ui.ctx().data_mut(|d| d.insert_temp(buttons_key, vec![ok.id, cancel.id]));
                     if cancel.clicked() {
                         close = true;
                     }
-                    if ok.clicked() || (enter && any) {
-                        let blanks = checks.iter().any(|(v, on)| v == FILTER_BLANKS && *on);
-                        let vals: Vec<String> = checks.iter().filter(|(v, on)| *on && v != FILTER_BLANKS).map(|(v, _)| v.clone()).collect();
-                        let p = if checks.iter().all(|(_, b)| *b) {
-                            json!({"column": col_to_letters(col), "clear": true})
-                        } else {
-                            json!({"column": col_to_letters(col), "values": vals, "blanks": blanks})
-                        };
-                        let _ = app.run("data.filterBy", p);
+                    if ok.clicked() || (enter && can_apply) {
+                        if let Some(p) = apply.clone() {
+                            let _ = app.run("data.filterBy", p);
+                        }
                         close = true;
                     }
                 });
@@ -4216,7 +4460,7 @@ fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
     });
     if close || popup_dismissed(&response.response, was_open) {
         ui.ctx().data_mut(|d| {
-            d.remove::<Vec<(String, bool)>>(key);
+            d.remove::<Vec<(String, bool, u32)>>(key);
             d.remove::<String>(search_key);
             d.remove::<Vec<egui::Id>>(buttons_key);
         });

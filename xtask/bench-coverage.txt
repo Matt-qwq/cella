@@ -70,8 +70,10 @@ data.advancedFilter                          bench
 data.analysisToolPak                         bench
 data.circleInvalid                           bench
 data.clearFilter                             bench
+data.compareRanges                           excuse: two ranges read into memory and matched by hash; bounded at 200k cells a side
 data.consolidate                             bench
 data.dataTable                               bench
+data.dropdownList                            excuse: a thin wrapper over data.validation, which is priced in the bench
 data.filter                                  bench
 data.filterBy                                bench
 data.flashFill                               bench
@@ -89,9 +91,9 @@ data.measure.evaluate                        bench
 data.measure.list                            bench
 data.measure.remove                          bench
 data.measure.set                             bench
-data.model.removeTable                       bench
 data.model.loadFile                          excuse: reads a data file the generator cannot invent (format, columns and size are the file's)
 data.model.query                             excuse: needs a `sql` statement over the model's tables, which the generator cannot invent and a workbook with no model has nothing to run it against (its numbers are in docs/sql-engine-research.md, `cargo run -p cella-sql --example sql_probe`)
+data.model.removeTable                       bench
 data.model.tables                            bench
 data.outlineSettings                         bench
 data.queriesConnections                      bench
@@ -112,11 +114,6 @@ data.refreshAll                              bench
 data.relationship.add                        bench
 data.relationship.list                       bench
 data.relationship.remove                     bench
-data.compareRanges                            excuse: two ranges read into memory and matched by hash; bounded at 200k cells a side
-data.sqlQuery                                 excuse: hands the ranges to the SQL engine and writes the answer back; the engine is a feature build
-data.sqlRefresh                               excuse: re-runs the saved queries, each one a data.sqlQuery
-data.sqlList                                  excuse: reads the saved query names back; no data is walked
-data.dropdownList                            excuse: a thin wrapper over data.validation, which is priced in the bench
 data.removeDuplicates                        bench
 data.scenarioAdd                             bench
 data.scenarioDelete                          bench
@@ -132,7 +129,11 @@ data.solverReset                             bench
 data.solverSaveModel                         bench
 data.sort                                    bench
 data.sortAscending                           bench
+data.sortByColor                            excuse: sorts through do_sort, the same row move data.sortAscending is priced on (bench: 1.43 s, whole sheet)
 data.sortDescending                          bench
+data.sqlList                                 excuse: reads the saved query names back; no data is walked
+data.sqlQuery                                excuse: hands the ranges to the SQL engine and writes the answer back; the engine is a feature build
+data.sqlRefresh                              excuse: re-runs the saved queries, each one a data.sqlQuery
 data.subtotal                                bench
 data.textToColumns                           bench
 data.ungroup                                 bench
@@ -190,9 +191,6 @@ file.properties                              bench
 file.save                                    excuse: writes files
 file.saveAs                                  excuse: writes files
 file.saveBytes                               bench
-links.list                                   excuse: walks the kept package parts; a few links at most, no data
-links.setSource                               excuse: rewrites one relationship target; no data is touched
-links.breakLink                              excuse: rewrites the formulas that name the link and edits the kept package parts
 formulas.autoSum                             bench
 formulas.calculateNow                        bench
 formulas.calculateSheet                      bench
@@ -314,6 +312,9 @@ insert.timeline                              bench
 insert.wordArt                               bench
 inspect.whatChanged                          bench
 link.open                                    bench
+links.breakLink                              excuse: rewrites the formulas that name the link and edits the kept package parts
+links.list                                   excuse: walks the kept package parts; a few links at most, no data
+links.setSource                              excuse: rewrites one relationship target; no data is touched
 macro.debug                                  excuse: holds an undo group open across calls
 macro.delete                                 bench
 macro.get                                    bench
