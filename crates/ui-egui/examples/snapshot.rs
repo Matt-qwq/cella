@@ -35,6 +35,7 @@ fn main() {
     let mut script: Option<String> = None;
     let mut filter_menu: Option<(usize, u32)> = None;
     let mut filter_tab: Option<u8> = None;
+    let mut backstage = false;
     let mut right_click: Option<(f32, f32)> = None;
     let mut fake_link: Option<String> = None;
     let mut wait_fonts = false;
@@ -117,6 +118,9 @@ fn main() {
             "--filter-menu" => {
                 filter_menu = args.get(i + 1).and_then(|v| v.split_once(',')).and_then(|(c, r)| Some((c.parse().ok()?, r.parse().ok()?)));
                 i += 1;
+            }
+            "--backstage" => {
+                backstage = true;
             }
             "--filter-tab" => {
                 filter_tab = args.get(i + 1).and_then(|v| v.parse().ok());
@@ -227,6 +231,9 @@ fn main() {
                     app.ui.ribbon_tab = t;
                 }
                 app.grid.pane = pane;
+                if backstage {
+                    app.open_backstage(cella_ui_egui::backstage::Page::Home);
+                }
                 if let Some((col, row)) = filter_menu {
                     app.grid.filter_menu = Some((u32::try_from(col).unwrap_or(0), row, egui::pos2(260.0, 120.0)));
                 }

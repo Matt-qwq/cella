@@ -540,6 +540,37 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
     }
 }
 
+/// A dialog's tab strip: words with an accent rule under the current one, the marker the ribbon
+/// and the filter menu use. `entries` are (key, label); the key is what the dialog stores.
+pub(super) fn tabs(ui: &mut egui::Ui, current: &mut String, entries: &[(&str, &str)]) {
+    let t = crate::theme::Tokens::get(ui.ctx());
+    ui.horizontal(|ui| {
+        for (key, label) in entries {
+            let active = current == key;
+            let galley = ui.painter().layout_no_wrap(label.to_string(), crate::theme::ui_font(13.0), t.text);
+            let (r, resp) = ui.allocate_exact_size(vec2(galley.size().x + 16.0, 28.0), egui::Sense::click());
+            if resp.hovered() && !active {
+                ui.painter().rect_filled(r.shrink2(vec2(0.0, 2.0)), 5.0, t.hover);
+            }
+            let colour = if active { t.text } else { t.text_dim };
+            let font = if active { crate::theme::ui_bold(13.0) } else { crate::theme::ui_font(13.0) };
+            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, label, font, colour);
+            let info = label.to_string();
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, info.clone()));
+            if active {
+                ui.painter().rect_filled(
+                    egui::Rect::from_center_size(egui::pos2(r.center().x, r.bottom() - 3.0), vec2(galley.size().x + 6.0, 2.0)),
+                    1.0,
+                    t.accent,
+                );
+            }
+            if resp.clicked() {
+                *current = key.to_string();
+            }
+        }
+    });
+}
+
 pub(super) fn ok_cancel(ui: &mut egui::Ui, confirm: &mut bool, open: &mut bool) {
     ui.add_space(12.0);
     // A row as tall as the buttons: a right-to-left layout straight in the window takes all the

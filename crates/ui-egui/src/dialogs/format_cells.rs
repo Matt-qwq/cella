@@ -36,41 +36,19 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
     // labels are translated. The Fill tab is keyed by context: the Alignment tab's "Fill" is a
     // different word in some languages.
     let lang = app.ui.language;
-    // Tabs as words with an accent rule under the current one: the same marker the ribbon uses,
-    // rather than a row of chips that read as buttons.
-    let t = theme::Tokens::get(ui.ctx());
-    ui.horizontal(|ui| {
-        for (tab, key) in [
-            ("Number", "Number"),
-            ("Alignment", "Alignment"),
-            ("Font", "Font"),
-            ("Border", "Border"),
-            ("Fill", "Format Cells|Fill"),
-            ("Protection", "Protection"),
-        ] {
-            let label = lang.tr(key);
-            let galley = ui.painter().layout_no_wrap(label.to_string(), theme::ui_font(13.0), t.text);
-            let (r, resp) = ui.allocate_exact_size(vec2(galley.size().x + 16.0, 28.0), egui::Sense::click());
-            if resp.hovered() && d.tab != tab {
-                ui.painter().rect_filled(r.shrink2(vec2(0.0, 2.0)), 5.0, t.hover);
-            }
-            let active = d.tab == tab;
-            let colour = if active { t.text } else { t.text_dim };
-            let font = if active { theme::ui_bold(13.0) } else { theme::ui_font(13.0) };
-            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, label, font, colour);
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, label.to_string()));
-            if active {
-                ui.painter().rect_filled(
-                    egui::Rect::from_center_size(egui::pos2(r.center().x, r.bottom() - 3.0), vec2(galley.size().x + 6.0, 2.0)),
-                    1.0,
-                    t.accent,
-                );
-            }
-            if resp.clicked() {
-                d.tab = tab.to_string();
-            }
-        }
-    });
+    {
+        let lang = app.ui.language;
+        let entries = [
+            ("Number", lang.tr("Number")),
+            ("Alignment", lang.tr("Alignment")),
+            ("Font", lang.tr("Font")),
+            ("Border", lang.tr("Border")),
+            ("Fill", lang.tr("Format Cells|Fill")),
+            ("Protection", lang.tr("Protection")),
+        ];
+        let entries: Vec<(&str, &str)> = entries.iter().map(|(k, l)| (*k, *l)).collect();
+        super::show::tabs(ui, &mut d.tab, &entries);
+    }
     ui.separator();
     let mut st: cella_engine::model::Style = d.values.get("style").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
     let sample = app.session.active().and_then(|doc| doc.wb.active().map(|s| s.value(doc.selection.active))).unwrap_or_default();

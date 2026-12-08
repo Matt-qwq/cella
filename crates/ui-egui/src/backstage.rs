@@ -301,7 +301,9 @@ fn tile(ui: &mut Ui, label: &str, sample: Option<usize>) -> egui::Response {
     let p = ui.painter();
     let thumb = Rect::from_min_size(rect.min, vec2(rect.width(), 104.0));
     p.rect_filled(thumb, 4.0, t.grid_bg);
-    let edge = if resp.hovered() { Stroke::new(2.0, t.accent) } else { Stroke::new(1.0, t.ribbon_border) };
+    // The hairline greys with the rest of the chrome (ribbon_border is all but invisible on a
+    // dark page); hover still draws the accent.
+    let edge = if resp.hovered() { Stroke::new(2.0, t.accent) } else { Stroke::new(1.0, t.separator) };
     let inner = thumb.shrink(10.0);
     let (rows, cols) = (7, 4);
     let (rh, cw) = (inner.height() / rows as f32, inner.width() / cols as f32);
