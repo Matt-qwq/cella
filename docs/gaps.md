@@ -1,6 +1,6 @@
 # Gaps
 
-> **Last reviewed:** 2026-12-08 · **Last updated:** 2026-12-08 · **Change:** 12-08: **the list is back on top, and §5's composed accent is fixed.** The feel round (12-01) and the motion round (12-02) are closed and 0.13.0 shipped, so nothing here is on hold any more. §5's open item — the PDF writer splitting an item by source characters, which drew a composing mark twice and extracted it apart from its base — is closed: when no installed face covers the character, the item now shapes with the document's own face, whose shaper composes `e` + U+0301 into one glyph. Verified in a mount namespace with `/usr/share/fonts` emptied (`unshare -m`, then `mount -t tmpfs none /usr/share/fonts`), where the whole crate passes 52/52. 12-01: **§1's pinned corpus landed** — eighteen real-world
+> **Last reviewed:** 2026-12-08 · **Last updated:** 2026-12-08 · **Change:** 12-08: **the 200 x 200 command-sequence soak is clean and no entry is marked `Open`.** §3's last open item — a hand-hidden row inside a filter reading back as the filter's — is closed, and with it the two other seeds the soak found (`=XLOOKUP` read back as `=@XLOOKUP`, and a `SUM` that held the value from before the edit). Writing the filter's two stores back honestly exposed five more round-trip losses (a filter-hidden row's height, style and outline were dropped by a save), all fixed; the fuzz invariant now compares the line the sheet means rather than the line map each store holds. 12-08: **the list is back on top, and §5's composed accent is fixed.** The feel round (12-01) and the motion round (12-02) are closed and 0.13.0 shipped, so nothing here is on hold any more. §5's open item — the PDF writer splitting an item by source characters, which drew a composing mark twice and extracted it apart from its base — is closed: when no installed face covers the character, the item now shapes with the document's own face, whose shaper composes `e` + U+0301 into one glyph. Verified in a mount namespace with `/usr/share/fonts` emptied (`unshare -m`, then `mount -t tmpfs none /usr/share/fonts`), where the whole crate passes 52/52. 12-01: **§1's pinned corpus landed** — eighteen real-world
 > workbooks pinned by commit and sha256, fetched and verified by `cargo xtask corpus --fetch`
 > ([corpus.md](corpus.md)); what is left is running it where a network exists. 12-01: **the ranked list is on hold in favour of the feel
 > round** — typing latency, IME composition, caret and selection semantics, font rendering and busy feedback
@@ -26,10 +26,11 @@ Kinds: **F** feature · **U** UI/UX · **FF** file format · **H** hardware · *
 
 **The feel and motion rounds are closed** (12-01 and 12-02, [feel.md](feel.md), [motion.md](motion.md))
 and 0.13.0 shipped on 12-02, so nothing here is on hold any more. What outranks the list is
-unchanged: a crash, a lost file or a wrong number. The two `Open` items below were the only ones
-left marked open on 12-01 — §3's hand-hidden row inside a filter and §5's composed mark, and §5 is
-now closed — so the next work is picked from the ranked sections by the owner, with
-[ROADMAP.md](../ROADMAP.md) carrying the wave order (0b stability soak, then the beta exit).
+unchanged: a crash, a lost file or a wrong number. **No entry below is marked `Open` any more**: §5's
+composed mark closed on 12-01, and on 12-08 §3's hand-hidden row inside a filter closed together with
+the rest of the 200 x 200 soak's seeds — the soak now reports 0 invariant failures. The beta exit's
+blockers are therefore all landed; what is left is the ranked list itself, picked by the owner in the
+order below, with [ROADMAP.md](../ROADMAP.md) carrying the wave order.
 
 ## Closed by the upstream-adoption round (2026-11-16)
 
@@ -629,40 +630,38 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   reads **6 model tables and 4 pivot caches** back from Cella's copy. Regression:
   `a_data_model_related_from_the_workbook_is_kept_by_a_save`, `a_large_model_is_carried_whole`;
   `oversized_kept_parts_are_dropped` now sets its own allowance instead of allocating 64 MiB.
-- **Open (12-05, found by the 200 x 200 soak, seed 9):** a row hidden **by hand** inside a filter's
-  data range comes back from a save as one the *filter* hides. The shrinker reduced it to four steps
-  (`home.insertRows 2:3`, `selection.set I12:M15`, `home.hideRows`, `data.filterBy` on column D) and
-  the file is right: one `hidden` attribute cannot say which of the two hid a row, so the reader's
-  `heal_filter_hidden` moves **every** hidden row in a filter range into the bitmap. The row stays
-  hidden, but Clear Filter would not bring it back, and the fuzz harness sees a model that differs.
-  The fix is the criteria matcher in `cella_model` (it lives in `cmd/data.rs` today), so the reader
-  can keep a row the filter would have shown in the line map. Pinned by
-  `rows_hidden_by_hand_beside_a_filter_survive_a_save` (ignored until then) — **fixed 12-08**: the
-  criteria matcher moved into `cella_model::filter`, so the XLSX reader asks the same question the
-  engine answered when the filter ran (`heal_filter_hidden` in `read.rs`), and a row the filter
-  would show stays a hand-hidden line-map row. Pinned by that engine test (red first: "Sales: rows
-  differ after reload" without the reader change) and `a_row_hidden_by_hand_inside_a_filter_range_stays_by_hand`
-  in `crates/xlsx/src/tests/roundtrip.rs`. The same soak found two more: `=XLOOKUP(F16,1:17,1:17)`
-  reads back as `=@XLOOKUP(...)` (seed 178) — **fixed 12-08** as above; and
-  `Grades!F1048576 =SUM(F1:F1048575)` is a number in memory and `#DIV/0!` after a reload (seed 134) —
-  **fixed 12-08**: a formula the pass evaluates keeps its previous value in the store until results
-  are written back, and `PassHost::settled_in` accepted a cell whose slot already held a value as
-  "settled" — so a fold read the store and answered the number from before the edit while the cell
-  had become an error. A fold now runs only when the range holds no cell this pass evaluates.
-  Pinned by `a_stale_fold_does_not_skip_a_formula_the_same_pass_computed` (the soak's fourteen-step
-  shrink; red first: `Number(652.75)` against `#DIV/0!`). The same fold had two more defects fixed
-  on the way: it answered 0 over a range holding a freshly computed error and, once it fell back,
-  counted the cells before it twice (pinned by `a_large_sum_reports_an_error_a_formula_just_became`
-  and `a_large_sum_does_not_count_a_settled_cell_twice`). The 200 x 200 soak is clean: 0 invariant
-  failures, 301 s.
-  The reader's heal exposed five more round-trip losses the old invariant could not see, because
-  it compared the two stores' line maps rather than the lines the sheet means; the fuzz invariant
-  now compares the effective line (hidden-ness plus height, style, outline, collapse) and those
-  five are **fixed 12-08** too. A save dropped the height, style and outline of a row the *filter*
-  hides (they are parked in the filter's saved map, not in the line map — seeds 33, 63, 132, 146,
-  26), and a blank cell of such a row answered with the default style instead of the row's
-  (`blank_style` now reads the parked line). The 200 x 200 soak is down to one failure: seed 134
-  below.
+- **Landed (12-08, found 12-05 by the 200 x 200 soak, seed 9):** a row hidden **by hand** inside a
+  filter's data range came back from a save as one the *filter* hides. One `hidden` attribute cannot
+  say which of the two hid a row, and the reader's `heal_filter_hidden` moved **every** hidden row in
+  a filter range into the bitmap — the row stayed hidden, but Clear Filter would not bring it back
+  and the fuzz harness saw a model that differed. The criteria matcher now lives in
+  `cella_model::filter`, so the reader asks the question the engine answered when the filter ran: a
+  row the filter would show stays a hand-hidden line-map row. Pinned by
+  `rows_hidden_by_hand_beside_a_filter_survive_a_save` (red first: "Sales: rows differ after reload"
+  without the reader change) and `a_row_hidden_by_hand_inside_a_filter_range_stays_by_hand`.
+  Writing the two stores back honestly — and comparing the line the sheet *means* rather than the
+  line map each store happens to hold — exposed five more round-trip losses, fixed with it: a save
+  skipped filter-hidden rows no filter element could own, so a row the user could not see came back
+  visible (seeds 26, 132); it dropped the height, style and outline of a row the filter hides, which
+  are parked in the filter's saved map rather than the line map (seeds 33, 63, 146); a row styled
+  *after* the filter hid it kept the style in the line map and the rest in the parked info, and the
+  save wrote only one of the two (seed 84); and a blank cell of such a row answered with the default
+  style, because `blank_style` did not read the parked line.
+  The same soak found the other two seeds. `=XLOOKUP(F16,1:17,1:17)` read back as `=@XLOOKUP(...)`
+  (seed 178) — the implicit-intersection pass now leaves a formula alone when it calls a function no
+  legacy Excel has (`DYNAMIC_ONLY_FUNCTIONS`, pinned by
+  `a_formula_only_a_dynamic_array_excel_can_write_keeps_its_text`). `Grades!F1048576
+  =SUM(F1:F1048575)` held a number in memory and `#DIV/0!` after a full recalculation (seed 134) — a
+  formula the pass evaluates keeps its previous value in the store until results are written back,
+  and `PassHost::settled_in` called a cell whose slot already held a value "settled", so the fold read
+  the store instead of the pass; a fold now runs only over a range with no cell this pass evaluates
+  (pinned by `a_stale_fold_does_not_skip_a_formula_the_same_pass_computed`, red first:
+  `Number(652.75)` against `#DIV/0!`). Two more fold defects found on the way — it answered 0 over a
+  range holding a freshly computed error, and after falling back counted the cells before it twice —
+  are pinned by `a_large_sum_reports_an_error_a_formula_just_became` and
+  `a_large_sum_does_not_count_a_settled_cell_twice`.
+  **The 200 x 200 soak is clean: 0 invariant failures** in 301 s (four seeds are slow — a performance
+  note, not a correctness one), and `cargo xtask ci` passes all 11 steps.
 
 ### 4. Charts lose options on round trip; shallow chart model (F, FF)
 - **Landed (10-29):** the model carries, and reads/writes/draws, axis scaling (min, max, major unit,
