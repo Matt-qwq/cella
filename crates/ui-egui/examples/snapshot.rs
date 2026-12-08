@@ -33,6 +33,7 @@ fn main() {
     let mut hf_edit: Option<String> = None;
     let mut sheet_group: Option<String> = None;
     let mut script: Option<String> = None;
+    let mut filter_menu: Option<(usize, u32)> = None;
     let mut right_click: Option<(f32, f32)> = None;
     let mut fake_link: Option<String> = None;
     let mut wait_fonts = false;
@@ -110,6 +111,12 @@ fn main() {
             }
             // A JSONL file of {"command", "params"}: the reliable way to drive a render on Windows,
             // where a shell will not pass JSON through --cmd unchanged.
+            // `--filter-menu 0,0` opens the filter dropdown of that column's header, so a menu
+            // layout can be looked at the way the grid draws it.
+            "--filter-menu" => {
+                filter_menu = args.get(i + 1).and_then(|v| v.split_once(',')).and_then(|(c, r)| Some((c.parse().ok()?, r.parse().ok()?)));
+                i += 2;
+            }
             "--script" => {
                 i += 1;
                 script = args.get(i).cloned();
@@ -212,6 +219,9 @@ fn main() {
                     app.ui.ribbon_tab = t;
                 }
                 app.grid.pane = pane;
+                if let Some((col, row)) = filter_menu {
+                    app.grid.filter_menu = Some((u32::try_from(col).unwrap_or(0), row, egui::pos2(260.0, 120.0)));
+                }
                 if let Some(g) = &sheet_group {
                     app.grid.sheet_group = g.split(',').filter_map(|n| n.trim().parse::<usize>().ok()).collect();
                     if let Some(first) = app.grid.sheet_group.first() {

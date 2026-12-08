@@ -2152,6 +2152,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Scenario Summary" => "方案摘要",
         "Secondary Axis" => "次坐标轴",
         "Select All" => "全选",
+        "Invert" => "反选",
+        "Contains any keyword, separated by spaces" => "包含任一关键字，空格分隔",
         "Select Current Region" => "选择当前区域",
         "Select Dependents" => "选择从属单元格",
         "Select Entire Column" => "选择整列",
