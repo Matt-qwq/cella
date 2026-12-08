@@ -225,7 +225,10 @@ pub fn contributors_ui(ui: &mut egui::Ui) {
                 }
             }
         });
-        if ui.button(if v.ascending { "▲" } else { "▼" }).on_hover_text(crate::widgets::tr(ui, "Reverse the order")).clicked() {
+        // A drawn icon, not a typed arrow: the floor is that icons come from the icon set.
+        let order_icon = if v.ascending { crate::icons::Icon::SortAsc } else { crate::icons::Icon::SortDesc };
+        let t = crate::theme::Tokens::get(ui.ctx());
+        if crate::widgets::icon_button(ui, order_icon, t.text_dim, crate::widgets::tr(ui, "Reverse the order"), egui::vec2(22.0, 22.0)).clicked() {
             v.ascending = !v.ascending;
         }
         ui.separator();
@@ -239,7 +242,7 @@ pub fn contributors_ui(ui: &mut egui::Ui) {
     let list = sorted(CONTRIBUTORS, v.names, v.key, v.ascending);
     let counts =
         crate::widgets::tr(ui, "{} contributors · {} commits").replacen("{}", &list.len().to_string(), 1).replacen("{}", &grouped(TOTAL_COMMITS), 1);
-    ui.label(RichText::new(counts).small().weak());
+    ui.label(RichText::new(counts).small().color(crate::theme::Tokens::get(ui.ctx()).text_dim));
     ui.separator();
     egui::ScrollArea::both().auto_shrink([false, false]).max_height(340.0).show(ui, |ui| {
         if list.is_empty() {

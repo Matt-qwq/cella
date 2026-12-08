@@ -7,13 +7,11 @@ use serde_json::{Value as Json, json};
 use crate::SheetApp;
 
 pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
-    ui.horizontal(|ui| {
-        for tab in ["Find", "Replace"] {
-            if ui.selectable_label(d.tab == tab, crate::widgets::tr(ui, tab)).clicked() {
-                d.tab = tab.into();
-            }
-        }
-    });
+    {
+        let entries = [("Find", crate::widgets::tr(ui, "Find")), ("Replace", crate::widgets::tr(ui, "Replace"))];
+        let entries: Vec<(&str, &str)> = entries.iter().map(|(k, l)| (*k, *l)).collect();
+        super::show::tabs(ui, &mut d.tab, &entries);
+    }
     let mut what = d.values.get("what").and_then(Json::as_str).unwrap_or("").to_string();
     let mut with = d.values.get("with").and_then(Json::as_str).unwrap_or("").to_string();
     ui.horizontal(|ui| {
