@@ -177,6 +177,26 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
         _ => window,
     };
     window.show(ctx, |ui| {
+        // One control vocabulary for every dialog: 22 px tall, 4 px corners, the app's 13 px type,
+        // and the accent's soft fill for a selection. egui's defaults (18 px, sharper corners,
+        // a blue selection) were showing through in every form.
+        {
+            let t = crate::theme::Tokens::get(ui.ctx());
+            let style = ui.style_mut();
+            style.spacing.interact_size.y = 22.0;
+            style.text_styles.insert(egui::TextStyle::Button, crate::theme::ui_font(13.0));
+            style.text_styles.insert(egui::TextStyle::Body, crate::theme::ui_font(13.0));
+            style.visuals.selection.bg_fill = t.accent_soft;
+            style.visuals.selection.stroke = egui::Stroke::new(1.0, t.accent);
+            for w in [
+                &mut style.visuals.widgets.inactive,
+                &mut style.visuals.widgets.hovered,
+                &mut style.visuals.widgets.active,
+                &mut style.visuals.widgets.open,
+            ] {
+                w.corner_radius = egui::CornerRadius::same(4);
+            }
+        }
         ui.set_min_width(width - 20.0);
         // Header: title at the left, ✕ at the right, a hairline under both; dragging it moves the
         // window, the job egui's title bar did.
