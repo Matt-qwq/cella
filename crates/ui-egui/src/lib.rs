@@ -428,6 +428,12 @@ pub struct SheetApp {
     pub selected_chart: Option<u32>,
     /// What the Format pane is editing: the chart area, an axis or one series.
     pub format_selection: chart_format::Selection,
+    /// The last command F4 repeats, with the params it ran with (see [`repeats_on_f4`]).
+    pub last_action: Option<(String, serde_json::Value)>,
+    /// Which figures the status bar shows for a selection, in this order: sum, average, count,
+    /// numerical count, minimum, maximum. Right-clicking the figures changes the set, as in
+    /// Excel and WPS; the default is Excel's (average, count, sum).
+    pub status_stats: [bool; 6],
     /// The system clipboard's text when Cella last copied without publishing to it (a
     /// control-channel or MCP `edit.copy`/`edit.cut`). While the system clipboard still holds this
     /// text, Cella's copy is the newer one and Paste uses it.
@@ -527,6 +533,8 @@ impl SheetApp {
             shots: control::Shots::default(),
             selected_chart: None,
             format_selection: chart_format::Selection::Chart,
+            last_action: None,
+            status_stats: [true, true, true, false, false, false],
             clipboard_text_at_copy: None,
             cut_text: None,
             tab_run: None,
@@ -591,7 +599,12 @@ impl SheetApp {
     /// Runs an engine command (or a UI command) and handles UI requests it makes.
     pub fn run(&mut self, id: &str, params: Json) -> Result<Json, String> {
         let started = now_ms();
-        let r = self.run_command(id, params);
+        let r = self.run_command(id, params.clone());
+        // F4 repeats the last command a person would want repeated: a formatting or edit action,
+        // not a selection move, a view change or an undo. Stored with the params it ran with.
+        if r.is_ok() && repeats_on_f4(id) {
+            self.last_action = Some((id.to_string(), params));
+        }
         self.record_command_time(id, now_ms() - started);
         // An undo, a redo or a paste moved the selection to what it touched (the engine restores it
         // for undo and redo, the paste sets it): flash that range and make sure the view is on it,
@@ -2255,4 +2268,15 @@ mod idle_release_tests {
         assert_eq!(after.undo, before.undo);
         assert_eq!(after.pending_release, 0, "and the queue line stays zero");
     }
+}
+
+/// Whether F4 may repeat a command: the edit and formatting families, never selection, view,
+/// file or history traffic (repeating an undo or a scroll would be nonsense).
+pub(crate) fn repeats_on_f4(id: &str) -> bool {
+    const SKIP: &[&str] =
+        &["edit.undo", "edit.redo", "edit.copy", "edit.cut", "edit.paste", "selection.set", "file.save", "file.open", "file.new", "file.close"];
+    if SKIP.contains(&id) {
+        return false;
+    }
+    ["home.", "edit.", "data.", "insert.", "formulas."].iter().any(|p| id.starts_with(p))
 }

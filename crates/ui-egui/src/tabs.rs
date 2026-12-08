@@ -391,7 +391,14 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                         app.run_or_alert("sheet.hide", json!({"sheets": &batch}));
                                         app.grid.sheet_group.clear();
                                     }
-                                    if ui.button(app.ui.language.tr("Unhide…")).clicked() || hit(7) {
+                                    // Disabled, as in WPS and Excel, when the workbook has nothing to
+                                    // unhide: the item used to open a dialog that could not act.
+                                    let hidden = app
+                                        .session
+                                        .active()
+                                        .is_some_and(|d| d.wb.sheets.iter().any(|s| s.visibility != cella_engine::model::Visibility::Visible));
+                                    let unhide = ui.add_enabled(hidden, egui::Button::new(app.ui.language.tr("Unhide…")));
+                                    if unhide.clicked() || (hidden && hit(7)) {
                                         app.run_or_alert("sheet.unhide", json!({}));
                                     }
                                     ui.separator();
@@ -579,20 +586,45 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                             let code = if code == "General" { "#,##0.##########".to_string() } else { code };
                             cella_engine::display::format(&cella_engine::core::Value::Number(v), &code, &d.wb).text.trim_end_matches('.').to_string()
                         };
-                        let mut parts = Vec::new();
-                        if st.numeric > 0 {
+                        // Which figures show is the user's choice, as in Excel and WPS: the
+                        // defaults are Excel's, and a right-click on the figures opens the menu.
+                        let choice = app.status_stats;
+                        let mut parts: Vec<String> = Vec::new();
+                        if choice[0] && st.numeric > 0 {
                             parts.push(crate::widgets::tr(ui, "Sum: {}").replace("{}", &fmt(st.sum)));
                         }
-                        if st.count > 0 {
-                            parts.push(crate::widgets::tr(ui, "Count: {}").replace("{}", &st.count.to_string()));
-                        }
-                        if let Some(a) = st.average {
+                        if choice[1]
+                            && let Some(a) = st.average
+                        {
                             parts.push(crate::widgets::tr(ui, "Average: {}").replace("{}", &fmt(a)));
                         }
-                        for p in parts {
+                        if choice[2] && st.count > 0 {
+                            parts.push(crate::widgets::tr(ui, "Count: {}").replace("{}", &st.count.to_string()));
+                        }
+                        if choice[3] && st.numeric > 0 {
+                            parts.push(crate::widgets::tr(ui, "Numerical Count: {}").replace("{}", &st.numeric.to_string()));
+                        }
+                        if choice[4] && st.numeric > 0 {
+                            parts.push(crate::widgets::tr(ui, "Min: {}").replace("{}", &fmt(st.min)));
+                        }
+                        if choice[5] && st.numeric > 0 {
+                            parts.push(crate::widgets::tr(ui, "Max: {}").replace("{}", &fmt(st.max)));
+                        }
+                        let start = ui.cursor().min;
+                        for p in &parts {
                             ui.label(egui::RichText::new(p).font(theme::ui_font(12.5)).color(t.text_dim));
                             ui.add_space(10.0);
                         }
+                        let rect = egui::Rect::from_min_max(start, ui.cursor().min);
+                        let resp = ui.interact(rect, ui.id().with("status_stats"), egui::Sense::click());
+                        resp.context_menu(|ui| {
+                            for (i, label) in [(0, "Sum"), (1, "Average"), (2, "Count"), (3, "Numerical Count"), (4, "Min"), (5, "Max")] {
+                                let mut on = app.status_stats[i];
+                                if ui.checkbox(&mut on, crate::widgets::tr(ui, label)).changed() {
+                                    app.status_stats[i] = on;
+                                }
+                            }
+                        });
                     }
                 });
             });

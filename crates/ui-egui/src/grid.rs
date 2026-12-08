@@ -3075,8 +3075,18 @@ fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Response, geo: &
             && !mods.shift
         {
             app.grid.last_click = None;
-            // Following a hyperlink requires a single click in Excel; double-click edits.
+            // Following a hyperlink requires a single click in Excel; double-click edits, with the
+            // caret where the pointer was (Excel and WPS do that; the bar put it at the end).
             app.begin_edit(None, false);
+            if let Some(ed) = app.editor.as_mut() {
+                let rect = geo.cell_rect(sh, c);
+                let chars = sh.value(c).as_text().map(|t| t.chars().count()).unwrap_or(0);
+                if chars > 0 && rect.width() > 1.0 {
+                    let frac = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+                    ed.caret = ((chars as f32 * frac).round() as usize).min(chars);
+                    ed.caret_to_end = false;
+                }
+            }
             return;
         }
         app.grid.last_click = Some((c, now));
@@ -3343,7 +3353,12 @@ fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Response, geo: &
             Drag::Move { to: Some(to), .. } => {
                 let src = sel.current();
                 if to != src.start {
-                    let _ = app.session.run("edit.cut", json!({"range": src.a1()}));
+                    // Ctrl (Cmd on macOS) drags a copy, as in Excel and WPS.
+                    if mods.command {
+                        let _ = app.session.run("edit.copy", json!({"range": src.a1()}));
+                    } else {
+                        let _ = app.session.run("edit.cut", json!({"range": src.a1()}));
+                    }
                     let _ = app.run("edit.paste", json!({"at": to.a1()}));
                 }
             }
@@ -3953,7 +3968,22 @@ fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, geo:
                         app.open_dialog("macros", json!({}));
                     }
                     Key::F9 => app.run_or_alert("formulas.calculateNow", json!({})),
-                    Key::F4 if !cmd => {}
+                    // F4 repeats the last edit or format, as in Excel and WPS. A command that
+                    // takes a target runs on the current selection instead of the one it ran on:
+                    // bold on A1, select C3, F4, and C3 goes bold.
+                    Key::F4 if !cmd => {
+                        if let Some((id, mut params)) = app.last_action.clone() {
+                            if let Some(obj) = params.as_object_mut() {
+                                let target = app.session.active().map(|d| d.selection.current().a1()).unwrap_or_default();
+                                for key in ["range", "cell"] {
+                                    if obj.contains_key(key) {
+                                        obj.insert(key.to_string(), json!(target));
+                                    }
+                                }
+                            }
+                            let _ = app.run(&id, params);
+                        }
+                    }
                     _ if cmd && !crate::keymap::altgr_text(ctx, m, ctx.os() == egui::os::OperatingSystem::Mac) => {
                         crate::ribbon::shortcut(app, key, m)
                     }
