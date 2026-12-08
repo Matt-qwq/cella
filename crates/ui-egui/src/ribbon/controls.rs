@@ -230,7 +230,12 @@ fn combo_popup(
 }
 
 pub(super) fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[(&str, &str, serde_json::Value)]) {
-    for (label, id, p) in items {
+    // Letters for every item that has one (separators none), and the letter typed this frame:
+    // pressing it runs the item, as Excel and WPS menus do even when their labels are Chinese.
+    let labels: Vec<&str> = items.iter().map(|(l, _, _)| *l).collect();
+    let letters = crate::widgets::menu_letters(&labels);
+    let typed = crate::widgets::typed_menu_letter(ui);
+    for (n, (label, id, p)) in items.iter().enumerate() {
         if *label == "-" {
             ui.separator();
             continue;
@@ -240,7 +245,8 @@ pub(super) fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[(&str, &str, 
         if let Some(sequence) = keytip_table::item_letter(app.keytips.prefix().unwrap_or_default(), id) {
             keytip(app, ui, sequence, pos2(response.rect.right() - 10.0, response.rect.center().y));
         }
-        if response.clicked() {
+        let by_letter = typed.is_some() && typed == letters.get(n).copied().flatten();
+        if response.clicked() || by_letter {
             if let Some(d) = id.strip_prefix("dialog:") {
                 app.open_dialog(d, p.clone());
             } else if *id == "edit.paste" {

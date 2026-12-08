@@ -427,8 +427,14 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
         });
 
         let sort_cell = Cell::new(Icon::SortAsc, "data.sortAscending").label(lang.tr("Sort")).tip("Sort & Filter").caret();
-        let filter_cell = Cell::new(Icon::Filter, "data.filter").row(1).label(lang.tr("Filter")).tip("Filter").caret();
-        let ((sort, _), (filter, _)) = g.pair(sort_cell, filter_cell);
+        // Filter is a split button, as in WPS: the face toggles the filter on the selection, the
+        // arrow opens the menu. With a caret alone the face only opened the menu, so turning the
+        // filter on took a second click on "Filter".
+        let filter_cell = Cell::new(Icon::Filter, "data.filter").row(1).label(lang.tr("Filter")).tip("Toggle Filter").split();
+        let ((sort, _), (filter, filter_menu)) = g.pair(sort_cell, filter_cell);
+        if filter.clicked() {
+            act(app, "data.filter", json!({}));
+        }
         egui::Popup::menu(&sort).show(|ui| {
             menu_items(
                 app,
@@ -440,7 +446,7 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
                 ],
             );
         });
-        egui::Popup::menu(&filter).show(|ui| {
+        egui::Popup::menu(&filter_menu).show(|ui| {
             menu_items(
                 app,
                 ui,

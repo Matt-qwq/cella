@@ -335,7 +335,24 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                 let many = batch.len() > 1;
                                 resp.context_menu(|ui| {
                                     ui.set_min_width(180.0);
-                                    if ui.button(app.ui.language.tr("Insert Sheet")).clicked() {
+                                    // WPS (and Excel) take a Latin letter for each item even in a
+                                    // Chinese menu: right-click, D, and the sheet is gone.
+                                    const LABELS: &[&str] = &[
+                                        "Insert Sheet",
+                                        "Delete",
+                                        "Rename",
+                                        "Move or Copy…",
+                                        "Duplicate",
+                                        "Tab Color",
+                                        "Hide",
+                                        "Unhide…",
+                                        "Protect Sheet…",
+                                        "Select All Sheets",
+                                    ];
+                                    let letters = crate::widgets::menu_letters(LABELS);
+                                    let typed = crate::widgets::typed_menu_letter(ui);
+                                    let hit = |n: usize| typed.is_some() && typed == letters.get(n).copied().flatten();
+                                    if ui.button(app.ui.language.tr("Insert Sheet")).clicked() || hit(0) {
                                         app.run_or_alert("home.insertSheet", json!({"before": i}));
                                     }
                                     let delete_label = if many {
@@ -343,18 +360,18 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                     } else {
                                         app.ui.language.tr("Delete").to_string()
                                     };
-                                    if ui.button(delete_label).clicked() {
+                                    if ui.button(delete_label).clicked() || hit(1) {
                                         app.run_or_alert("home.deleteSheet", json!({"sheets": &batch}));
                                         app.grid.sheet_group.clear();
                                     }
-                                    if ui.button(app.ui.language.tr("Rename")).clicked() {
+                                    if ui.button(app.ui.language.tr("Rename")).clicked() || hit(2) {
                                         app.grid.renaming_tab = Some(i);
                                         app.grid.rename_text = name.clone();
                                     }
-                                    if ui.button(app.ui.language.tr("Move or Copy…")).clicked() {
+                                    if ui.button(app.ui.language.tr("Move or Copy…")).clicked() || hit(3) {
                                         app.open_dialog("moveSheet", json!({"sheet": i}));
                                     }
-                                    if ui.button(app.ui.language.tr("Duplicate")).clicked() {
+                                    if ui.button(app.ui.language.tr("Duplicate")).clicked() || hit(4) {
                                         app.run_or_alert("sheet.move", json!({"sheet": i, "to": i + 1, "copy": true}));
                                     }
                                     ui.menu_button(app.ui.language.tr("Tab Color"), |ui| {
@@ -370,11 +387,11 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                     } else {
                                         app.ui.language.tr("Hide").to_string()
                                     };
-                                    if ui.button(hide_label).clicked() {
+                                    if ui.button(hide_label).clicked() || hit(6) {
                                         app.run_or_alert("sheet.hide", json!({"sheets": &batch}));
                                         app.grid.sheet_group.clear();
                                     }
-                                    if ui.button(app.ui.language.tr("Unhide…")).clicked() {
+                                    if ui.button(app.ui.language.tr("Unhide…")).clicked() || hit(7) {
                                         app.run_or_alert("sheet.unhide", json!({}));
                                     }
                                     ui.separator();
@@ -386,11 +403,15 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                             app.ui.language.tr("Protect Sheet…")
                                         })
                                         .clicked()
+                                        || hit(8)
                                     {
                                         app.open_dialog("protectSheet", json!({}));
                                     }
-                                    if ui.button(app.ui.language.tr("Select All Sheets")).clicked() {
-                                        ui.close();
+                                    if ui.button(app.ui.language.tr("Select All Sheets")).clicked() || hit(9) {
+                                        // Every sheet joins the group, the active one included: the
+                                        // command used to close the menu and change nothing.
+                                        let n = app.session.active().map(|d| d.wb.sheets.len()).unwrap_or(0);
+                                        app.grid.sheet_group = (0..n).collect();
                                     }
                                 });
                             }
@@ -848,6 +869,11 @@ mod a11y_status_tests {
 /// adds or removes the tab, Shift takes the run between the active sheet and the one clicked.
 fn group_after_click(group: &mut Vec<usize>, i: usize, anchor: usize, mods: egui::Modifiers) {
     if mods.command {
+        // The first Ctrl-click groups the tab it lands on *with the one that was active*: starting
+        // from an empty list grouped one sheet only, which looked like nothing happened.
+        if group.is_empty() && anchor != i {
+            group.push(anchor);
+        }
         match group.iter().position(|x| *x == i) {
             Some(at) => {
                 group.remove(at);
@@ -870,11 +896,11 @@ mod group_tests {
     fn ctrl_adds_and_removes_shift_takes_the_run_and_a_plain_click_clears() {
         let mut g = Vec::new();
         group_after_click(&mut g, 1, 0, egui::Modifiers::COMMAND);
-        assert_eq!(g, vec![1]);
+        assert_eq!(g, vec![0, 1], "the first Ctrl-click groups the tab with the active one");
         group_after_click(&mut g, 2, 1, egui::Modifiers::COMMAND);
-        assert_eq!(g, vec![1, 2]);
+        assert_eq!(g, vec![0, 1, 2], "a second Ctrl-click adds to the group already made");
         group_after_click(&mut g, 2, 2, egui::Modifiers::COMMAND);
-        assert_eq!(g, vec![1], "a second ctrl+click takes the tab back out");
+        assert_eq!(g, vec![0, 1], "ctrl+click again takes the tab back out");
         group_after_click(&mut g, 3, 1, egui::Modifiers::SHIFT);
         assert_eq!(g, vec![1, 2, 3], "shift+click takes the run from the active sheet");
         group_after_click(&mut g, 0, 3, egui::Modifiers::SHIFT);

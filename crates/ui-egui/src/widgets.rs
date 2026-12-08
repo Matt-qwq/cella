@@ -668,3 +668,57 @@ mod tooltip_shortcut_tests {
         }
     }
 }
+
+/// The Latin accelerator a menu item answers to: the first ASCII letter of its *English* label,
+/// so a Chinese menu still takes what Excel and WPS accept there (删除 → D, 重命名 → R). Items in
+/// one menu get distinct letters, in list order: a second item that would start with the same
+/// letter takes the next unused one from its own label ("Duplicate" after "Delete" answers to U).
+pub fn menu_letters(labels: &[&str]) -> Vec<Option<char>> {
+    let mut used: Vec<char> = Vec::new();
+    labels
+        .iter()
+        .map(|label| {
+            let mut letters = label.chars().filter(char::is_ascii_alphabetic).map(|c| c.to_ascii_lowercase());
+            letters.find(|c| !used.contains(c)).inspect(|c| used.push(*c))
+        })
+        .collect()
+}
+
+/// The letter typed while a menu is open this frame, if one was (the event is consumed so the
+/// grid behind does not also see the key). Nothing is taken while a text field has focus.
+pub fn typed_menu_letter(ui: &egui::Ui) -> Option<char> {
+    if ui.memory(|m| m.focused()).is_some() {
+        return None;
+    }
+    let mut typed = None;
+    ui.input_mut(|i| {
+        i.events.retain(|e| match e {
+            egui::Event::Text(t) if typed.is_none() => match t.chars().find(|c| c.is_ascii_alphabetic()) {
+                Some(c) => {
+                    typed = Some(c.to_ascii_lowercase());
+                    false
+                }
+                None => true,
+            },
+            _ => true,
+        });
+    });
+    typed
+}
+
+#[cfg(test)]
+mod mnemonic_tests {
+    use super::*;
+
+    #[test]
+    fn menu_letters_are_the_first_unused_letters() {
+        let l = menu_letters(&["Delete", "Duplicate", "Rename", "Move or Copy…", "Select All Sheets"]);
+        assert_eq!(l, vec![Some('d'), Some('u'), Some('r'), Some('m'), Some('s')]);
+    }
+
+    #[test]
+    fn menu_letters_skip_items_without_latin_letters() {
+        let l = menu_letters(&["删除", "Delete"]);
+        assert_eq!(l, vec![None, Some('d')]);
+    }
+}

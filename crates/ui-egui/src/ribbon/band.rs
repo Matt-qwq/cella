@@ -34,7 +34,7 @@ const CARET_W: f32 = 11.0;
 const SPLIT_W: f32 = 14.0;
 /// The hairline between two groups, and the room either side of it.
 const SEP_W: f32 = 1.0;
-const SEP_GAP: f32 = 4.0;
+const SEP_GAP: f32 = 3.0;
 /// The label type size: the reference's labels are 11 px.
 const LABEL: f32 = 11.0;
 
