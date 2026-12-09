@@ -19,7 +19,7 @@ use crate::widgets::tooltip_text;
 use super::controls::keytip_at_corner;
 
 /// Heights of the two rows.
-pub(super) const ROW_H: [f32; 2] = [26.0, 24.0];
+pub(super) const ROW_H: [f32; 2] = [27.0, 27.0];
 /// The gap between the rows.
 const GAP: f32 = 2.0;
 /// Space above and below the two rows.
@@ -27,16 +27,16 @@ const PAD: f32 = 12.0;
 /// The band's height: the reference strip is 74 px, its content running from y 14 to y 64.
 pub(super) const BAND_H: f32 = PAD * 2.0 + ROW_H[0] + GAP + ROW_H[1];
 /// An icon-only cell: a 16 px glyph with room either side.
-const ICON_W: f32 = 21.0;
+const ICON_W: f32 = 25.0;
 /// The width of a caret drawn inside its cell.
 const CARET_W: f32 = 11.0;
 /// The caret segment of a split cell.
 const SPLIT_W: f32 = 14.0;
 /// The hairline between two groups, and the room either side of it.
 const SEP_W: f32 = 1.0;
-const SEP_GAP: f32 = 3.0;
+const SEP_GAP: f32 = 9.0;
 /// The label type size: the reference's labels are 11 px.
-const LABEL: f32 = 11.0;
+const LABEL: f32 = 11.5;
 
 /// Every field-like control in the band is this tall, centred in its row: the font box, the size
 /// box and the style box used to take their row whole or shrink it by a pixel each, so the three
@@ -293,9 +293,14 @@ impl Group<'_, '_> {
 
     fn keytip(&self, c: &Cell<'_>, r: Rect) {
         if let Some(sequence) = keytip_table::control_badge(self.prefix, c.cmd) {
-            // Above and to the right of the cell: centred on the cell's bottom edge, a badge
-            // sat on the icon of the row below.
-            keytip_at_corner(self.ui, self.prefix, sequence, pos2(r.right() + 1.0, r.top() - 1.0));
+            // On the icon itself, like Excel's stickers: above the cell it landed on the row
+            // below, and above the band it landed on the tab strip.
+            let icon = match c.kind {
+                Kind::Primary => Rect::from_center_size(pos2(r.center().x, r.top() + ROW_H[0] / 2.0), vec2(20.0, 20.0)),
+                Kind::Field => return,
+                Kind::Icon | Kind::Verb => Rect::from_center_size(pos2(r.left() + ICON_W / 2.0, r.center().y), vec2(20.0, 20.0)),
+            };
+            keytip_at_corner(self.ui, self.prefix, sequence, icon.center());
         }
     }
 
@@ -478,7 +483,9 @@ mod tests {
 
     #[test]
     fn the_band_is_two_rows_and_their_padding() {
-        assert_eq!(BAND_H, 76.0);
+        // The reference strip is 80 px tall: 12 px of padding, a 27 px row, the 2 px gap, a 27 px
+        // row, 12 px of padding.
+        assert_eq!(BAND_H, 80.0);
         assert_eq!(PAD * 2.0 + ROW_H[0] + GAP + ROW_H[1], BAND_H);
     }
 

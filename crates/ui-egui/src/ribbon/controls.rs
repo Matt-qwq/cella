@@ -31,9 +31,8 @@ pub(super) fn keytip(app: &SheetApp, ui: &Ui, sequence: &str, at: egui::Pos2) {
     paint_keytip(ui, rest, at);
 }
 
-/// Paint the rest of a sequence with its **bottom-right corner** at `corner`: the badge hangs
-/// above and to the right of its control, the way Excel's does, so it covers neither the control
-/// itself nor the row below (centring it on the control's bottom edge did both).
+/// Paint the rest of a sequence **centred** on `at`: the badge sits on the control's icon the
+/// way Excel's stickers do.
 pub(super) fn keytip_at_corner(ui: &Ui, prefix: &str, sequence: &str, corner: egui::Pos2) {
     let Some(rest) = sequence.strip_prefix(prefix).filter(|s| !s.is_empty()) else { return };
     paint_keytip_corner(ui, rest, corner);
@@ -47,7 +46,7 @@ fn paint_keytip_corner(ui: &Ui, rest: &str, corner: egui::Pos2) {
         ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("ribbon_keytips"))).with_clip_rect(ui.ctx().content_rect());
     let text = painter.layout_no_wrap(rest.to_string(), theme::ui_bold(10.5), t.text);
     let size = text.size() + vec2(7.0, 3.0);
-    let rect = egui::Rect::from_min_max(egui::pos2(corner.x - size.x, corner.y - size.y), corner);
+    let rect = egui::Rect::from_center_size(corner, size);
     painter.rect_filled(rect, 2.0, t.input_bg);
     painter.rect_stroke(rect, 2.0, Stroke::new(1.0, t.text_dim), StrokeKind::Inside);
     painter.galley(rect.min + vec2(3.5, 1.5), text, t.text);

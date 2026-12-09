@@ -61,7 +61,11 @@ fn the_chevron_scrolls_the_band() {
 
 #[test]
 fn a_wide_window_keeps_the_whole_band() {
-    for (w, h) in [(1440.0, 900.0), (1920.0, 1080.0), (2560.0, 1440.0), (3440.0, 1440.0)] {
+    // 1680 is where the English band fits after the metrics were opened up to the reference's
+    // (taller rows, 20 px icons, 25 px slots, 9 px group gaps): English labels run longer, and
+    // below this the band scrolls the way the reference does. The shipped Chinese interface
+    // needs 1560 (see the test below).
+    for (w, h) in [(1680.0, 900.0), (1920.0, 1080.0), (2560.0, 1440.0), (3440.0, 1440.0)] {
         let harness = harness(w, h, Language::En);
         assert!(harness.query_by_label(RIGHT).is_none(), "{w}x{h}: the band fits, so there is nothing to scroll");
         assert!(harness.query_by_label(LEFT).is_none(), "{w}x{h}: and nothing is scrolled away");
@@ -69,10 +73,11 @@ fn a_wide_window_keeps_the_whole_band() {
 }
 
 #[test]
-fn the_chinese_band_fits_the_default_window() {
-    // The shipped Chinese interface is narrower than the English one: it still fits 1440 px, which
-    // is the window the app opens at.
-    let harness = harness(1440.0, 900.0, Language::Zh);
-    assert!(harness.query_by_label("向右滚动功能区").is_none(), "1440 px: the Chinese band fits, so it does not scroll");
-    assert!(harness.query_by_label("向左滚动功能区").is_none(), "1440 px: and nothing is scrolled away");
+fn the_chinese_band_fits_a_desktop_window() {
+    // After the band's metrics were opened to the reference's (taller rows, 20 px icons, 25 px
+    // icon slots, 9 px group gaps) the shipped Chinese interface needs 1560 px: at 1440 it
+    // scrolls with the chevrons, the way the reference does when it does not fit.
+    let harness = harness(1560.0, 900.0, Language::Zh);
+    assert!(harness.query_by_label("向右滚动功能区").is_none(), "1560 px: the Chinese band fits, so it does not scroll");
+    assert!(harness.query_by_label("向左滚动功能区").is_none(), "1560 px: and nothing is scrolled away");
 }

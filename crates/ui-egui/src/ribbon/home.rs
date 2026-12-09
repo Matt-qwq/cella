@@ -98,7 +98,7 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
     // Font: the two fields on top, the toggles under them.
     band.group(|g| {
         let name = st.font.name.clone();
-        let font = g.cell(Cell::field(&name, 132.0, "home.fontName"));
+        let font = g.cell(Cell::field(&name, 168.0, "home.fontName"));
         font_combo(app, g, &font, &name);
         let size_text = if st.font.size.fract() == 0.0 { format!("{}", st.font.size as i32) } else { format!("{}", st.font.size) };
         g.widget(0, 52.0, |ui, rect| size_box(app, ui, rect, &size_text));
