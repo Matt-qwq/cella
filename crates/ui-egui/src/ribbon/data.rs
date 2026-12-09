@@ -88,8 +88,8 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
         }
     });
 
-    // Data tools: two rows of buttons, each column a pair, so the rows share their edges instead
-    // of drifting (the reference pairs 排序 over 筛选 the same way).
+    // Data tools: two rows, one idea per column, so the rows share their edges and no column is
+    // left with a wide gap under a narrow button.
     band.group(|g| {
         let ((split, _), (compare, _)) = g.pair(
             Cell::new(Icon::TextColumns, "data.textToColumns").label(lang.tr("Split")),
@@ -101,23 +101,22 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
         if compare.clicked() {
             app.open_dialog("compareRanges", json!({}));
         }
-        // SQL over the sheets: the join/group/rank a formula makes awkward to write.
-        let ((dup, _), (sql, _)) = g.pair(
-            Cell::new(Icon::Duplicates, "data.removeDuplicates").label(lang.tr("Duplicates")),
+        let ((flash, _), (sql, _)) = g.pair(
+            Cell::new(Icon::FillDown, "edit.flashFill").label(lang.tr("Flash Fill")),
             Cell::new(Icon::Table, "data.sqlQuery").row(1).label(lang.tr("SQL")),
         );
-        if dup.clicked() {
-            app.open_dialog("removeDuplicates", json!({}));
+        if flash.clicked() {
+            act(app, "edit.flashFill", json!({}));
         }
         if sql.clicked() {
             app.open_dialog("sqlQuery", json!({}));
         }
-        let ((flash, _), (validation, validation_menu)) = g.pair(
-            Cell::new(Icon::FillDown, "edit.flashFill"),
+        let ((dup, _), (validation, validation_menu)) = g.pair(
+            Cell::new(Icon::Duplicates, "data.removeDuplicates").label(lang.tr("Duplicates")),
             Cell::new(Icon::Validation, "data.validation").row(1).label(lang.tr("Validation")).split(),
         );
-        if flash.clicked() {
-            act(app, "edit.flashFill", json!({}));
+        if dup.clicked() {
+            app.open_dialog("removeDuplicates", json!({}));
         }
         if validation.clicked() {
             app.open_dialog("dataValidation", json!({}));
