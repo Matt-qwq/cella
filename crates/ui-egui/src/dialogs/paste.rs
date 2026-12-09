@@ -1,3 +1,4 @@
+use super::show::BUTTON_GAP;
 use super::{Dialog, Field};
 
 use egui::{Color32, Key, Stroke, vec2};
@@ -59,9 +60,13 @@ pub(super) fn paste_special(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialo
     });
     ui.add_space(8.0);
     ui.separator();
+    // The same distance from the rule to the button row as the forms put between their last
+    // field and OK/Cancel.
+    ui.add_space(BUTTON_GAP);
     ui.horizontal(|ui| {
         // Excel's Paste Link pastes references to the copied cells straight away.
-        if ui.button(lang.tr("Paste Link")).on_hover_text(lang.tr("Paste formulas that refer to the copied cells")).clicked() {
+        let link = ui.add(egui::Button::new(lang.tr("Paste Link")).min_size(vec2(0.0, 28.0)));
+        if link.on_hover_text(lang.tr("Paste formulas that refer to the copied cells")).clicked() {
             d.values.insert("what".into(), json!("all"));
             d.values.insert("operation".into(), json!("none"));
             d.values.insert("link".into(), json!(true));

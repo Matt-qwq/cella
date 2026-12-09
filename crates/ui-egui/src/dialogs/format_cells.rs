@@ -27,7 +27,7 @@ fn list_row(ui: &mut egui::Ui, selected: bool, label: &str) -> bool {
         t.text,
     );
     let info = label.to_string();
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, info.clone()));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, info.clone()));
     resp.clicked()
 }
 
@@ -49,9 +49,12 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
         let entries: Vec<(&str, &str)> = entries.iter().map(|(k, l)| (*k, *l)).collect();
         super::show::tabs(ui, &mut d.tab, &entries);
     }
-    ui.separator();
     let mut st: cella_engine::model::Style = d.values.get("style").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
     let sample = app.session.active().and_then(|doc| doc.wb.active().map(|s| s.value(doc.selection.active))).unwrap_or_default();
+    // The six tabs reserve one body height, so switching tabs swaps the controls without the
+    // dialog changing size (Protection used to be less than half the height of Font).
+    let body = 448.0;
+    let top = ui.cursor().top();
     match d.tab.as_str() {
         "Number" => {
             let mut code = st.num_fmt.as_str().to_string();
@@ -74,7 +77,7 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                 cols[1].label(lang.tr("Type (custom format code):"));
                 cols[1].text_edit_singleline(&mut code);
                 cols[1].spacing_mut().interact_size.y = 20.0;
-                egui::ScrollArea::vertical().max_height(230.0).auto_shrink([false, true]).show(&mut cols[1], |ui| {
+                egui::ScrollArea::vertical().max_height(240.0).auto_shrink([false, true]).show(&mut cols[1], |ui| {
                     for c in [
                         "0",
                         "0.00",
@@ -130,23 +133,32 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                     ui.radio_value(&mut st.align.v, v, lang.tr(n));
                 }
             });
+            // Labels above their controls, the same rhythm as the form dialogs: egui's own
+            // slider text sits after the control, which read as an unlabelled row.
             let mut indent = st.align.indent as f32;
-            ui.add(egui::Slider::new(&mut indent, 0.0..=15.0).text(lang.tr("Indent")));
+            ui.label(lang.tr("Indent"));
+            ui.add(egui::Slider::new(&mut indent, 0.0..=15.0));
             st.align.indent = indent as u8;
             let mut rot = if st.align.rotation == 255 { 0.0 } else { st.align.rotation as f32 };
-            ui.add(egui::Slider::new(&mut rot, -90.0..=90.0).text(lang.tr("Orientation (degrees)")));
+            ui.label(lang.tr("Orientation (degrees)"));
+            ui.add(egui::Slider::new(&mut rot, -90.0..=90.0));
             st.align.rotation = rot as i16;
             ui.checkbox(&mut st.align.wrap, lang.tr("Wrap text"));
             ui.checkbox(&mut st.align.shrink, lang.tr("Shrink to fit"));
         }
         "Font" => {
-            egui::ComboBox::from_label(lang.tr("Font")).selected_text(st.font.name.clone()).show_ui(ui, |ui| {
+            ui.label(lang.tr("Font"));
+            let combo = egui::ComboBox::from_id_salt("format_cells_font").selected_text(st.font.name.clone()).width(240.0).show_ui(ui, |ui| {
                 for f in crate::fonts::families() {
                     ui.selectable_value(&mut st.font.name, f.clone(), f.clone());
                 }
             });
+            // The label is a sibling, not the combo's own text: name the control so assistive
+            // technology (and the tests) can tell which box this is.
+            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, lang.tr("Font")));
             // Keyed by context: Page Setup's "Size" is paper size, this one is type size.
-            ui.add(egui::Slider::new(&mut st.font.size, 6.0..=72.0).text(lang.tr("Format Cells|Size")));
+            ui.label(lang.tr("Format Cells|Size"));
+            ui.add(egui::Slider::new(&mut st.font.size, 6.0..=72.0));
             ui.horizontal(|ui| {
                 ui.checkbox(&mut st.font.bold, lang.tr("Bold"));
                 ui.checkbox(&mut st.font.italic, lang.tr("Italic"));
@@ -247,6 +259,11 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
             );
         }
         _ => {}
+    }
+    // Pad the body to the tallest tab so switching tabs does not resize the dialog.
+    let used = (ui.min_rect().bottom() - top).max(0.0);
+    if used < body {
+        ui.allocate_space(vec2(0.0, body - used));
     }
     if let Ok(v) = serde_json::to_value(&st) {
         d.values.insert("style".into(), v);

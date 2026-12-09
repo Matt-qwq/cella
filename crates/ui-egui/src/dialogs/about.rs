@@ -12,7 +12,6 @@ pub(super) fn about(ui: &mut egui::Ui, d: &mut Dialog) {
         let entries: Vec<(&str, &str)> = entries.iter().map(|(k, l)| (*k, *l)).collect();
         super::show::tabs(ui, &mut d.tab, &entries);
     }
-    ui.separator();
     match d.tab.as_str() {
         "Contributors" => crate::credits::contributors_ui(ui),
         "Models" => crate::credits::models_ui(ui),

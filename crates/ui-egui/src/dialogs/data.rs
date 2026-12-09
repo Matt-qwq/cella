@@ -1,4 +1,4 @@
-use super::show::{form_fields, ok_cancel};
+use super::show::{form_fields, ok_cancel, ok_cancel_enabled, reserve_height};
 use super::{Dialog, Field};
 
 use egui::vec2;
@@ -157,7 +157,11 @@ pub(super) fn data_validation_form(ui: &mut egui::Ui, d: &mut Dialog, confirm: &
     let kind = d.values.get("type").and_then(Json::as_str).unwrap_or("any");
     let operator = d.values.get("operator").and_then(Json::as_str).unwrap_or("between");
     d.fields = data_validation_fields(kind, operator);
-    form_fields(ui, d);
+    // The rule type decides how many controls the form shows (Any value has four, a whole-number
+    // rule eight). Reserve the tallest rule's height so switching Allow between List and a number
+    // changes the fields, not the dialog's size. Excel's Data Validation is one fixed box too.
+    let body = ui.spacing().interact_size.y * 4.0 + 320.0;
+    reserve_height(ui, body, |ui| form_fields(ui, d));
     ok_cancel(ui, confirm, open);
 }
 
@@ -178,12 +182,11 @@ pub(super) fn advanced_filter_form(ui: &mut egui::Ui, d: &mut Dialog, confirm: &
     }
     d.fields.push(Check { key: "unique", label: "Unique rows only" });
     form_fields(ui, d);
-    // Constrain the button row: the shared right-to-left layout otherwise
-    // consumes the window's remaining height instead of fitting the buttons.
-    ui.allocate_ui(vec2(ui.available_width(), ui.spacing().interact_size.y + 8.0), |ui| ok_cancel(ui, confirm, open));
+    ok_cancel(ui, confirm, open);
 }
 
 pub(super) fn sort(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool) {
+    ui.spacing_mut().item_spacing.y = 8.0;
     let mut header = d.values.get("header").and_then(Json::as_bool).unwrap_or(true);
     ui.checkbox(&mut header, crate::widgets::tr(ui, "My list has headers"));
     d.values.insert("header".into(), json!(header));
@@ -213,13 +216,18 @@ pub(super) fn sort(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confir
         .unwrap_or_default();
     let mut remove = None;
     for (i, lv) in levels.iter_mut().enumerate() {
+        // One level in two lines: the words, the column and the sort-on choice, then the order.
+        // Squeezed onto one line the row was wider than the dialog, so Sort used to open at a
+        // different width from every other form.
         ui.horizontal(|ui| {
-            ui.label(crate::widgets::tr(ui, if i == 0 { "Sort by" } else { "Then by" }));
+            ui.allocate_ui_with_layout(vec2(56.0, ui.spacing().interact_size.y), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.label(crate::widgets::tr(ui, if i == 0 { "Sort by" } else { "Then by" }));
+            });
             let mut col = lv["column"].as_str().unwrap_or("A").to_string();
             if columns.is_empty() {
-                ui.add(egui::TextEdit::singleline(&mut col).desired_width(50.0));
+                ui.add(egui::TextEdit::singleline(&mut col).desired_width(126.0));
             } else {
-                egui::ComboBox::from_id_salt(("sort_col", i)).selected_text(col.clone()).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt(("sort_col", i)).width(126.0).selected_text(col.clone()).show_ui(ui, |ui| {
                     for (letter, label) in &columns {
                         ui.selectable_value(&mut col, letter.clone(), label.as_str());
                     }
@@ -228,6 +236,7 @@ pub(super) fn sort(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confir
             lv["column"] = json!(col.to_ascii_uppercase());
             let mut by = lv["by"].as_str().unwrap_or("values").to_string();
             egui::ComboBox::from_id_salt(("by", i))
+                .width(110.0)
                 .selected_text(match by.as_str() {
                     "cellColor" => crate::widgets::tr(ui, "Cell Color"),
                     "fontColor" => crate::widgets::tr(ui, "Font Color"),
@@ -239,13 +248,16 @@ pub(super) fn sort(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confir
                     ui.selectable_value(&mut by, "fontColor".into(), crate::widgets::tr(ui, "Font Color"));
                 });
             lv["by"] = json!(by);
+            if ui.small_button("✕").clicked() {
+                remove = Some(i);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.add_space(56.0 + 6.0);
             let mut desc = lv["order"].as_str() == Some("desc");
             ui.radio_value(&mut desc, false, crate::widgets::tr(ui, "A to Z"));
             ui.radio_value(&mut desc, true, crate::widgets::tr(ui, "Z to A"));
             lv["order"] = json!(if desc { "desc" } else { "asc" });
-            if ui.small_button("✕").clicked() {
-                remove = Some(i);
-            }
         });
     }
     if let Some(i) = remove
@@ -356,6 +368,11 @@ pub(super) fn edit_links(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
 pub(super) fn compare_ranges(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
     let lang = crate::i18n::current(ui.ctx());
     let mut picking_here = false;
+    // Label above field, like every other form: the inline rows had to be as wide as the longest
+    // sentence in the dialog, which made Compare Ranges twice the width of its neighbours.
+    ui.spacing_mut().item_spacing.y = 4.0;
+    const PICK_WIDTH: f32 = 26.0;
+    const FIELD_WIDTH: f32 = 310.0;
     for (key, label) in [("left", "First range:"), ("right", "Second range:")] {
         let active = app.ui.picking.as_ref().is_some_and(|(name, k)| *name == d.name && k == key);
         if active {
@@ -366,21 +383,24 @@ pub(super) fn compare_ranges(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dial
             }
             picking_here = true;
         }
+        ui.label(lang.tr(label));
         ui.horizontal(|ui| {
-            ui.label(lang.tr(label));
             let mut text = d.values.get(key).and_then(Json::as_str).unwrap_or_default().to_string();
-            if ui.add(egui::TextEdit::singleline(&mut text).desired_width(260.0)).changed() {
+            if ui.add(egui::TextEdit::singleline(&mut text).desired_width(FIELD_WIDTH)).changed() {
                 d.values.insert(key.into(), json!(text));
             }
-            let btn = ui.add(egui::Button::new(if active { "⌖" } else { "⊞" }).selected(active));
+            let btn =
+                ui.add_sized(vec2(PICK_WIDTH, ui.spacing().interact_size.y), egui::Button::new(if active { "⌖" } else { "⊞" }).selected(active));
             if btn.on_hover_text(lang.tr("Pick the range on the sheet")).clicked() {
                 app.ui.picking = if active { None } else { Some((d.name.clone(), key.to_string())) };
             }
         });
+        ui.add_space(6.0);
     }
-    ui.add_space(6.0);
     let mode = d.values.get("mode").and_then(Json::as_str).unwrap_or("rows").to_string();
-    ui.horizontal(|ui| {
+    // The mode's sentences are long; wrapped, they stay inside the dialog instead of widening it
+    // past the fields above.
+    ui.horizontal_wrapped(|ui| {
         ui.label(lang.tr("Compare"));
         let mut m = mode.clone();
         ui.radio_value(&mut m, "rows".to_string(), lang.tr("Rows: what one list has and the other does not"));
@@ -390,42 +410,14 @@ pub(super) fn compare_ranges(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dial
         }
     });
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.label(lang.tr("Report sheet (leave empty to only mark):"));
-        let mut to = d.values.get("to").and_then(Json::as_str).unwrap_or_default().to_string();
-        if ui.add(egui::TextEdit::singleline(&mut to).desired_width(200.0)).changed() {
-            d.values.insert("to".into(), json!(to));
-        }
-    });
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        let ready = d.values.get("left").and_then(Json::as_str).is_some_and(|t| !t.trim().is_empty())
-            && d.values.get("right").and_then(Json::as_str).is_some_and(|t| !t.trim().is_empty());
-        let t = crate::theme::Tokens::get(ui.ctx());
-        let ok = ui.add_enabled(
-            ready,
-            egui::Button::new(egui::RichText::new(lang.tr("OK")).size(13.0).color(if t.dark { egui::Color32::BLACK } else { egui::Color32::WHITE }))
-                .fill(t.accent)
-                .stroke(egui::Stroke::NONE)
-                .corner_radius(6.0)
-                .min_size(vec2(72.0, 28.0)),
-        );
-        if ok.clicked() {
-            *confirm = true;
-        }
-        ui.add_space(8.0);
-        let cancel = ui.add(
-            egui::Button::new(egui::RichText::new(lang.tr("Cancel")).size(13.0).color(t.text))
-                .fill(egui::Color32::TRANSPARENT)
-                .stroke(egui::Stroke::new(1.0, t.input_border))
-                .corner_radius(6.0)
-                .min_size(vec2(72.0, 28.0)),
-        );
-        if cancel.clicked() {
-            *open = false;
-            app.ui.picking = None;
-        }
-    });
+    ui.label(lang.tr("Report sheet (leave empty to only mark):"));
+    let mut to = d.values.get("to").and_then(Json::as_str).unwrap_or_default().to_string();
+    if ui.add(egui::TextEdit::singleline(&mut to).desired_width(FIELD_WIDTH)).changed() {
+        d.values.insert("to".into(), json!(to));
+    }
+    let ready = d.values.get("left").and_then(Json::as_str).is_some_and(|t| !t.trim().is_empty())
+        && d.values.get("right").and_then(Json::as_str).is_some_and(|t| !t.trim().is_empty());
+    ok_cancel_enabled(ui, confirm, open, ready);
     if *confirm {
         *open = false;
         app.ui.picking = None;

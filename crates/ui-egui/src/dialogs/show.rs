@@ -542,37 +542,62 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
 
 /// A dialog's tab strip: words with an accent rule under the current one, the marker the ribbon
 /// and the filter menu use. `entries` are (key, label); the key is what the dialog stores.
+///
+/// The strip draws its own full-width rule at the bottom of its 28 px row, with the active tab's
+/// accent segment sitting on it. Every tabbed dialog (Format Cells, Find and Replace, About) gets
+/// one underline from here instead of one here plus a `Separator` of its own, so the rule is the
+/// same distance below the words and no dialog shows two parallel lines.
 pub(super) fn tabs(ui: &mut egui::Ui, current: &mut String, entries: &[(&str, &str)]) {
     let t = crate::theme::Tokens::get(ui.ctx());
-    ui.horizontal(|ui| {
-        for (key, label) in entries {
-            let active = current == key;
-            let galley = ui.painter().layout_no_wrap(label.to_string(), crate::theme::ui_font(13.0), t.text);
-            let (r, resp) = ui.allocate_exact_size(vec2(galley.size().x + 16.0, 28.0), egui::Sense::click());
-            if resp.hovered() && !active {
-                ui.painter().rect_filled(r.shrink2(vec2(0.0, 2.0)), 5.0, t.hover);
+    let row = ui
+        .horizontal(|ui| {
+            for (key, label) in entries {
+                let active = current == key;
+                let galley = ui.painter().layout_no_wrap(label.to_string(), crate::theme::ui_font(13.0), t.text);
+                let (r, resp) = ui.allocate_exact_size(vec2(galley.size().x + 16.0, 28.0), egui::Sense::click());
+                if resp.hovered() && !active {
+                    ui.painter().rect_filled(r.shrink2(vec2(0.0, 2.0)), 5.0, t.hover);
+                }
+                let colour = if active { t.text } else { t.text_dim };
+                let font = if active { crate::theme::ui_bold(13.0) } else { crate::theme::ui_font(13.0) };
+                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, label, font, colour);
+                let info = label.to_string();
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, info.clone()));
+                if active {
+                    // On the rule, not three pixels above it: two lines 11 px apart read as a
+                    // stray border between the tabs and their content.
+                    ui.painter().rect_filled(
+                        egui::Rect::from_center_size(egui::pos2(r.center().x, r.bottom() - 1.0), vec2(galley.size().x + 6.0, 2.0)),
+                        1.0,
+                        t.accent,
+                    );
+                }
+                if resp.clicked() {
+                    *current = key.to_string();
+                }
             }
-            let colour = if active { t.text } else { t.text_dim };
-            let font = if active { crate::theme::ui_bold(13.0) } else { crate::theme::ui_font(13.0) };
-            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, label, font, colour);
-            let info = label.to_string();
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, info.clone()));
-            if active {
-                ui.painter().rect_filled(
-                    egui::Rect::from_center_size(egui::pos2(r.center().x, r.bottom() - 3.0), vec2(galley.size().x + 6.0, 2.0)),
-                    1.0,
-                    t.accent,
-                );
-            }
-            if resp.clicked() {
-                *current = key.to_string();
-            }
-        }
-    });
+        })
+        .response
+        .rect;
+    let line = egui::Rect::from_min_size(egui::pos2(ui.max_rect().left(), row.bottom() - 1.0), vec2(ui.max_rect().width(), 1.0));
+    ui.painter().rect_filled(line, 0.0, t.separator);
+    // Same distance from the rule to the first field in every tabbed dialog.
+    ui.add_space(8.0);
 }
 
+/// The gap between a form's last control and its OK/Cancel row. Every dialog uses it, so the
+/// buttons sit the same distance from the content whether the last row is a field, a check or a
+/// note.
+pub(super) const BUTTON_GAP: f32 = 12.0;
+
 pub(super) fn ok_cancel(ui: &mut egui::Ui, confirm: &mut bool, open: &mut bool) {
-    ui.add_space(12.0);
+    ok_cancel_enabled(ui, confirm, open, true);
+}
+
+/// `ok_cancel` with the accent button greyed out while the dialog's input is incomplete (Compare
+/// Ranges needs both ranges before it can run).
+pub(super) fn ok_cancel_enabled(ui: &mut egui::Ui, confirm: &mut bool, open: &mut bool, enabled: bool) {
+    ui.add_space(BUTTON_GAP);
     // A row as tall as the buttons: a right-to-left layout straight in the window takes all the
     // height it is offered, which stretched every form dialog to the screen's height.
     ui.horizontal(|ui| {
@@ -580,15 +605,34 @@ pub(super) fn ok_cancel(ui: &mut egui::Ui, confirm: &mut bool, open: &mut bool) 
             let lang = crate::i18n::current(ui.ctx());
             let t = crate::theme::Tokens::get(ui.ctx());
             // One pair of buttons for every dialog: OK filled in the accent, Cancel a ghost beside
-            // it, both 28 px tall with the same 6 px corner.
-            let ok = ui.add(
-                egui::Button::new(egui::RichText::new(lang.tr("OK")).size(13.0).color(if t.dark { Color32::BLACK } else { Color32::WHITE }))
-                    .fill(t.accent)
-                    .stroke(egui::Stroke::NONE)
-                    .corner_radius(6.0)
-                    .min_size(vec2(72.0, 28.0)),
-            );
-            if ok.clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+            // it, both 28 px tall with the same 6 px corner. Cancel is drawn first from the right,
+            // so the order is Cancel then OK, the same pair in every dialog.
+            // Unavailable, OK keeps its shape but drops the accent: a faded accent button left
+            // white text on a pale green fill at about 2:1. The muted fill and dim ink here read
+            // at better than 4.5:1 in both themes.
+            let (fill, stroke, ink) = if enabled {
+                (t.accent, egui::Stroke::NONE, if t.dark { Color32::BLACK } else { Color32::WHITE })
+            } else {
+                (t.hover, egui::Stroke::new(1.0, t.input_border), t.text_dim)
+            };
+            let ok = ui
+                .scope(|ui| {
+                    if !enabled {
+                        // The disabled fade would take the muted ink down to 50 % alpha; the
+                        // colour above already carries the state, so keep it at full strength.
+                        ui.style_mut().visuals.disabled_alpha = 1.0;
+                    }
+                    ui.add_enabled(
+                        enabled,
+                        egui::Button::new(egui::RichText::new(lang.tr("OK")).size(13.0).color(ink))
+                            .fill(fill)
+                            .stroke(stroke)
+                            .corner_radius(6.0)
+                            .min_size(vec2(72.0, 28.0)),
+                    )
+                })
+                .inner;
+            if enabled && (ok.clicked() || ui.input(|i| i.key_pressed(Key::Enter))) {
                 *confirm = true;
             }
             ui.add_space(8.0);
@@ -633,11 +677,46 @@ fn take_first_focus(d: &mut Dialog, r: &egui::Response) {
     d.focus_first_field = false;
 }
 
+/// Draws `add` and then pads the dialog to at least `height` px below the point it started at.
+/// Used by the tabbed and rule-driven bodies so a shorter tab or rule leaves the window the same
+/// size instead of making it jump when the content changes.
+pub(super) fn reserve_height(ui: &mut egui::Ui, height: f32, add: impl FnOnce(&mut egui::Ui)) {
+    let top = ui.cursor().top();
+    add(ui);
+    let used = (ui.min_rect().bottom() - top).max(0.0);
+    if used < height {
+        ui.allocate_space(vec2(0.0, height - used));
+    }
+}
+
 /// Draws a dialog's `fields`, editing its values.
 pub(super) fn form_fields(ui: &mut egui::Ui, d: &mut Dialog) {
     // Field labels, choices and notes are English source strings, translated as they are drawn.
     let lang = crate::i18n::current(ui.ctx());
-    egui::Grid::new("form").num_columns(1).spacing(vec2(8.0, 6.0)).show(ui, |ui| {
+    let tokens = crate::theme::Tokens::get(ui.ctx());
+    // One rhythm for every form: 4 px between a label and its field, 10 px from a field to the
+    // next label. The row pitch is set by the Grid rather than left to egui's default item
+    // spacing, so a five-row form and a twelve-row form breathe alike.
+    ui.spacing_mut().item_spacing.y = 4.0;
+    // Number fields share a label column and a right edge: sized to the widest label in this
+    // dialog, then the same 64 px field. Page Setup's six margins used to start wherever their
+    // label ended, so no two of them lined up.
+    let label_font = crate::theme::ui_font(13.0);
+    let number_label_width = d
+        .fields
+        .iter()
+        .filter_map(|f| match f {
+            Field::Number { label, .. } => Some(*label),
+            _ => None,
+        })
+        .map(|label| ui.painter().layout_no_wrap(lang.tr(label).to_string(), label_font.clone(), tokens.text).size().x)
+        .fold(0.0_f32, f32::max);
+    let number_label = |label: &str, ui: &mut egui::Ui| {
+        let used = ui.painter().layout_no_wrap(lang.tr(label).to_string(), label_font.clone(), tokens.text).size().x;
+        ui.label(lang.tr(label));
+        ui.add_space((number_label_width - used).max(0.0));
+    };
+    egui::Grid::new("form").num_columns(1).spacing(vec2(8.0, 10.0)).show(ui, |ui| {
         for f in d.fields.clone() {
             match f {
                 Field::Text { key, label } => {
@@ -673,15 +752,21 @@ pub(super) fn form_fields(ui: &mut egui::Ui, d: &mut Dialog) {
                 }
                 Field::Number { key, label } => {
                     ui.horizontal(|ui| {
-                        ui.label(lang.tr(label));
-                        let mut n = d.values.get(key).and_then(Json::as_f64).unwrap_or(0.0);
-                        // Typed values count straight away: otherwise Enter or OK in the same frame
-                        // confirms the old value, because a number field only commits when it loses focus.
-                        let r = ui.add(egui::DragValue::new(&mut n).speed(0.5).update_while_editing(true));
-                        take_first_focus(d, &r);
-                        if r.changed() {
-                            d.values.insert(key.into(), json!(n));
-                        }
+                        number_label(label, ui);
+                        ui.allocate_ui_with_layout(
+                            vec2(64.0, ui.spacing().interact_size.y),
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                let mut n = d.values.get(key).and_then(Json::as_f64).unwrap_or(0.0);
+                                // Typed values count straight away: otherwise Enter or OK in the same frame
+                                // confirms the old value, because a number field only commits when it loses focus.
+                                let r = ui.add(egui::DragValue::new(&mut n).speed(0.5).update_while_editing(true));
+                                take_first_focus(d, &r);
+                                if r.changed() {
+                                    d.values.insert(key.into(), json!(n));
+                                }
+                            },
+                        );
                     });
                 }
                 Field::Choice { key, label, options } => {
@@ -690,7 +775,9 @@ pub(super) fn form_fields(ui: &mut egui::Ui, d: &mut Dialog) {
                         let cur = d.values.get(key).and_then(Json::as_str).unwrap_or("").to_string();
                         if d.name == "dataValidation" {
                             let selected = options.iter().find(|(val, _)| *val == cur).map(|(_, text)| lang.tr(text)).unwrap_or("");
-                            egui::ComboBox::from_id_salt(("dataValidation", key)).selected_text(selected).width(300.0).show_ui(ui, |ui| {
+                            // The same 320 px as the form's text fields; a combo 20 px narrower
+                            // broke the right edge of every Data Validation form.
+                            egui::ComboBox::from_id_salt(("dataValidation", key)).selected_text(selected).width(320.0).show_ui(ui, |ui| {
                                 for (val, text) in options {
                                     if ui.selectable_label(cur == val, lang.tr(text)).clicked() {
                                         d.set_value(key, json!(val));
