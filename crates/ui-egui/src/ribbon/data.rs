@@ -43,7 +43,9 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
     // Where the data comes from: one click opens the file dialog, which is the only source
     // this tab can take today.
     band.group(|g| {
-        let get = g.cell(Cell::new(Icon::Folder, "data.getData").label(lang.tr("Get Data")).tip("Get Data"));
+        // A headline button (icon over its verb), so its label sits on the same line as the
+        // PivotTable button beside it instead of floating at the top of the band.
+        let get = g.cell(Cell::new(Icon::Folder, "data.getData").label(lang.tr("Get Data")).primary().tip("Get Data"));
         if get.clicked() {
             app.open_dialog("open", json!({}));
         }
@@ -86,34 +88,37 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
         }
     });
 
-    // Data tools: each its own button, with the caret listing the variants of the two that have
-    // them (validation's circle/clear, and the What-If tools).
+    // Data tools: two rows of buttons, each column a pair, so the rows share their edges instead
+    // of drifting (the reference pairs 排序 over 筛选 the same way).
     band.group(|g| {
-        let split = g.cell(Cell::new(Icon::TextColumns, "data.textToColumns").label(lang.tr("Split")).tip("Text to Columns"));
+        let ((split, _), (compare, _)) = g.pair(
+            Cell::new(Icon::TextColumns, "data.textToColumns").label(lang.tr("Split")),
+            Cell::new(Icon::Table, "data.compareRanges").row(1).label(lang.tr("Compare")),
+        );
         if split.clicked() {
             app.open_dialog("textToColumns", json!({}));
-        }
-        let dup = g.cell(Cell::new(Icon::Duplicates, "data.removeDuplicates").label(lang.tr("Duplicates")).tip("Remove Duplicates"));
-        // Two lists against each other: what one has and the other does not, marked and
-        // optionally written to a report sheet.
-        let compare = g.cell(Cell::new(Icon::Table, "data.compareRanges").row(1).label(lang.tr("Compare")).tip("Compare Ranges"));
-        // SQL over the sheets: the join/group/rank a formula makes awkward to write.
-        let sql = g.cell(Cell::new(Icon::Table, "data.sqlQuery").row(1).label(lang.tr("SQL")).tip("SQL Query"));
-        if sql.clicked() {
-            app.open_dialog("sqlQuery", json!({}));
         }
         if compare.clicked() {
             app.open_dialog("compareRanges", json!({}));
         }
+        // SQL over the sheets: the join/group/rank a formula makes awkward to write.
+        let ((dup, _), (sql, _)) = g.pair(
+            Cell::new(Icon::Duplicates, "data.removeDuplicates").label(lang.tr("Duplicates")),
+            Cell::new(Icon::Table, "data.sqlQuery").row(1).label(lang.tr("SQL")),
+        );
         if dup.clicked() {
             app.open_dialog("removeDuplicates", json!({}));
         }
-        let flash = g.cell(Cell::new(Icon::FillDown, "edit.flashFill").tip("Flash Fill"));
+        if sql.clicked() {
+            app.open_dialog("sqlQuery", json!({}));
+        }
+        let ((flash, _), (validation, validation_menu)) = g.pair(
+            Cell::new(Icon::FillDown, "edit.flashFill"),
+            Cell::new(Icon::Validation, "data.validation").row(1).label(lang.tr("Validation")).split(),
+        );
         if flash.clicked() {
             act(app, "edit.flashFill", json!({}));
         }
-        let (validation, validation_menu) =
-            g.split(Cell::new(Icon::Validation, "data.validation").row(1).label(lang.tr("Validation")).split().tip("Data Validation"));
         if validation.clicked() {
             app.open_dialog("dataValidation", json!({}));
         }
@@ -133,8 +138,13 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
         if dropdown.clicked() {
             act(app, "data.dropdownList", json!({}));
         }
-        let what_if = g.cell(Cell::new(Icon::Calc, "data.goalSeek").row(1).label(lang.tr("What-If")).caret().tip("What-If Analysis"));
-        egui::Popup::menu(&what_if).show(|ui| {
+    });
+
+    // What-If: its own group, as in Excel's Data tab, paired with the forecast sheet.
+    band.group(|g| {
+        let ((what_if, what_if_menu), (forecast, _)) =
+            g.pair(Cell::new(Icon::Calc, "data.goalSeek").label(lang.tr("What-If")).caret(), Cell::new(Icon::ChartLine, "data.forecastSheet").row(1));
+        egui::Popup::menu(&what_if_menu).show(|ui| {
             menu_items(
                 app,
                 ui,
@@ -145,7 +155,9 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
                 ],
             );
         });
-        let forecast = g.cell(Cell::new(Icon::ChartLine, "data.forecastSheet").row(1).tip("Forecast Sheet"));
+        if what_if.clicked() {
+            egui::Popup::menu(&what_if_menu).show(|_| {});
+        }
         if forecast.clicked() {
             app.open_dialog("forecastSheet", json!({}));
         }
@@ -153,15 +165,18 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
 
     // Outline: subtotal and the group controls, the two detail switches beside them.
     band.group(|g| {
-        let subtotal = g.cell(Cell::new(Icon::Subtotal, "data.subtotal").label(lang.tr("Subtotal")).tip("Subtotal"));
+        // The headline button of the group, so it stands as tall as its neighbours.
+        let subtotal = g.cell(Cell::new(Icon::Subtotal, "data.subtotal").label(lang.tr("Subtotal")).primary().tip("Subtotal"));
         if subtotal.clicked() {
             app.open_dialog("subtotal", json!({}));
         }
-        let group = g.cell(Cell::new(Icon::Group, "data.group").label(lang.tr("Group")).tip("Group"));
+        let ((group, _), (ungroup, _)) = g.pair(
+            Cell::new(Icon::Group, "data.group").label(lang.tr("Group")),
+            Cell::new(Icon::Ungroup, "data.ungroup").row(1).label(lang.tr("Ungroup")),
+        );
         if group.clicked() {
             act(app, "data.group", json!({}));
         }
-        let ungroup = g.cell(Cell::new(Icon::Ungroup, "data.ungroup").row(1).label(lang.tr("Ungroup")).tip("Ungroup"));
         if ungroup.clicked() {
             act(app, "data.ungroup", json!({}));
         }
@@ -177,11 +192,11 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
 
     // Analysis: the two add-ins Excel keeps at the far end of this tab.
     band.group(|g| {
-        let analysis = g.cell(Cell::new(Icon::ChartBar, "dialog:analysisToolPak").label(lang.tr("Analysis")).tip("Data Analysis"));
+        let analysis = g.cell(Cell::new(Icon::ChartBar, "dialog:analysisToolPak").label(lang.tr("Analysis")).primary().tip("Data Analysis"));
         if analysis.clicked() {
             app.open_dialog("analysisToolPak", json!({}));
         }
-        let solver = g.cell(Cell::new(Icon::Function, "dialog:solver").label(lang.tr("Solver")).tip("Solver"));
+        let solver = g.cell(Cell::new(Icon::Function, "dialog:solver").label(lang.tr("Solver")).primary().tip("Solver"));
         if solver.clicked() {
             app.open_dialog("solver", json!({}));
         }
