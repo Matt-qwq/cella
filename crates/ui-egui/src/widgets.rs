@@ -726,3 +726,59 @@ mod mnemonic_tests {
         assert_eq!(l, vec![None, Some('d')]);
     }
 }
+
+/// One row of a context menu. Every menu in the app draws its rows through this, so a menu never
+/// looks different from its neighbours: the label, the keyboard letter at the right edge, the
+/// hover fill, the disabled ink.
+pub fn menu_row(ui: &mut egui::Ui, label: &str, accel: Option<char>, enabled: bool, selected: bool, width: f32) -> egui::Response {
+    let t = Tokens::get(ui.ctx());
+    let ink = if enabled { t.text } else { t.text_disabled };
+    let mut button = egui::Button::new(egui::RichText::new(label).color(ink)).min_size(vec2(width, 20.0)).frame_when_inactive(!selected);
+    if selected {
+        button = button.fill(t.hover);
+    }
+    let resp = ui.add_enabled(enabled, button);
+    if let Some(c) = accel.filter(|_| enabled) {
+        let at = egui::pos2(resp.rect.right() - 10.0, resp.rect.center().y);
+        ui.painter().text(at, egui::Align2::RIGHT_CENTER, c.to_ascii_uppercase().to_string(), crate::theme::ui_font(11.0), t.text_dim);
+    }
+    resp
+}
+
+/// One entry of a [`menu_list`]: `key` is the English label the letter comes from (`label` may be
+/// translated), so a Chinese menu keeps the Latin keys WPS and Excel accept.
+#[derive(Clone, Copy)]
+pub struct MenuRow<'a> {
+    pub label: &'a str,
+    pub key: &'a str,
+    pub enabled: bool,
+}
+
+impl<'a> MenuRow<'a> {
+    pub fn new(label: &'a str, key: &'a str) -> Self {
+        MenuRow { label, key, enabled: true }
+    }
+}
+
+/// Draw a menu's rows and report the index the user chose — a click, its letter, or the row Enter
+/// is on (`nav`). Separators are rows whose label is "-". One implementation means the letters,
+/// the hints and the disabled rows behave the same in every menu.
+pub fn menu_list(ui: &mut egui::Ui, rows: &[MenuRow<'_>], nav: Option<usize>, width: f32) -> Option<usize> {
+    let keys: Vec<&str> = rows.iter().map(|r| r.key).collect();
+    let letters = menu_letters(&keys);
+    let typed = typed_menu_letter(ui);
+    let mut chosen = None;
+    for (i, row) in rows.iter().enumerate() {
+        if row.label == "-" {
+            ui.separator();
+            continue;
+        }
+        let accel = letters.get(i).copied().flatten();
+        let hit = row.enabled && typed.is_some() && typed == accel;
+        let resp = menu_row(ui, row.label, accel, row.enabled, nav == Some(i), width);
+        if chosen.is_none() && (resp.clicked() || hit) {
+            chosen = Some(i);
+        }
+    }
+    chosen
+}

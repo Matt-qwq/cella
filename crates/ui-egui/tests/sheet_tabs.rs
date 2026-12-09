@@ -256,3 +256,37 @@ fn overflowing_tabs_keep_their_share_and_the_new_sheet_button_after_it() {
         assert!(plus >= viewport.right() && plus - viewport.right() <= 12.0, "{width}: + at {plus}, strip ends at {}", viewport.right());
     }
 }
+
+/// The tab menu is drawn by the shared row renderer, so it takes and shows its letters like the
+/// cell and header menus: right-click Tab03, press D, and that sheet is gone.
+#[test]
+fn the_tab_menu_takes_its_letter_and_shows_it() {
+    let mut h = harness_with(1200.0, 4, 0);
+    h.set_size(vec2(1200.0, 600.0));
+    h.run_steps(20);
+    let (text, _) = tab(&h, "Tab03").unwrap();
+    let at = text.center();
+    h.input_mut().events.extend([
+        Event::PointerMoved(at),
+        Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE },
+    ]);
+    h.step();
+    h.input_mut().events.push(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(20);
+    // The letters are painted text, so they are in the output: D, R, M, U, T, H, P and S all show.
+    let texts: Vec<String> = h
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::Text(t) => Some(t.galley.job.text.clone()),
+            _ => None,
+        })
+        .collect();
+    for letter in ["D", "R", "M", "U", "T", "H", "P", "S"] {
+        assert!(texts.iter().any(|t| t == letter), "the tab menu shows {letter}: {texts:?}");
+    }
+    h.input_mut().events.push(Event::Text("d".into()));
+    h.run_steps(4);
+    assert_eq!(h.state().session.doc().unwrap().wb.sheets.len(), 3, "D deleted the sheet");
+}

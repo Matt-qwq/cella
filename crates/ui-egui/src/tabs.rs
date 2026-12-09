@@ -335,88 +335,90 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                 let many = batch.len() > 1;
                                 resp.context_menu(|ui| {
                                     ui.set_min_width(180.0);
-                                    // WPS (and Excel) take a Latin letter for each item even in a
-                                    // Chinese menu: right-click, D, and the sheet is gone.
-                                    const LABELS: &[&str] = &[
+                                    // The rows as data: translated label for the eye, the English
+                                    // label for the letter. `widgets::menu_row` draws the letter at
+                                    // the right edge, so every menu in the app shows its keys.
+                                    const KEYS: &[&str] = &[
                                         "Insert Sheet",
                                         "Delete",
                                         "Rename",
                                         "Move or Copy…",
                                         "Duplicate",
                                         "Tab Color",
+                                        "-",
                                         "Hide",
                                         "Unhide…",
+                                        "-",
                                         "Protect Sheet…",
                                         "Select All Sheets",
                                     ];
-                                    let letters = crate::widgets::menu_letters(LABELS);
+                                    let letters = crate::widgets::menu_letters(KEYS);
                                     let typed = crate::widgets::typed_menu_letter(ui);
+                                    let lang = app.ui.language;
                                     let hit = |n: usize| typed.is_some() && typed == letters.get(n).copied().flatten();
-                                    if ui.button(app.ui.language.tr("Insert Sheet")).clicked() || hit(0) {
+                                    let row = |ui: &mut egui::Ui, n: usize, label: &str, enabled: bool| {
+                                        crate::widgets::menu_row(ui, label, letters.get(n).copied().flatten(), enabled, false, 170.0)
+                                    };
+                                    if row(ui, 0, lang.tr("Insert Sheet"), true).clicked() || hit(0) {
                                         app.run_or_alert("home.insertSheet", json!({"before": i}));
                                     }
-                                    let delete_label = if many {
-                                        format!("{} ({})", app.ui.language.tr("Delete"), batch.len())
-                                    } else {
-                                        app.ui.language.tr("Delete").to_string()
-                                    };
-                                    if ui.button(delete_label).clicked() || hit(1) {
+                                    let delete_label =
+                                        if many { format!("{} ({})", lang.tr("Delete"), batch.len()) } else { lang.tr("Delete").to_string() };
+                                    if row(ui, 1, &delete_label, true).clicked() || hit(1) {
                                         app.run_or_alert("home.deleteSheet", json!({"sheets": &batch}));
                                         app.grid.sheet_group.clear();
                                     }
-                                    if ui.button(app.ui.language.tr("Rename")).clicked() || hit(2) {
+                                    if row(ui, 2, lang.tr("Rename"), true).clicked() || hit(2) {
                                         app.grid.renaming_tab = Some(i);
                                         app.grid.rename_text = name.clone();
                                     }
-                                    if ui.button(app.ui.language.tr("Move or Copy…")).clicked() || hit(3) {
+                                    if row(ui, 3, lang.tr("Move or Copy…"), true).clicked() || hit(3) {
                                         app.open_dialog("moveSheet", json!({"sheet": i}));
                                     }
-                                    if ui.button(app.ui.language.tr("Duplicate")).clicked() || hit(4) {
+                                    if row(ui, 4, lang.tr("Duplicate"), true).clicked() || hit(4) {
                                         app.run_or_alert("sheet.move", json!({"sheet": i, "to": i + 1, "copy": true}));
                                     }
-                                    ui.menu_button(app.ui.language.tr("Tab Color"), |ui| {
+                                    // A palette, not an action: the one row that opens a submenu, so
+                                    // it keeps the menu button's arrow and the keys of its own rows.
+                                    let color_resp = ui.menu_button(lang.tr("Tab Color"), |ui| {
                                         let colors = app.session.active().map(|d| d.wb.theme.colors).unwrap_or_default();
-                                        if let Some(c) = crate::widgets::color_palette_fixed(ui, &colors, app.ui.language.tr("No Color")) {
+                                        if let Some(c) = crate::widgets::color_palette_fixed(ui, &colors, lang.tr("No Color")) {
                                             app.run_or_alert("sheet.tabColor", json!({"sheet": i, "color": c}));
                                             ui.close();
                                         }
                                     });
+                                    if let Some(c) = letters[5] {
+                                        let toks = crate::theme::Tokens::get(ui.ctx());
+                                        let at = egui::pos2(color_resp.response.rect.right() - 18.0, color_resp.response.rect.center().y);
+                                        ui.painter().text(
+                                            at,
+                                            egui::Align2::RIGHT_CENTER,
+                                            c.to_ascii_uppercase().to_string(),
+                                            crate::theme::ui_font(11.0),
+                                            toks.text_dim,
+                                        );
+                                    }
                                     ui.separator();
-                                    let hide_label = if many {
-                                        format!("{} ({})", app.ui.language.tr("Hide"), batch.len())
-                                    } else {
-                                        app.ui.language.tr("Hide").to_string()
-                                    };
-                                    if ui.button(hide_label).clicked() || hit(6) {
+                                    let hide_label =
+                                        if many { format!("{} ({})", lang.tr("Hide"), batch.len()) } else { lang.tr("Hide").to_string() };
+                                    if row(ui, 7, &hide_label, true).clicked() || hit(7) {
                                         app.run_or_alert("sheet.hide", json!({"sheets": &batch}));
                                         app.grid.sheet_group.clear();
                                     }
-                                    // Disabled, as in WPS and Excel, when the workbook has nothing to
-                                    // unhide: the item used to open a dialog that could not act.
                                     let hidden = app
                                         .session
                                         .active()
                                         .is_some_and(|d| d.wb.sheets.iter().any(|s| s.visibility != cella_engine::model::Visibility::Visible));
-                                    let unhide = ui.add_enabled(hidden, egui::Button::new(app.ui.language.tr("Unhide…")));
-                                    if unhide.clicked() || (hidden && hit(7)) {
+                                    if row(ui, 8, lang.tr("Unhide…"), hidden).clicked() || (hidden && hit(8)) {
                                         app.run_or_alert("sheet.unhide", json!({}));
                                     }
                                     ui.separator();
                                     let protected = app.active_sheet_protected();
-                                    if ui
-                                        .button(if protected {
-                                            app.ui.language.tr("Unprotect Sheet…")
-                                        } else {
-                                            app.ui.language.tr("Protect Sheet…")
-                                        })
-                                        .clicked()
-                                        || hit(8)
-                                    {
+                                    let protect_label = if protected { lang.tr("Unprotect Sheet…") } else { lang.tr("Protect Sheet…") };
+                                    if row(ui, 10, protect_label, true).clicked() || hit(10) {
                                         app.open_dialog("protectSheet", json!({}));
                                     }
-                                    if ui.button(app.ui.language.tr("Select All Sheets")).clicked() || hit(9) {
-                                        // Every sheet joins the group, the active one included: the
-                                        // command used to close the menu and change nothing.
+                                    if row(ui, 11, lang.tr("Select All Sheets"), true).clicked() || hit(11) {
                                         let n = app.session.active().map(|d| d.wb.sheets.len()).unwrap_or(0);
                                         app.grid.sheet_group = (0..n).collect();
                                     }

@@ -4739,26 +4739,6 @@ fn menu_keys(ui: &egui::Ui, items: &[(&str, &str)], nav: &mut Option<MenuNav>) -
     (false, None)
 }
 
-/// One context-menu row: highlighted when the keyboard is on it, frameless otherwise.
-/// One row of a context menu. `accel` is the letter the row answers to; it is drawn at the right
-/// edge, small and dim, so the key is discoverable (WPS takes the key but does not show it;
-/// Excel underlines the letter — a right-aligned hint reads in both languages).
-fn menu_row(ui: &mut egui::Ui, label: &str, selected: bool, width: f32, accel: Option<char>) -> egui::Response {
-    let t = Tokens::get(ui.ctx());
-    let mut button = egui::Button::new(label).min_size(vec2(width, 20.0));
-    if selected {
-        button = button.fill(t.hover);
-    } else {
-        button = button.frame_when_inactive(false);
-    }
-    let resp = ui.add(button);
-    if let Some(c) = accel {
-        let at = egui::pos2(resp.rect.right() - 10.0, resp.rect.center().y);
-        ui.painter().text(at, egui::Align2::RIGHT_CENTER, c.to_ascii_uppercase().to_string(), crate::theme::ui_font(11.0), t.text_dim);
-    }
-    resp
-}
-
 /// Run the action a context-menu row names. Shared by mouse clicks and keyboard activation.
 /// The saved SQL query whose answer covers a cell, if one does: the rule the right-click and the
 /// grid's badge both answer to.
@@ -4895,7 +4875,7 @@ fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
                 }
                 let selected = app.grid.menu_nav.is_some_and(|n| n.items == items.len() && n.selected == index);
                 let accel = letters.get(index).copied().flatten();
-                let row = menu_row(ui, lang.tr(label), selected, 190.0, accel);
+                let row = crate::widgets::menu_row(ui, lang.tr(label), accel, true, selected, 190.0);
                 if hover_moved && row.hovered() {
                     app.grid.menu_nav = Some(MenuNav { items: items.len(), selected: index });
                 }
@@ -4942,20 +4922,16 @@ fn fill_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool) {
                 ("Series…", "ui:series"),
             ];
             let lang = crate::i18n::current(ui.ctx());
-            for (label, mode) in items {
-                if label == "-" {
-                    ui.separator();
-                    continue;
-                }
-                if ui.add(egui::Button::new(lang.tr(label)).frame(false).min_size(vec2(180.0, 20.0))).clicked() {
-                    close = true;
-                    if mode == "ui:series" {
-                        let _ = app.session.run("selection.set", json!({"range": target.union(&src).a1(), "active": src.start.a1()}));
-                        let direction = if target.width() != src.width() { "rows" } else { "columns" };
-                        app.open_dialog("series", json!({"direction": direction}));
-                    } else if let Err(e) = app.run("edit.autoFill", json!({"source": src.a1(), "target": target.a1(), "mode": mode})) {
-                        app.message = Some(("Cella".into(), crate::clean_error(&e)));
-                    }
+            let rows: Vec<crate::widgets::MenuRow> = items.iter().map(|(l, _)| crate::widgets::MenuRow::new(lang.tr(l), l)).collect();
+            if let Some(chosen) = crate::widgets::menu_list(ui, &rows, None, 180.0) {
+                let (_, mode) = items[chosen];
+                close = true;
+                if mode == "ui:series" {
+                    let _ = app.session.run("selection.set", json!({"range": target.union(&src).a1(), "active": src.start.a1()}));
+                    let direction = if target.width() != src.width() { "rows" } else { "columns" };
+                    app.open_dialog("series", json!({"direction": direction}));
+                } else if let Err(e) = app.run("edit.autoFill", json!({"source": src.a1(), "target": target.a1(), "mode": mode})) {
+                    app.message = Some(("Cella".into(), crate::clean_error(&e)));
                 }
             }
         });
@@ -4987,30 +4963,26 @@ fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
             if kind == "pivotSlicer" {
                 items.extend([("-", ""), ("Select All", "slicer.selectAll"), ("Clear Filter", "slicer.clear")]);
             }
-            for (label, action) in items {
-                if label == "-" {
-                    ui.separator();
-                    continue;
-                }
-                if ui.add(egui::Button::new(lang.tr(label)).frame(false).min_size(vec2(190.0, 20.0))).clicked() {
-                    close = true;
-                    match action {
-                        "ui:selectData" => app.open_dialog("selectData", json!({"chart": id})),
-                        "ui:formatChart" => app.grid.pane = Some("formatChart".into()),
-                        "slicer.selectAll" => {
-                            app.run_or_alert("slicer.selectAll", json!({"slicer": id}));
-                        }
-                        "slicer.clear" => {
-                            app.run_or_alert("slicer.clear", json!({"slicer": id}));
-                        }
-                        "slicer.delete" => {
-                            app.run_or_alert("slicer.delete", json!({"slicer": id}));
-                            app.selected_chart = None;
-                        }
-                        _ => {
-                            app.run_or_alert("object.delete", json!({"kind": kind, "id": id}));
-                            app.selected_chart = None;
-                        }
+            let rows: Vec<crate::widgets::MenuRow> = items.iter().map(|(l, _)| crate::widgets::MenuRow::new(lang.tr(l), l)).collect();
+            if let Some(chosen) = crate::widgets::menu_list(ui, &rows, None, 190.0) {
+                close = true;
+                let (_, action) = items[chosen];
+                match action {
+                    "ui:selectData" => app.open_dialog("selectData", json!({"chart": id})),
+                    "ui:formatChart" => app.grid.pane = Some("formatChart".into()),
+                    "slicer.selectAll" => {
+                        app.run_or_alert("slicer.selectAll", json!({"slicer": id}));
+                    }
+                    "slicer.clear" => {
+                        app.run_or_alert("slicer.clear", json!({"slicer": id}));
+                    }
+                    "slicer.delete" => {
+                        app.run_or_alert("slicer.delete", json!({"slicer": id}));
+                        app.selected_chart = None;
+                    }
+                    _ => {
+                        app.run_or_alert("object.delete", json!({"kind": kind, "id": id}));
+                        app.selected_chart = None;
                     }
                 }
             }
@@ -5371,7 +5343,7 @@ fn header_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool) {
                 }
                 let selected = app.grid.menu_nav.is_some_and(|n| n.items == items.len() && n.selected == index);
                 let accel = letters.get(index).copied().flatten();
-                let row = menu_row(ui, lang.tr(label), selected, 180.0, accel);
+                let row = crate::widgets::menu_row(ui, lang.tr(label), accel, true, selected, 180.0);
                 if hover_moved && row.hovered() {
                     app.grid.menu_nav = Some(MenuNav { items: items.len(), selected: index });
                 }
