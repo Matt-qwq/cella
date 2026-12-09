@@ -687,7 +687,11 @@ pub fn menu_letters(labels: &[&str]) -> Vec<Option<char>> {
 /// The letter typed while a menu is open this frame, if one was (the event is consumed so the
 /// grid behind does not also see the key). Nothing is taken while a text field has focus.
 pub fn typed_menu_letter(ui: &egui::Ui) -> Option<char> {
-    if ui.memory(|m| m.focused()).is_some() {
+    // Only a *text field* may swallow the letter. The grid itself keeps focus after a click, so
+    // bailing on any focused widget meant a right-click menu never saw a key at all.
+    if let Some(id) = ui.memory(|m| m.focused())
+        && egui::text_edit::TextEditState::load(ui.ctx(), id).is_some()
+    {
         return None;
     }
     let mut typed = None;

@@ -207,3 +207,29 @@ fn a_keyboard_activated_menu_item_runs_once() {
     let clears = h.state().session.journal.iter().filter(|(id, _)| id == "edit.clearContents").count();
     assert_eq!(clears, 1, "exactly one journal entry");
 }
+
+/// WPS and Excel take a Latin letter for a menu item even with Chinese labels: the menu is drawn
+/// with each letter, and typing it runs that row. The grid must not see the letter (it would start
+/// editing the cell), and the grid keeps focus while the menu is open, so "any focused widget"
+/// must not block the menu from reading the key.
+#[test]
+fn a_letter_runs_its_menu_item() {
+    let mut h = harness();
+    key(&mut h, Key::F10, Modifiers::SHIFT);
+    h.input_mut().events.push(Event::Text("d".into()));
+    h.run_steps(2);
+    assert!(h.state().grid.context_menu.is_none(), "the letter ran an item and closed the menu");
+    assert!(h.state().editor.is_none(), "the grid never started editing with the letter");
+    assert!(h.state().dialog.is_some(), "D is Delete…, which asks how to shift the cells");
+}
+
+#[test]
+fn a_letter_in_the_column_header_menu_deletes_the_column() {
+    let mut h = harness();
+    right_click_col_header(&mut h, "A1");
+    assert!(h.state().grid.header_menu.is_some(), "the header menu is open");
+    h.input_mut().events.push(Event::Text("d".into()));
+    h.run_steps(2);
+    assert!(h.state().grid.header_menu.is_none(), "the letter closed the menu");
+    assert_eq!(value(&h, "A1"), Value::from(2.0), "the column to the right moved left");
+}
