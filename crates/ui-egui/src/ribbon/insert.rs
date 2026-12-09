@@ -105,8 +105,10 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui) {
             // Menu-style: with no chart type, run_or_alert opens the Insert Chart dialog.
             act(app, "insert.recommendedCharts", json!({}));
         }
-        for (icon, tip, cid, subs) in families() {
-            let cell = g.cell(Cell::new(icon, cid).row(1).caret().tip(tip));
+        // Three families on each row: a row of six bare icons under one label left the top row
+        // empty for 200 px and the separator standing beside the lower row alone.
+        for (n, (icon, tip, cid, subs)) in families().into_iter().enumerate() {
+            let cell = g.cell(Cell::new(icon, cid).row(n % 2).caret().tip(tip));
             let forced = invoke(app, cid);
             egui::Popup::menu(&cell).open_memory(popup_command(forced, cell.clicked())).show(|ui| {
                 for (label, k, s) in &subs {

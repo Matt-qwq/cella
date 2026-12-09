@@ -26,12 +26,21 @@ const GAP: f32 = 2.0;
 const PAD: f32 = 12.0;
 /// The band's height: the reference strip is 74 px, its content running from y 14 to y 64.
 pub(super) const BAND_H: f32 = PAD * 2.0 + ROW_H[0] + GAP + ROW_H[1];
-/// An icon-only cell: a 16 px glyph with room either side.
+/// The glyph in an icon slot: the icon set's 16-unit grid drawn at 20 px, the reference's size.
+/// The slot keeps 2.5 px either side, so the keytip badge covers the glyph exactly.
+const ICON: f32 = 20.0;
+/// An icon-only cell: a 20 px glyph with room either side.
 const ICON_W: f32 = 25.0;
 /// The width of a caret drawn inside its cell.
 const CARET_W: f32 = 11.0;
-/// The caret segment of a split cell.
+/// The caret segment of a split cell, and the room between the label and its divider.
 const SPLIT_W: f32 = 14.0;
+const SPLIT_GAP: f32 = 5.0;
+/// The colour rule under a fill or font-colour glyph, its width, its height and its gap from
+/// the glyph. The glyph is lifted by half the pair, so the pair reads centred in its row.
+const SWATCH_W: f32 = 16.0;
+const SWATCH_H: f32 = 2.5;
+const SWATCH_GAP: f32 = 1.0;
 /// The hairline between two groups, and the room either side of it.
 const SEP_W: f32 = 1.0;
 const SEP_GAP: f32 = 9.0;
@@ -42,6 +51,10 @@ const LABEL: f32 = 11.5;
 /// box and the style box used to take their row whole or shrink it by a pixel each, so the three
 /// sat at three heights in one line.
 pub(super) const CONTROL_H: f32 = 22.0;
+/// A field's value starts this far in from its frame, and its chevron centres this far from the
+/// right edge. The font-name box, the font-size editor and the number-format box all use these.
+pub(super) const FIELD_TEXT_INSET: f32 = 8.0;
+pub(super) const FIELD_CARET_INSET: f32 = 11.0;
 /// Space kept at both ends of the band.
 const EDGE: f32 = 6.0;
 
@@ -187,6 +200,37 @@ impl<'a> Cell<'a> {
     }
 }
 
+/// A field's frame: [`CONTROL_H`] tall, centred in `r`, a 4 px corner and the input border. A hot
+/// field takes the same hover tint as every button, so hover reads the same on both control types.
+pub(super) fn field_frame(ui: &Ui, r: Rect, hot: bool) -> Rect {
+    let t = Tokens::get(ui.ctx());
+    let frame = Rect::from_center_size(r.center(), vec2(r.width(), CONTROL_H));
+    let p = ui.painter();
+    if hot {
+        p.rect_filled(frame, 4.0, t.hover);
+    }
+    p.rect_stroke(frame, 4.0, Stroke::new(1.0, t.input_border), StrokeKind::Inside);
+    frame
+}
+
+/// A field's chevron: 9 px, centred [`FIELD_CARET_INSET`] from the frame's right edge.
+pub(super) fn field_caret(ui: &Ui, frame: Rect) {
+    let t = Tokens::get(ui.ctx());
+    let at = Rect::from_center_size(pos2(frame.right() - FIELD_CARET_INSET, frame.center().y), vec2(9.0, 9.0));
+    icons::paint(ui.painter(), at, Icon::Chevron, t.text_dim);
+}
+
+/// A field's value: [`FIELD_TEXT_INSET`] in from its frame. Returns the frame it was drawn in, so
+/// the font-size editor can place its text box inside the same box.
+pub(super) fn paint_field(ui: &Ui, r: Rect, label: &str, hot: bool) -> Rect {
+    let t = Tokens::get(ui.ctx());
+    let frame = field_frame(ui, r, hot);
+    let colour = if ui.is_enabled() { t.text } else { t.text_disabled };
+    ui.painter().text(pos2(frame.left() + FIELD_TEXT_INSET, frame.center().y), Align2::LEFT_CENTER, label, theme::ui_font(12.5), colour);
+    field_caret(ui, frame);
+    frame
+}
+
 /// The band being laid out. Place groups in order, then `Band::finish` reserves the space.
 pub(crate) struct Band<'a> {
     ui: &'a mut Ui,
@@ -267,11 +311,18 @@ impl Group<'_, '_> {
     }
 
     fn cell_width(&self, c: &Cell<'_>) -> f32 {
-        let caret = if c.caret { CARET_W } else { 0.0 };
-        let segment = if c.split_segment() { SPLIT_W } else { 0.0 };
+        // A split cell keeps its caret in the segment past the divider, so it needs the gap and
+        // the segment but not the inline caret room; a plain caret is drawn inline after the label.
+        let (caret, segment, trailing) = if c.split_segment() {
+            // An icon-only split has no word between the glyph and the divider, so the segment
+            // starts at the icon slot's edge; a verb keeps at least 5 px of air after its label.
+            (0.0, SPLIT_W + if c.kind == Kind::Icon { 0.0 } else { SPLIT_GAP }, 0.0)
+        } else {
+            (if c.caret { CARET_W } else { 0.0 }, 0.0, 3.0)
+        };
         match c.kind {
             Kind::Icon => ICON_W + caret + segment,
-            Kind::Verb => ICON_W + 2.0 + self.label_width(c.label) + caret + segment + 3.0,
+            Kind::Verb => ICON_W + 2.0 + self.label_width(c.label) + caret + segment + trailing,
             Kind::Primary => (self.label_width(c.label) + 14.0).max(ICON_W + 8.0) + if c.caret { 4.0 } else { 0.0 },
             Kind::Field => c.width.unwrap_or(120.0),
         }
@@ -291,15 +342,36 @@ impl Group<'_, '_> {
         Rect::from_min_size(pos2(x, y), vec2(w, h))
     }
 
+    /// Where a cell's glyph sits: centred in its slot, or in the main half of a split cell. A bare
+    /// icon in a wide paired column is centred in that column; a cell with a colour rule lifts its
+    /// glyph so the glyph and the rule together read centred.
+    fn icon_centre(&self, c: &Cell<'_>, r: Rect) -> Pos2 {
+        // Only a bare icon lifts for its colour rule: a verb's glyph keeps the label's line.
+        let lift = if c.swatch.is_some() && c.label.is_empty() { (SWATCH_GAP + SWATCH_H) / 2.0 } else { 0.0 };
+        let y = match c.kind {
+            Kind::Primary => r.top() + ROW_H[0] / 2.0,
+            _ => r.center().y,
+        } - lift;
+        let x = match c.kind {
+            Kind::Primary => r.center().x,
+            Kind::Verb => r.left() + ICON_W / 2.0,
+            Kind::Icon if c.split_segment() => r.left() + (r.width() - SPLIT_W) / 2.0,
+            // A bare icon owns its 25 px slot; a bare icon alone in a wider paired column centres
+            // in the column instead of hugging its left edge.
+            Kind::Icon if r.width() > ICON_W + (if c.caret { CARET_W } else { 0.0 }) + 0.5 => r.center().x,
+            Kind::Icon | Kind::Field => r.left() + ICON_W / 2.0,
+        };
+        pos2(x, y)
+    }
+
     fn keytip(&self, c: &Cell<'_>, r: Rect) {
         if let Some(sequence) = keytip_table::control_badge(self.prefix, c.cmd) {
             // On the icon itself, like Excel's stickers: above the cell it landed on the row
             // below, and above the band it landed on the tab strip.
-            let icon = match c.kind {
-                Kind::Primary => Rect::from_center_size(pos2(r.center().x, r.top() + ROW_H[0] / 2.0), vec2(20.0, 20.0)),
-                Kind::Field => return,
-                Kind::Icon | Kind::Verb => Rect::from_center_size(pos2(r.left() + ICON_W / 2.0, r.center().y), vec2(20.0, 20.0)),
-            };
+            if c.kind == Kind::Field {
+                return;
+            }
+            let icon = Rect::from_center_size(self.icon_centre(c, r), vec2(ICON, ICON));
             keytip_at_corner(self.ui, self.prefix, sequence, icon.center());
         }
     }
@@ -309,9 +381,12 @@ impl Group<'_, '_> {
         // this window (icon_button, toggle_button, split_button) is named the same way, and the
         // shortcut is what the tooltip adds.
         let (name, enabled) = (crate::widgets::tr(self.ui, c.hint()), self.ui.is_enabled());
+        // A field opens a list or edits a value; announcing it as a button would leave assistive
+        // technology (and the tests that drive the theme) with nothing to name it by.
+        let role = if c.kind == Kind::Field { egui::WidgetType::ComboBox } else { egui::WidgetType::Button };
         resp.widget_info(|| match c.on {
-            Some(on) => egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, on, name),
-            None => egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name),
+            Some(on) => egui::WidgetInfo::selected(role, enabled, on, name),
+            None => egui::WidgetInfo::labeled(role, enabled, name),
         });
     }
 
@@ -420,31 +495,22 @@ impl Group<'_, '_> {
         let t = Tokens::get(self.ui.ctx());
         let colour = if self.ui.is_enabled() { t.text } else { t.text_disabled };
         if c.kind == Kind::Field {
-            let visuals = self.ui.style().visuals.clone();
-            let looks = if hot { &visuals.widgets.hovered } else { &visuals.widgets.inactive };
-            let r = Rect::from_center_size(r.center(), vec2(r.width(), CONTROL_H));
-            let shape = egui::epaint::RectShape::new(r, egui::CornerRadius::same(4), looks.weak_bg_fill, looks.bg_stroke, StrokeKind::Inside);
-            self.ui.painter().add(shape);
-            self.ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, c.label, theme::ui_font(12.5), colour);
-            let chevron = Rect::from_center_size(pos2(r.right() - 11.0, r.center().y), vec2(10.0, 10.0));
-            icons::paint(self.ui.painter(), chevron, Icon::Chevron, t.text_dim);
+            paint_field(self.ui, r, c.label, hot);
             return;
         }
-        let (icon_rect, label_rect) = if c.kind == Kind::Primary {
-            (
-                Rect::from_center_size(pos2(r.center().x, r.top() + ROW_H[0] / 2.0), vec2(16.0, 16.0)),
-                Rect::from_min_size(pos2(r.left(), r.top() + ROW_H[0] + GAP), vec2(r.width(), ROW_H[1])),
-            )
+        let icon_rect = Rect::from_center_size(self.icon_centre(c, r), vec2(ICON, ICON));
+        let label_rect = if c.kind == Kind::Primary {
+            Rect::from_min_size(pos2(r.left(), r.top() + ROW_H[0] + GAP), vec2(r.width(), ROW_H[1]))
         } else {
-            (
-                Rect::from_center_size(pos2(r.left() + ICON_W / 2.0, r.center().y), vec2(16.0, 16.0)),
-                Rect::from_min_size(pos2(r.left() + ICON_W + 2.0, r.top()), vec2((r.width() - ICON_W - 2.0).max(0.0), r.height())),
-            )
+            Rect::from_min_size(pos2(r.left() + ICON_W + 2.0, r.top()), vec2((r.width() - ICON_W - 2.0).max(0.0), r.height()))
         };
         icons::paint(self.ui.painter(), icon_rect, c.icon, colour);
         if let Some(sw) = c.swatch {
-            let y = icon_rect.bottom() + 1.0;
-            self.ui.painter().rect_filled(Rect::from_min_size(pos2(icon_rect.left(), y), vec2(icon_rect.width(), 2.5)), 0.0, sw);
+            // A rule under the glyph, narrower than it, and inside the row: the glyph was lifted
+            // in `icon_centre` by half the rule and its gap, so the pair is what reads centred.
+            let y = icon_rect.bottom() + SWATCH_GAP;
+            let x = icon_rect.center().x - SWATCH_W / 2.0;
+            self.ui.painter().rect_filled(Rect::from_min_size(pos2(x, y), vec2(SWATCH_W, SWATCH_H)), 0.0, sw);
         }
         let w = if c.label.is_empty() { 0.0 } else { self.label_width(c.label) };
         let room = if c.caret { CARET_W } else { 0.0 };
@@ -458,7 +524,15 @@ impl Group<'_, '_> {
             self.ui.painter().galley(pos2(x, y - galley.size().y / 2.0), galley, colour);
         }
         if c.caret {
-            let at = if c.label.is_empty() { pos2(icon_rect.right() + 7.0, y + 1.0) } else { pos2(x + w + 7.0, y + 1.0) };
+            // In a split cell the caret sits in its own segment, centred; elsewhere it follows the
+            // label (or the glyph of an icon-only cell) at a small, constant gap.
+            let at = if c.split_segment() {
+                pos2(r.right() - SPLIT_W / 2.0, r.center().y + 1.0)
+            } else if c.label.is_empty() {
+                pos2(icon_rect.right() + 7.0, y + 1.0)
+            } else {
+                pos2(x + w + 7.0, y + 1.0)
+            };
             icons::paint(self.ui.painter(), Rect::from_center_size(at, vec2(9.0, 9.0)), Icon::Chevron, t.text_dim);
         }
     }
@@ -581,6 +655,77 @@ mod tests {
         let (icon, primary) = out[0];
         assert_eq!(icon, ICON_W);
         assert!(primary >= ICON_W + 8.0, "the label needs room: {primary}");
+    }
+
+    #[test]
+    fn a_split_verb_keeps_its_divider_five_pixels_past_its_label() {
+        // The arrow is a segment of the button, not a glyph drawn over the label: the divider
+        // sits SPLIT_GAP after the text and the 14 px segment follows it, so the label never
+        // crowds the caret.
+        let out = in_band(|g, out| {
+            let c = Cell::new(Icon::SortFilter, "data.sort").label("Sort").split();
+            let label = g.label_width("Sort");
+            let (main, arrow) = g.halves(&c, g.cell_width(&c));
+            out.push((main.rect, arrow.rect, label));
+        });
+        let (main, arrow, label) = out[0];
+        let text_end = main.left() + ICON_W + 2.0 + label;
+        assert_eq!(arrow.left() - main.left(), main.width(), "the arrow starts where the main half ends");
+        assert_eq!(arrow.width(), SPLIT_W);
+        assert_eq!(main.right() - text_end, SPLIT_GAP, "label to divider");
+        const { assert!(SPLIT_GAP >= 4.0, "the reference keeps at least 4 px between the label and the divider") };
+    }
+
+    #[test]
+    fn an_icon_only_split_has_no_word_to_clear() {
+        // U▾, borders▾, the fill and colour buttons: the divider sits on the icon slot's edge,
+        // because there is no label between the glyph and the caret.
+        let out = in_band(|g, out| {
+            let c = Cell::new(Icon::Underline, "home.underline").row(1).split();
+            let (main, arrow) = g.halves(&c, g.cell_width(&c));
+            out.push((main.rect, arrow.rect));
+        });
+        let (main, arrow) = out[0];
+        assert_eq!(main.width(), ICON_W);
+        assert_eq!(arrow.width(), SPLIT_W);
+    }
+
+    #[test]
+    fn a_bare_icon_centres_in_its_slot_and_in_a_wide_paired_column() {
+        let out = in_band(|g, out| {
+            let narrow = Cell::new(Icon::Redo, "data.reapply");
+            let r = g.take(0, ICON_W, false);
+            let narrow_centre = g.icon_centre(&narrow, r).x;
+            let top = Cell::new(Icon::Sum, "formulas.autoSum").label("AutoSum");
+            let bottom = Cell::new(Icon::Redo, "data.reapply").row(1);
+            let (_, (_, b)) = g.pair(top, bottom);
+            // A cell of the same shape as the bare icon that went into the pair.
+            let bare = Cell::new(Icon::Redo, "data.reapply").row(1);
+            out.push((narrow_centre, r.center().x, g.icon_centre(&bare, b.rect).x, b.rect.center().x));
+        });
+        let (narrow_centre, slot_centre, icon_centre, column_centre) = out[0];
+        assert_eq!(narrow_centre, slot_centre, "a 25 px slot centres its 20 px glyph");
+        assert_eq!(icon_centre, column_centre, "a bare icon centres in a wider paired column");
+    }
+
+    #[test]
+    fn the_glyph_is_twenty_pixels_inside_a_twenty_five_pixel_slot() {
+        // The reference's glyphs are 20 px; the 25 px slot leaves 2.5 px either side, which is
+        // also what the 20 px keytip badge covers.
+        assert_eq!(ICON, 20.0);
+        const { assert!(ICON <= ICON_W, "the glyph must fit its slot") };
+    }
+
+    #[test]
+    fn a_field_is_control_high_and_keeps_its_width() {
+        let out = in_band(|g, out| {
+            let r = Rect::from_min_size(pos2(10.0, 20.0), vec2(100.0, ROW_H[0]));
+            out.push((r, field_frame(g.ui(), r, false)));
+        });
+        let (r, frame) = out[0];
+        assert_eq!(frame.width(), r.width());
+        assert_eq!(frame.height(), CONTROL_H);
+        assert_eq!(frame.center(), r.center(), "the frame centres in the row, not on its top");
     }
 
     #[test]

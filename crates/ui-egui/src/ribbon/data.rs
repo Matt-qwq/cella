@@ -69,6 +69,17 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
                 ],
             );
         });
+        // The two revisit-the-filter icons ride the sort line; Filter and Show All keep the label
+        // line under them. The group's two rows then end within one button of each other, instead
+        // of the top row stopping at 排序 and the separator hugging the five lower controls.
+        let reapply = g.cell(Cell::new(Icon::Redo, "data.reapply").tip("Reapply"));
+        if reapply.clicked() {
+            act(app, "data.reapply", json!({}));
+        }
+        let advanced = g.cell(Cell::new(Icon::Filter, "data.advancedFilter").tip("Advanced Filter"));
+        if advanced.clicked() {
+            app.open_dialog("advancedFilter", json!({}));
+        }
         let filtering = app.session.active().and_then(|d| d.wb.active().map(|s| s.autofilter.is_some())).unwrap_or(false);
         let filter = g.cell(Cell::new(Icon::Filter, "data.filter").row(1).label(lang.tr("Filter")).on(filtering).tip("Filter"));
         if filter.clicked() {
@@ -77,14 +88,6 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
         let show = g.cell(Cell::new(Icon::Eraser, "data.clearFilter").row(1).label(lang.tr("Show All")).tip("Show All"));
         if show.clicked() {
             act(app, "data.clearFilter", json!({}));
-        }
-        let reapply = g.cell(Cell::new(Icon::Redo, "data.reapply").row(1).tip("Reapply"));
-        if reapply.clicked() {
-            act(app, "data.reapply", json!({}));
-        }
-        let advanced = g.cell(Cell::new(Icon::Filter, "data.advancedFilter").row(1).tip("Advanced Filter"));
-        if advanced.clicked() {
-            app.open_dialog("advancedFilter", json!({}));
         }
     });
 

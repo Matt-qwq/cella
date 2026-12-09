@@ -35,7 +35,9 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
                 });
             }
         });
-        let margins = g.cell(Cell::new(Icon::Margins, "pageLayout.margins").row(1).label(lang.tr("Margins")).caret().tip("Margins"));
+        // Page setup reads as three big buttons, as in the reference: icon over name, one row of
+        // labels, so the group does not leave the top row empty over the two verbs.
+        let margins = g.cell(Cell::new(Icon::Margins, "pageLayout.margins").label(lang.tr("Margins")).primary().caret().tip("Margins"));
         egui::Popup::menu(&margins).show(|ui| {
             menu_items(
                 app,
@@ -49,7 +51,7 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
             );
         });
         let orientation =
-            g.cell(Cell::new(Icon::Orient, "pageLayout.orientation").row(1).label(lang.tr("Orientation")).caret().tip("Page Layout|Orientation"));
+            g.cell(Cell::new(Icon::Orient, "pageLayout.orientation").label(lang.tr("Orientation")).primary().caret().tip("Page Layout|Orientation"));
         egui::Popup::menu(&orientation).show(|ui| {
             menu_items(
                 app,

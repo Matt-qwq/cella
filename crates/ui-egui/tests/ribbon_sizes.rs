@@ -61,11 +61,12 @@ fn the_chevron_scrolls_the_band() {
 
 #[test]
 fn a_wide_window_keeps_the_whole_band() {
-    // 1680 is where the English band fits after the metrics were opened up to the reference's
-    // (taller rows, 20 px icons, 25 px slots, 9 px group gaps): English labels run longer, and
-    // below this the band scrolls the way the reference does. The shipped Chinese interface
-    // needs 1560 (see the test below).
-    for (w, h) in [(1680.0, 900.0), (1920.0, 1080.0), (2560.0, 1440.0), (3440.0, 1440.0)] {
+    // 1470 is where the English band fits (measured 1465) after the band's rows were levelled:
+    // the alignment group no longer ends 189 px into one row, split cells stopped reserving an
+    // unused inline caret, and the Home number field matches the five buttons under it. That
+    // took 210 px off the Home band, from 1680 to 1470 here; English labels still run longer
+    // than the Chinese ones, so below this the band scrolls the way the reference does.
+    for (w, h) in [(1470.0, 900.0), (1920.0, 1080.0), (2560.0, 1440.0), (3440.0, 1440.0)] {
         let harness = harness(w, h, Language::En);
         assert!(harness.query_by_label(RIGHT).is_none(), "{w}x{h}: the band fits, so there is nothing to scroll");
         assert!(harness.query_by_label(LEFT).is_none(), "{w}x{h}: and nothing is scrolled away");
@@ -74,10 +75,10 @@ fn a_wide_window_keeps_the_whole_band() {
 
 #[test]
 fn the_chinese_band_fits_a_desktop_window() {
-    // After the band's metrics were opened to the reference's (taller rows, 20 px icons, 25 px
-    // icon slots, 9 px group gaps) the shipped Chinese interface needs 1560 px: at 1440 it
-    // scrolls with the chevrons, the way the reference does when it does not fit.
-    let harness = harness(1560.0, 900.0, Language::Zh);
-    assert!(harness.query_by_label("向右滚动功能区").is_none(), "1560 px: the Chinese band fits, so it does not scroll");
-    assert!(harness.query_by_label("向左滚动功能区").is_none(), "1560 px: and nothing is scrolled away");
+    // After the band's rows were levelled the shipped Chinese interface needs 1330 px: the
+    // default 1440 desktop window now shows the whole Home band, where 1560 was the fit width
+    // before. The narrowest fit is what this pins, so a wider band fails here first.
+    let harness = harness(1330.0, 900.0, Language::Zh);
+    assert!(harness.query_by_label("向右滚动功能区").is_none(), "1330 px: the Chinese band fits, so it does not scroll");
+    assert!(harness.query_by_label("向左滚动功能区").is_none(), "1330 px: and nothing is scrolled away");
 }

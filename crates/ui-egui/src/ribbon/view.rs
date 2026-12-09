@@ -2,7 +2,7 @@
 //! settings that belong to the window rather than the workbook.
 
 use super::band::{Band, Cell};
-use super::controls::{act, invoke, menu_items, popup_command};
+use super::controls::{ComboResult, act, invoke, list_combo, menu_items};
 
 use egui::Ui;
 use serde_json::json;
@@ -21,12 +21,14 @@ pub(super) fn view(app: &mut SheetApp, ui: &mut Ui) {
         if normal.clicked() {
             act(app, "view.normal", json!({}));
         }
+        // The three view modes are three big buttons in the reference: an icon over its name,
+        // not one big button with two verbs floating beside it on the lower row.
         let breaks =
-            g.cell(Cell::new(Icon::PageBreak, "view.pageBreakPreview").row(1).label(lang.tr("Page Break Preview")).tip("Page Break Preview"));
+            g.cell(Cell::new(Icon::PageBreak, "view.pageBreakPreview").label(lang.tr("Page Break Preview")).primary().tip("Page Break Preview"));
         if breaks.clicked() {
             act(app, "view.pageBreakPreview", json!({}));
         }
-        let layout = g.cell(Cell::new(Icon::PageLayout, "view.pageLayout").row(1).label(lang.tr("Page Layout")).tip("Page Layout"));
+        let layout = g.cell(Cell::new(Icon::PageLayout, "view.pageLayout").label(lang.tr("Page Layout")).primary().tip("Page Layout"));
         if layout.clicked() {
             act(app, "view.pageLayout", json!({}));
         }
@@ -127,54 +129,40 @@ pub(super) fn view(app: &mut SheetApp, ui: &mut Ui) {
         }
     });
 
-    // Window settings: the theme, the interface size and the interface language.
+    // Window settings: the theme, the interface size and the interface language. They are band
+    // fields, not stock ComboBoxes: the stock combo stood a different height with a different
+    // caret on the same strip.
     band.group(|g| {
-        g.widget(0, 96.0, |ui, rect| {
-            let mode = app.ui.theme_mode();
-            let label = match mode {
-                "system" => "System",
-                "dark" => "Dark",
-                _ => "Light",
-            };
-            egui::ComboBox::from_id_salt("view_theme_band")
-                .width(rect.width() - 8.0)
-                .selected_text(egui::RichText::new(lang.tr(label)).font(crate::theme::ui_font(12.0)))
-                .show_ui(ui, |ui| {
-                    for (value, label) in [("system", "System"), ("light", "Light"), ("dark", "Dark")] {
-                        if ui.selectable_label(mode == value, lang.tr(label)).clicked() {
-                            act(app, "view.theme", json!({"mode": value}));
-                        }
-                    }
-                });
-        });
-        g.widget(0, 84.0, |ui, rect| {
-            let current = app.ui.interface_scale;
-            let text = |v: u16| if v == 100 { lang.tr("Auto").to_string() } else { format!("{v}%") };
-            egui::ComboBox::from_id_salt("view_scale_band")
-                .width(rect.width() - 8.0)
-                .selected_text(egui::RichText::new(text(current)).font(crate::theme::ui_font(12.0)))
-                .show_ui(ui, |ui| {
-                    for v in [100, 75, 90, 110, 125, 150, 175, 200] {
-                        if ui.selectable_label(v == current, text(v)).clicked() {
-                            act(app, "view.interfaceScale", json!({"percent": v}));
-                        }
-                    }
-                });
-        });
-        g.widget(1, 96.0, |ui, rect| {
-            egui::ComboBox::from_id_salt("view_language_band")
-                .width(rect.width() - 8.0)
-                .selected_text(egui::RichText::new(lang.name()).font(crate::theme::ui_font(12.0)))
-                .show_ui(ui, |ui| {
-                    for l in crate::i18n::Language::ALL {
-                        if ui.selectable_label(l == lang, l.name()).clicked() {
-                            act(app, "app.language.set", json!({"language": l.code()}));
-                        }
-                    }
-                });
-        });
+        let mode = app.ui.theme_mode();
+        let label = match mode {
+            "system" => "System",
+            "dark" => "Dark",
+            _ => "Light",
+        };
+        let theme = g.cell(Cell::field(lang.tr(label), 96.0, "view.theme"));
+        let themes = [("system", lang.tr("System").to_string()), ("light", lang.tr("Light").to_string()), ("dark", lang.tr("Dark").to_string())];
+        if let ComboResult::Picked(value) = list_combo(g.ui(), &theme, theme.rect, "theme_band", mode, &themes) {
+            act(app, "view.theme", json!({"mode": value}));
+        }
+        let current = app.ui.interface_scale;
+        let text = |v: u16| if v == 100 { lang.tr("Auto").to_string() } else { format!("{v}%") };
+        let scale = g.cell(Cell::field(&text(current), 84.0, "view.interfaceScale"));
+        let options: Vec<(String, String)> = [100u16, 75, 90, 110, 125, 150, 175, 200].iter().map(|v| (v.to_string(), text(*v))).collect();
+        let items: Vec<(&str, String)> = options.iter().map(|(v, d)| (v.as_str(), d.clone())).collect();
+        let shown = current.to_string();
+        if let ComboResult::Picked(value) = list_combo(g.ui(), &scale, scale.rect, "scale_band", &shown, &items)
+            && let Ok(percent) = value.parse::<u16>()
+        {
+            act(app, "view.interfaceScale", json!({"percent": percent}));
+        }
+        // The language field spans the two fields above it, on the lower row: both rows of the
+        // group then end on the same edge, so the separator has content on both sides.
+        let language = g.cell(Cell::field(lang.name(), 180.0, "app.language.set").row(1));
+        let languages: Vec<(&str, String)> = crate::i18n::Language::ALL.iter().map(|l| (l.code(), l.name().to_string())).collect();
+        if let ComboResult::Picked(value) = list_combo(g.ui(), &language, language.rect, "language_band", lang.code(), &languages) {
+            act(app, "app.language.set", json!({"language": value}));
+        }
     });
 
     band.finish();
-    let _ = popup_command(false, false);
 }

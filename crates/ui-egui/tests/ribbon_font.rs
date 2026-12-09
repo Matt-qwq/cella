@@ -387,8 +387,9 @@ fn the_format_cells_font_tab_shows_the_cells_style_and_applies_what_is_ticked() 
     // The tab opens on the cell's own font and size.
     let font_box = h.get_by_role_and_label(Role::ComboBox, "Font");
     assert_eq!(font_box.value().as_deref(), Some("Georgia"), "the Font box shows the cell's font");
-    let size_box = h.get_by_role_and_label(Role::SpinButton, "Size");
-    assert_eq!(size_box.value().as_deref(), Some("14.0"), "the Size box shows the cell's size");
+    // The size is the tab's slider now; the draft style it edits carries the cell's size.
+    let draft: Style = serde_json::from_value(h.state().dialog.as_ref().unwrap().values["style"].clone()).unwrap();
+    assert_eq!(draft.font.size, 14.0, "the Size slider opens on the cell's size");
 
     // A font picked in the dialog is applied by OK.
     h.get_by_role_and_label(Role::ComboBox, "Font").click();

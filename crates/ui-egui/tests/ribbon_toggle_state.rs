@@ -222,6 +222,6 @@ fn the_number_format_combo_follows_the_cells_format() {
         s.execute("home.percent", json!({"range": "A1"})).unwrap();
         s.execute("selection.set", json!({"range": "A1"})).unwrap();
     });
-    assert!(h.query_by_role_and_label(Role::Button, "Percentage").is_some(), "the combo shows Percentage for a percent cell");
-    assert!(h.query_by_role_and_label(Role::Button, "General").is_none(), "and no longer shows General");
+    assert!(h.query_by_role_and_label(Role::ComboBox, "Percentage").is_some(), "the combo shows Percentage for a percent cell");
+    assert!(h.query_by_role_and_label(Role::ComboBox, "General").is_none(), "and no longer shows General");
 }

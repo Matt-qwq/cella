@@ -6,12 +6,12 @@ use super::controls::{ComboResult, act, active_style, control_keytip, editable_c
 use super::galleries::{cell_style_gallery, table_gallery};
 
 use cella_engine::model::{HAlign, Style, VAlign};
-use egui::{Key, Modifiers, Rect, Ui, vec2};
+use egui::{Key, Modifiers, Rect, Ui};
 use serde_json::json;
 
 use crate::SheetApp;
 use crate::icons::Icon;
-use crate::theme::{self, Tokens};
+use crate::theme;
 use crate::widgets::{color_palette, tr};
 
 /// The Accounting Number Format dropdown: label and the code Excel applies for that symbol.
@@ -222,7 +222,9 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
         });
     });
 
-    // Alignment: horizontal on top, vertical and the block actions under it.
+    // Alignment: the controls that flow text (align, indent, orientation) on top, the ones that
+    // place the block and its rows (wrap, vertical align, merge) under them. Each row ends within
+    // one button's width of the other, so the separator never stands beside one row alone.
     band.group(|g| {
         for (icon, h, id, tip) in [
             (Icon::AlignLeft, HAlign::Left, "home.alignLeft", "Align Left"),
@@ -236,23 +238,14 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
             }
         }
         let dec = lang.tr("Decrease Indent");
-        if g.cell(Cell::new(Icon::IndentDec, "home.decreaseIndent").row(1).tip(dec)).clicked() {
+        if g.cell(Cell::new(Icon::IndentDec, "home.decreaseIndent").tip(dec)).clicked() {
             act(app, "home.decreaseIndent", json!({}));
         }
         let inc = lang.tr("Increase Indent");
-        if g.cell(Cell::new(Icon::IndentInc, "home.increaseIndent").row(1).tip(inc)).clicked() {
+        if g.cell(Cell::new(Icon::IndentInc, "home.increaseIndent").tip(inc)).clicked() {
             act(app, "home.increaseIndent", json!({}));
         }
-        let wrap_label = lang.tr("Wrap");
-        // Icon with a tooltip, not icon + the word: on the second row the label pushed the whole
-        // band past the default 1440 px window in English, and "Wrap" repeated what the tooltip
-        // and the keytip already say.
-        let _ = &wrap_label;
-        let wrap = g.cell(Cell::new(Icon::Wrap, "home.wrapText").row(1).on(st.align.wrap).tip("Wrap Text"));
-        if wrap.clicked() {
-            act(app, "home.wrapText", json!({}));
-        }
-        let orient = g.cell(Cell::new(Icon::Orientation, "home.orientation").row(1).caret().tip("Orientation"));
+        let orient = g.cell(Cell::new(Icon::Orientation, "home.orientation").caret().tip("Orientation"));
         let forced = invoke(app, "home.orientation");
         egui::Popup::menu(&orient).open_memory(popup_command(forced, orient.clicked())).show(|ui| {
             menu_items(
@@ -270,6 +263,15 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
                 ],
             );
         });
+        let wrap_label = lang.tr("Wrap");
+        // Icon with a tooltip, not icon + the word: on the second row the label pushed the whole
+        // band past the default 1440 px window in English, and "Wrap" repeated what the tooltip
+        // and the keytip already say.
+        let _ = &wrap_label;
+        let wrap = g.cell(Cell::new(Icon::Wrap, "home.wrapText").row(1).on(st.align.wrap).tip("Wrap Text"));
+        if wrap.clicked() {
+            act(app, "home.wrapText", json!({}));
+        }
         for (icon, v, id, tip) in [
             (Icon::AlignTop, VAlign::Top, "home.alignTop", "Top Align"),
             (Icon::AlignMiddle, VAlign::Center, "home.alignMiddle", "Middle Align"),
@@ -552,7 +554,9 @@ fn number_combo(app: &mut SheetApp, g: &mut Group, st: &Style) {
     let lang = app.ui.language;
     let sample = app.session.active().and_then(|d| d.wb.active().map(|sh| sh.value(d.selection.active))).unwrap_or_default();
     let shown = lang.tr(&current);
-    let resp = g.cell(Cell::field(shown, 126.0, "home.numberFormat"));
+    // 139 px is the width of the five format buttons under it: the field's edge then lands on the
+    // same column as the buttons', so the group ends level on both rows.
+    let resp = g.cell(Cell::field(shown, 139.0, "home.numberFormat"));
     let forced = invoke(app, "home.numberFormat");
     let names = ["General", "Number", "Currency", "Accounting", "Short Date", "Long Date", "Time", "Percentage", "Fraction", "Scientific", "Text"];
     let items: Vec<(&str, String)> = names
@@ -576,24 +580,27 @@ fn number_combo(app: &mut SheetApp, g: &mut Group, st: &Style) {
 /// The size box: type a size and press Enter for exactly that number (the command refuses sizes
 /// outside 1 to 409), Escape or clicking away reverts; the arrow opens the standard sizes.
 fn size_box(app: &mut SheetApp, ui: &mut Ui, frame: Rect, current: &str) {
-    let t = Tokens::get(ui.ctx());
-    // The same height and corner as every other field in the band (see `band::CONTROL_H`).
-    let frame = Rect::from_center_size(frame.center(), vec2(frame.width(), super::band::CONTROL_H));
+    // The frame is painted with the same helper as the font-name and number-format boxes: one
+    // CONTROL_H, the 8 px value inset, the chevron 11 px from the right edge, and the same hover
+    // tint, so the three fields on Home read as one control type.
+    let hot = ui.rect_contains_pointer(frame);
+    let frame = super::band::field_frame(ui, frame, hot);
     // Per host `Ui`: the same band is drawn again inside the » popup, and a fixed id would move
     // between layers (egui asserts on that, and two live text edits would share state).
     let field = ui.make_persistent_id("cella.font_size_box");
     let draft = field.with("draft");
     let mut text = ui.data_mut(|d| d.get_temp::<String>(draft)).unwrap_or_else(|| current.to_string());
-    let bg = ui.painter().add(egui::Shape::Noop);
-    let text_rect = Rect::from_min_max(frame.min, egui::pos2(frame.right() - 16.0, frame.bottom()));
-    let arrow_rect = Rect::from_min_max(egui::pos2(frame.right() - 16.0, frame.top() + 1.0), egui::pos2(frame.right() - 1.0, frame.bottom() - 1.0));
-    let mut field_ui =
-        ui.new_child(egui::UiBuilder::new().max_rect(text_rect.shrink2(vec2(6.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    let text_rect =
+        Rect::from_min_max(egui::pos2(frame.left() + super::band::FIELD_TEXT_INSET, frame.top()), egui::pos2(frame.right() - 20.0, frame.bottom()));
+    // The arrow segment is part of the field's hit area: hovering it lights the whole box once.
+    let arrow_rect = Rect::from_min_max(egui::pos2(frame.right() - 18.0, frame.top()), frame.max);
+    let mut field_ui = ui.new_child(egui::UiBuilder::new().max_rect(text_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
     let out = egui::TextEdit::singleline(&mut text)
         .id(field)
         .font(theme::ui_font(12.5))
         .frame(egui::Frame::NONE)
-        .desired_width(text_rect.width() - 12.0)
+        .margin(egui::Margin::ZERO)
+        .desired_width(text_rect.width())
         .show(&mut field_ui);
     let resp = out.response;
     control_keytip(app, ui, &resp, "home.fontSize");
@@ -619,12 +626,11 @@ fn size_box(app: &mut SheetApp, ui: &mut Ui, frame: Rect, current: &str) {
     } else {
         ui.data_mut(|d| d.remove::<String>(draft));
     }
-    let mut arrow_ui = ui.new_child(egui::UiBuilder::new().max_rect(arrow_rect));
-    let arrow = crate::widgets::icon_button(&mut arrow_ui, Icon::Chevron, t.text_dim, "Font Size", arrow_rect.size());
-    let visuals = ui.style().visuals.clone();
-    let looks = if resp.has_focus() || ui.rect_contains_pointer(frame) { &visuals.widgets.hovered } else { &visuals.widgets.inactive };
-    let stroke = if resp.has_focus() { visuals.selection.stroke } else { looks.bg_stroke };
-    ui.painter().set(bg, egui::epaint::RectShape::new(frame, looks.corner_radius, looks.weak_bg_fill, stroke, egui::StrokeKind::Inside));
+    let arrow = ui.interact(arrow_rect, ui.make_persistent_id("cella.font_size_arrow"), egui::Sense::click());
+    super::band::field_caret(ui, frame);
+    if resp.has_focus() {
+        ui.painter().rect_stroke(frame, 4.0, ui.style().visuals.selection.stroke, egui::StrokeKind::Inside);
+    }
     let size_label = tr(ui, "Font Size");
     arrow.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), size_label));
     let sizes = [8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0, 28.0, 36.0, 48.0, 72.0];

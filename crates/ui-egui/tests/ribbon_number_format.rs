@@ -138,7 +138,7 @@ fn the_currency_button_applies_accounting_and_the_arrow_lists_the_symbols() {
 /// fold (Text, More Number Formats…) is on screen and clickable, as it is for a user who scrolls.
 fn open_dropdown(h: &mut Harness, filter: &str) {
     // The combo's own button is labelled with the current format's kind ("General" at first).
-    h.get_by_role_and_label(Role::Button, "General").click();
+    h.get_by_role_and_label(Role::ComboBox, "General").click();
     h.run_steps(6);
     h.input_mut().events.push(egui::Event::Text(filter.into()));
     h.run_steps(3);
@@ -174,7 +174,7 @@ fn the_number_format_dropdown_entries_apply_their_format_code() {
         // The combo's face names the format's kind, which is the entry's name unless the kind
         // groups several entries ("m/d/yyyy" is the Date kind, shown as Date).
         let face = format!("{:?}", cella_engine::display::number_format(want).kind());
-        assert!(h.query_by_role_and_label(Role::Button, &face).is_some(), "the combo shows the kind {face} afterwards");
+        assert!(h.query_by_role_and_label(Role::ComboBox, &face).is_some(), "the combo shows the kind {face} afterwards");
     }
 }
 
