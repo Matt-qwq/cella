@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Cella Spreadsheet
+Name[zh_CN]=Cella 工作表
+Comment=New Cella spreadsheet
+Comment[zh_CN]=新建 Cella 工作表
+Type=Link
+URL=.source/cella-sheet.xlsx
+Icon=io.github.matt-qwq.cella

@@ -45,3 +45,4 @@ Generated-in-code art is original and has no file to list: the UI icon set (`cra
 | `docs/images/page-break-zh.png` | Cella contributors | screenshot of Cella rendered offscreen (`crates/ui-egui/examples/snapshot.rs`) with original localized sample data | MIT OR Apache-2.0 | Simplified Chinese Workbook Studio preview |
 | `site-candidates/studio/examples/sales-sample.csv` | Cella contributors | original synthetic sales rows | MIT OR Apache-2.0 | Workbook Studio quick-start input; no customer or third-party data |
 | `site-candidates/studio/examples/sales-sample-zh.csv` | Cella contributors | original synthetic sales rows | MIT OR Apache-2.0 | Simplified Chinese Workbook Studio quick-start input; no customer or third-party data |
+| `packaging/linux/templates/cella-sheet.xlsx` | Cella contributors | an empty workbook, written by `cella-cli run --out` from this tree | MIT OR Apache-2.0 |
