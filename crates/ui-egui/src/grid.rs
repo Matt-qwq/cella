@@ -4740,14 +4740,23 @@ fn menu_keys(ui: &egui::Ui, items: &[(&str, &str)], nav: &mut Option<MenuNav>) -
 }
 
 /// One context-menu row: highlighted when the keyboard is on it, frameless otherwise.
-fn menu_row(ui: &mut egui::Ui, label: &str, selected: bool, width: f32) -> egui::Response {
+/// One row of a context menu. `accel` is the letter the row answers to; it is drawn at the right
+/// edge, small and dim, so the key is discoverable (WPS takes the key but does not show it;
+/// Excel underlines the letter — a right-aligned hint reads in both languages).
+fn menu_row(ui: &mut egui::Ui, label: &str, selected: bool, width: f32, accel: Option<char>) -> egui::Response {
+    let t = Tokens::get(ui.ctx());
     let mut button = egui::Button::new(label).min_size(vec2(width, 20.0));
     if selected {
-        button = button.fill(Tokens::get(ui.ctx()).hover);
+        button = button.fill(t.hover);
     } else {
         button = button.frame_when_inactive(false);
     }
-    ui.add(button)
+    let resp = ui.add(button);
+    if let Some(c) = accel {
+        let at = egui::pos2(resp.rect.right() - 10.0, resp.rect.center().y);
+        ui.painter().text(at, egui::Align2::RIGHT_CENTER, c.to_ascii_uppercase().to_string(), crate::theme::ui_font(11.0), t.text_dim);
+    }
+    resp
 }
 
 /// Run the action a context-menu row names. Shared by mouse clicks and keyboard activation.
@@ -4859,6 +4868,11 @@ fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
         items.insert(0, ("Refresh Query", "ui:refreshQuery"));
         items.insert(1, ("-", ""));
     }
+    // Letters, as WPS and Excel take them even in a Chinese menu: right-click, D, the row is
+    // deleted. One letter per item, in list order.
+    let labels: Vec<&str> = items.iter().map(|(l, _)| *l).collect();
+    let letters = crate::widgets::menu_letters(&labels);
+    let typed = crate::widgets::typed_menu_letter(ui);
     let (keys_closed, activate) = menu_keys(ui, &items, &mut app.grid.menu_nav);
     let mut close = keys_closed;
     let mut run = None;
@@ -4873,11 +4887,13 @@ fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
                     continue;
                 }
                 let selected = app.grid.menu_nav.is_some_and(|n| n.items == items.len() && n.selected == index);
-                let row = menu_row(ui, lang.tr(label), selected, 190.0);
+                let accel = letters.get(index).copied().flatten();
+                let row = menu_row(ui, lang.tr(label), selected, 190.0, accel);
                 if hover_moved && row.hovered() {
                     app.grid.menu_nav = Some(MenuNav { items: items.len(), selected: index });
                 }
-                if row.clicked() || activate == Some(index) {
+                let by_letter = typed.is_some() && typed == letters.get(index).copied().flatten();
+                if row.clicked() || activate == Some(index) || by_letter {
                     close = true;
                     run = Some(*id);
                 }
@@ -5324,6 +5340,9 @@ fn header_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool) {
     if let Some(item) = insert_copied {
         items.insert(5, item);
     }
+    let labels: Vec<&str> = items.iter().map(|(l, _)| *l).collect();
+    let letters = crate::widgets::menu_letters(&labels);
+    let typed = crate::widgets::typed_menu_letter(ui);
     let (keys_closed, activate) = menu_keys(ui, &items, &mut app.grid.menu_nav);
     let mut close = keys_closed;
     let mut run = None;
@@ -5338,11 +5357,13 @@ fn header_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool) {
                     continue;
                 }
                 let selected = app.grid.menu_nav.is_some_and(|n| n.items == items.len() && n.selected == index);
-                let row = menu_row(ui, lang.tr(label), selected, 180.0);
+                let accel = letters.get(index).copied().flatten();
+                let row = menu_row(ui, lang.tr(label), selected, 180.0, accel);
                 if hover_moved && row.hovered() {
                     app.grid.menu_nav = Some(MenuNav { items: items.len(), selected: index });
                 }
-                if row.clicked() || activate == Some(index) {
+                let by_letter = typed.is_some() && typed == letters.get(index).copied().flatten();
+                if row.clicked() || activate == Some(index) || by_letter {
                     close = true;
                     run = Some(*id);
                 }
