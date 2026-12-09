@@ -235,7 +235,16 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                 // with a chart glyph before its name.
                                 let glyph = if chart_sheet { TAB_GLYPH } else { 0.0 };
                                 let w = (tw + glyph + 32.0).max(72.0);
-                                let (r, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click_and_drag());
+                                let (alloc, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
+                                let r = alloc.shrink2(vec2(0.0, 1.0));
+                                // Every selected state paints this same surface — up to the bar's
+                                // top edge, where a selected tab attaches to the sheet, and down to
+                                // one point above the strip's bottom. The active tab and a group
+                                // member then share one top edge, and the click target is exactly
+                                // the surface drawn (not a point above it that has no tab).
+                                let surface = Rect::from_min_max(pos2(r.left(), r.top() - 2.0), r.max);
+                                let grouped = app.grid.sheet_group.contains(&i);
+                                let resp = ui.interact(surface, ui.id().with(("sheet_tab", i)), Sense::click_and_drag());
                                 // The tab's name is what a screen reader reads for it; a chart
                                 // sheet says so, as its glyph does on screen.
                                 let label = if chart_sheet { format!("{}, {}", name, app.ui.language.tr("Chart sheet")) } else { name.clone() };
@@ -243,33 +252,29 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                 if active && reveal_active {
                                     resp.scroll_to_me(None);
                                 }
-                                let r = r.shrink2(vec2(0.0, 1.0));
                                 if active {
-                                    ui.painter().rect_filled(Rect::from_min_max(pos2(r.left(), r.top() - 2.0), r.max), 4.0, t.tab_active);
-                                    ui.painter().rect_stroke(
-                                        Rect::from_min_max(pos2(r.left(), r.top() - 2.0), r.max),
-                                        4.0,
-                                        Stroke::new(1.0, t.ribbon_border),
-                                        StrokeKind::Inside,
-                                    );
-                                } else if app.grid.sheet_group.contains(&i) {
-                                    // In the group but not the active sheet: the active surface plus
-                                    // an accent rule along the top, which is what makes a Ctrl-click
-                                    // run visible at a glance (the surface alone reads as an idle tab).
-                                    ui.painter().rect_filled(r, 4.0, t.tab_active);
-                                    // Along the bottom, where the active tab's own underline sits: the
-                                    // top edge hides under the strip's border.
-                                    let rule = Rect::from_center_size(pos2(r.center().x, r.bottom() - 3.0), vec2((r.width() - 12.0).max(10.0), 2.0));
-                                    ui.painter().rect_filled(rule, 1.0, t.accent);
+                                    ui.painter().rect_filled(surface, 4.0, t.tab_active);
+                                    ui.painter().rect_stroke(surface, 4.0, Stroke::new(1.0, t.ribbon_border), StrokeKind::Inside);
+                                } else if grouped {
+                                    // A member of a Ctrl-click group: the selected surface, tinted,
+                                    // with the accent rule the active tab carries. The tint is what
+                                    // tells "moves with the active sheet" from "is the active sheet".
+                                    ui.painter().rect_filled(surface, 4.0, t.accent_soft);
                                 } else if resp.hovered() {
                                     ui.painter().rect_filled(r, 4.0, t.hover);
                                 }
                                 if let Some(c) = color {
                                     let band = Rect::from_min_size(pos2(r.left() + 6.0, r.bottom() - 4.0), vec2(r.width() - 12.0, 3.0));
                                     ui.painter().rect_filled(band, 1.0, theme::color32(c));
-                                } else if active {
-                                    let band = Rect::from_center_size(pos2(r.center().x, r.bottom() - 3.0), vec2(tw.min(48.0), 2.5));
-                                    ui.painter().rect_filled(band, 1.0, t.accent);
+                                } else {
+                                    // One accent rule, two weights: full for the active tab, a
+                                    // hairline for a group member, both under the name.
+                                    let rule = Rect::from_center_size(pos2(r.center().x, r.bottom() - 3.0), vec2(tw.clamp(10.0, 48.0), 1.0));
+                                    if active {
+                                        ui.painter().rect_filled(Rect::from_center_size(rule.center(), vec2(rule.width(), 2.5)), 1.0, t.accent);
+                                    } else if grouped {
+                                        ui.painter().rect_filled(rule, 0.0, t.accent);
+                                    }
                                 }
                                 if renaming {
                                     let mut text = app.grid.rename_text.clone();
@@ -334,7 +339,7 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                 };
                                 let many = batch.len() > 1;
                                 resp.context_menu(|ui| {
-                                    ui.set_min_width(180.0);
+                                    ui.spacing_mut().item_spacing.y = 0.0;
                                     // The rows as data: translated label for the eye, the English
                                     // label for the letter. `widgets::menu_row` draws the letter at
                                     // the right edge, so every menu in the app shows its keys.
@@ -356,14 +361,40 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                     let typed = crate::widgets::typed_menu_letter(ui);
                                     let lang = app.ui.language;
                                     let hit = |n: usize| typed.is_some() && typed == letters.get(n).copied().flatten();
+                                    // The rows' labels are settled before the first row is drawn, so
+                                    // the whole menu is as wide as its widest row (the count in
+                                    // "Delete (3)" included) and every letter keeps one column.
+                                    let delete_label =
+                                        if many { format!("{} ({})", lang.tr("Delete"), batch.len()) } else { lang.tr("Delete").to_string() };
+                                    let hide_label =
+                                        if many { format!("{} ({})", lang.tr("Hide"), batch.len()) } else { lang.tr("Hide").to_string() };
+                                    let hidden = app
+                                        .session
+                                        .active()
+                                        .is_some_and(|d| d.wb.sheets.iter().any(|s| s.visibility != cella_engine::model::Visibility::Visible));
+                                    let protected = app.active_sheet_protected();
+                                    let protect_label = if protected { lang.tr("Unprotect Sheet…") } else { lang.tr("Protect Sheet…") };
+                                    let labels = [
+                                        lang.tr("Insert Sheet"),
+                                        delete_label.as_str(),
+                                        lang.tr("Rename"),
+                                        lang.tr("Move or Copy…"),
+                                        lang.tr("Duplicate"),
+                                        lang.tr("Tab Color"),
+                                        lang.tr("Hide"),
+                                        hide_label.as_str(),
+                                        lang.tr("Unhide…"),
+                                        protect_label,
+                                        lang.tr("Select All Sheets"),
+                                    ];
+                                    let width = crate::widgets::menu_width(ui, &labels, 170.0);
+                                    ui.set_min_width(width);
                                     let row = |ui: &mut egui::Ui, n: usize, label: &str, enabled: bool| {
-                                        crate::widgets::menu_row(ui, label, letters.get(n).copied().flatten(), enabled, false, 170.0)
+                                        crate::widgets::menu_row(ui, label, letters.get(n).copied().flatten(), enabled, false, width)
                                     };
                                     if row(ui, 0, lang.tr("Insert Sheet"), true).clicked() || hit(0) {
                                         app.run_or_alert("home.insertSheet", json!({"before": i}));
                                     }
-                                    let delete_label =
-                                        if many { format!("{} ({})", lang.tr("Delete"), batch.len()) } else { lang.tr("Delete").to_string() };
                                     if row(ui, 1, &delete_label, true).clicked() || hit(1) {
                                         app.run_or_alert("home.deleteSheet", json!({"sheets": &batch}));
                                         app.grid.sheet_group.clear();
@@ -379,42 +410,24 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                         app.run_or_alert("sheet.move", json!({"sheet": i, "to": i + 1, "copy": true}));
                                     }
                                     // A palette, not an action: the one row that opens a submenu, so
-                                    // it keeps the menu button's arrow and the keys of its own rows.
-                                    let color_resp = ui.menu_button(lang.tr("Tab Color"), |ui| {
+                                    // it carries the arrow beside its letter and the keys of its own
+                                    // rows, in the same row the others use.
+                                    crate::widgets::menu_submenu(ui, lang.tr("Tab Color"), letters.get(5).copied().flatten(), true, width, |ui| {
                                         let colors = app.session.active().map(|d| d.wb.theme.colors).unwrap_or_default();
                                         if let Some(c) = crate::widgets::color_palette_fixed(ui, &colors, lang.tr("No Color")) {
                                             app.run_or_alert("sheet.tabColor", json!({"sheet": i, "color": c}));
                                             ui.close();
                                         }
                                     });
-                                    if let Some(c) = letters[5] {
-                                        let toks = crate::theme::Tokens::get(ui.ctx());
-                                        let at = egui::pos2(color_resp.response.rect.right() - 18.0, color_resp.response.rect.center().y);
-                                        ui.painter().text(
-                                            at,
-                                            egui::Align2::RIGHT_CENTER,
-                                            c.to_ascii_uppercase().to_string(),
-                                            crate::theme::ui_font(11.0),
-                                            toks.text_dim,
-                                        );
-                                    }
-                                    ui.separator();
-                                    let hide_label =
-                                        if many { format!("{} ({})", lang.tr("Hide"), batch.len()) } else { lang.tr("Hide").to_string() };
+                                    crate::widgets::menu_separator(ui, width);
                                     if row(ui, 7, &hide_label, true).clicked() || hit(7) {
                                         app.run_or_alert("sheet.hide", json!({"sheets": &batch}));
                                         app.grid.sheet_group.clear();
                                     }
-                                    let hidden = app
-                                        .session
-                                        .active()
-                                        .is_some_and(|d| d.wb.sheets.iter().any(|s| s.visibility != cella_engine::model::Visibility::Visible));
                                     if row(ui, 8, lang.tr("Unhide…"), hidden).clicked() || (hidden && hit(8)) {
                                         app.run_or_alert("sheet.unhide", json!({}));
                                     }
-                                    ui.separator();
-                                    let protected = app.active_sheet_protected();
-                                    let protect_label = if protected { lang.tr("Unprotect Sheet…") } else { lang.tr("Protect Sheet…") };
+                                    crate::widgets::menu_separator(ui, width);
                                     if row(ui, 10, protect_label, true).clicked() || hit(10) {
                                         app.open_dialog("protectSheet", json!({}));
                                     }
@@ -526,6 +539,10 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // The cluster's gaps are explicit — one value between groups, a smaller one
+                    // inside a group — so the figures, the accessibility entry and the zoom
+                    // control read as one row with one rhythm.
+                    ui.spacing_mut().item_spacing.x = 0.0;
                     // Zoom percentage and slider.
                     let zoom = app.session.active().and_then(|d| d.wb.active().map(|s| s.zoom)).unwrap_or(100);
                     let zl = ui.add(
@@ -534,26 +551,34 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                     if zl.clicked() {
                         app.open_dialog("zoom", json!({}));
                     }
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
                     if crate::widgets::icon_button(ui, Icon::Plus, t.text_dim, "Zoom In", vec2(18.0, 18.0)).clicked() {
                         let z = ((zoom as f32 / 10.0).floor() * 10.0 + 10.0).min(400.0);
                         app.run_or_alert("view.zoom", json!({"percent": z}));
                     }
+                    ui.add_space(6.0);
                     let mut z = zoom as f32;
                     let slider = ui.add(egui::Slider::new(&mut z, 10.0..=400.0).show_value(false).logarithmic(true));
                     if slider.changed() {
                         let _ = app.session.run("view.zoom", json!({"percent": z.round()}));
                     }
+                    ui.add_space(6.0);
                     if crate::widgets::icon_button(ui, Icon::Minus, t.text_dim, "Zoom Out", vec2(18.0, 18.0)).clicked() {
                         let z = ((zoom as f32 / 10.0).ceil() * 10.0 - 10.0).max(10.0);
                         app.run_or_alert("view.zoom", json!({"percent": z}));
                     }
-                    ui.add_space(10.0);
-                    for (icon, tip, mode, cmd) in [
+                    ui.add_space(16.0);
+                    for (n, (icon, tip, mode, cmd)) in [
                         (Icon::PageBreak, "Page Break Preview", "pageBreakPreview", "view.pageBreakPreview"),
                         (Icon::PageLayout, "Page Layout", "pageLayout", "view.pageLayout"),
                         (Icon::Normal, "Normal", "normal", "view.normal"),
-                    ] {
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        if n > 0 {
+                            ui.add_space(6.0);
+                        }
                         let (r, resp) = ui.allocate_exact_size(vec2(26.0, 20.0), Sense::click());
                         let cur = app.session.active().and_then(|d| d.wb.active().map(|s| s.view.as_str())).unwrap_or("normal");
                         if cur == mode {
@@ -566,14 +591,20 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                             app.run_or_alert(cmd, json!({}));
                         }
                     }
-                    ui.add_space(10.0);
+                    ui.add_space(16.0);
                     // Accessibility: the issue count, opening the same Check Accessibility dialog
                     // the Review tab does (Excel shows this entry in its status bar too).
                     let (label, issues) = accessibility_status(app);
                     // The count is a hint, not an error: red belongs to things that block a save.
                     let color = if issues == 0 { t.text_dim } else { t.text };
+                    // A framed-off button would add its padding inside the gap; the entry sits on
+                    // the text's own width so the space before the figures is the 16 just added.
+                    let padding = ui.spacing().button_padding;
+                    ui.spacing_mut().button_padding.x = 0.0;
                     let entry = egui::Button::new(egui::RichText::new(label).font(theme::ui_font(12.5)).color(color)).frame(false);
-                    if ui.add(entry).on_hover_text(app.ui.language.tr("Check Accessibility")).clicked() {
+                    let a11y = ui.add(entry).on_hover_text(app.ui.language.tr("Check Accessibility"));
+                    ui.spacing_mut().button_padding = padding;
+                    if a11y.clicked() {
                         app.open_dialog("accessibility", json!({}));
                     }
                     ui.add_space(16.0);
@@ -612,21 +643,43 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                         if choice[5] && st.numeric > 0 {
                             parts.push(crate::widgets::tr(ui, "Max: {}").replace("{}", &fmt(st.max)));
                         }
-                        let start = ui.cursor().min;
-                        for p in &parts {
-                            ui.label(egui::RichText::new(p).font(theme::ui_font(12.5)).color(t.text_dim));
-                            ui.add_space(10.0);
-                        }
-                        let rect = egui::Rect::from_min_max(start, ui.cursor().min);
-                        let resp = ui.interact(rect, ui.id().with("status_stats"), egui::Sense::click());
-                        resp.context_menu(|ui| {
-                            for (i, label) in [(0, "Sum"), (1, "Average"), (2, "Count"), (3, "Numerical Count"), (4, "Min"), (5, "Max")] {
-                                let mut on = app.status_stats[i];
-                                if ui.checkbox(&mut on, crate::widgets::tr(ui, label)).changed() {
-                                    app.status_stats[i] = on;
-                                }
+                        // The press target is the box the figures actually occupy, taken from
+                        // their responses rather than from the cursor: the cluster is laid out
+                        // right to left, and a cursor pair would have to be reversed to mean a
+                        // rect. Widened by half the gap, so the spaces are part of the target
+                        // (and the chooser opens from anywhere on the figures).
+                        let mut figures: Option<egui::Rect> = None;
+                        for (n, p) in parts.iter().enumerate() {
+                            if n > 0 {
+                                ui.add_space(10.0);
                             }
-                        });
+                            let drawn = ui.label(egui::RichText::new(p).font(theme::ui_font(12.5)).color(t.text_dim));
+                            figures = Some(figures.map_or(drawn.rect, |r: egui::Rect| r.union(drawn.rect)));
+                        }
+                        if let Some(rect) = figures {
+                            let target = rect.expand2(vec2(5.0, 2.0));
+                            let resp = ui.interact(target, ui.id().with("status_stats"), egui::Sense::click());
+                            resp.context_menu(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                const NAMES: &[&str] = &["Sum", "Average", "Count", "Numerical Count", "Min", "Max"];
+                                let rows: Vec<crate::widgets::MenuRow> = NAMES
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, name)| {
+                                        crate::widgets::MenuRow::checked(
+                                            crate::widgets::tr(ui, name),
+                                            name,
+                                            app.status_stats.get(i).copied().unwrap_or(false),
+                                        )
+                                    })
+                                    .collect();
+                                if let Some(i) = crate::widgets::menu_list(ui, &rows, None, 150.0)
+                                    && let Some(on) = app.status_stats.get_mut(i)
+                                {
+                                    *on = !*on;
+                                }
+                            });
+                        }
                     }
                 });
             });

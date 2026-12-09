@@ -727,20 +727,133 @@ mod mnemonic_tests {
     }
 }
 
+/// The height of one menu row, in points. Every menu — cell, header, fill, object, sheet tab, the
+/// status bar's chooser — draws its rows at this height, so two menus seen side by side line up.
+pub const MENU_ROW_HEIGHT: f32 = 20.0;
+
+/// Where a row's label starts, from the row's left edge. A separator's hairline starts here too.
+const MENU_TEXT_INSET: f32 = 10.0;
+
+/// Where the keyboard letter's right edge sits, from the row's right edge. Every row of every menu
+/// keeps this column, so letters do not move from row to row or from menu to menu.
+const MENU_LETTER_RIGHT: f32 = 22.0;
+
+/// Where a submenu's arrow sits, from the row's right edge: outside the letter column.
+const MENU_ARROW_RIGHT: f32 = 8.0;
+
+/// The air after a label plus the letter itself: [`menu_width`] adds it so a wide label can never
+/// push a letter off its column.
+const MENU_LETTER_ROOM: f32 = 18.0;
+
+/// The extra left inset a menu with check marks gives its labels, so the ticks get a column.
+const MENU_CHECK_ROOM: f32 = 16.0;
+
+fn menu_font(ui: &egui::Ui) -> egui::FontId {
+    egui::TextStyle::Button.resolve(ui.style())
+}
+
+/// The one width a menu's rows share: its widest label plus the row's insets and letter column,
+/// never less than `min`. Sizing each row to its own label would move the letter column.
+pub fn menu_width(ui: &egui::Ui, labels: &[&str], min: f32) -> f32 {
+    let font = menu_font(ui);
+    let widest = labels
+        .iter()
+        .filter(|label| **label != "-")
+        .map(|label| ui.painter().layout_no_wrap((*label).to_string(), font.clone(), Color32::PLACEHOLDER).size().x)
+        .fold(0.0_f32, f32::max);
+    (widest + MENU_TEXT_INSET + MENU_LETTER_ROOM + MENU_LETTER_RIGHT).max(min)
+}
+
 /// One row of a context menu. Every menu in the app draws its rows through this, so a menu never
 /// looks different from its neighbours: the label, the keyboard letter at the right edge, the
-/// hover fill, the disabled ink.
+/// hover fill, the disabled ink. Drawn rather than built from a widget, because egui styles a menu
+/// button differently inside its own menus (no frame) than in an `Area` (a bordered box): the row
+/// must look the same in both hosts.
 pub fn menu_row(ui: &mut egui::Ui, label: &str, accel: Option<char>, enabled: bool, selected: bool, width: f32) -> egui::Response {
+    menu_entry(ui, label, accel, None, false, enabled, selected, width)
+}
+
+/// [`menu_row`] with the two things a plain action row does not carry: a check mark (the status
+/// bar's chooser) and the extra column it needs.
+#[allow(clippy::too_many_arguments)]
+fn menu_entry(
+    ui: &mut egui::Ui,
+    label: &str,
+    accel: Option<char>,
+    checked: Option<bool>,
+    check_column: bool,
+    enabled: bool,
+    selected: bool,
+    width: f32,
+) -> egui::Response {
     let t = Tokens::get(ui.ctx());
-    let ink = if enabled { t.text } else { t.text_disabled };
-    let mut button = egui::Button::new(egui::RichText::new(label).color(ink)).min_size(vec2(width, 20.0)).frame_when_inactive(!selected);
-    if selected {
-        button = button.fill(t.hover);
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, MENU_ROW_HEIGHT), sense);
+    if enabled && (selected || resp.hovered()) {
+        ui.painter().rect_filled(rect, 0.0, t.hover);
     }
-    let resp = ui.add_enabled(enabled, button);
-    if let Some(c) = accel.filter(|_| enabled) {
-        let at = egui::pos2(resp.rect.right() - 10.0, resp.rect.center().y);
-        ui.painter().text(at, egui::Align2::RIGHT_CENTER, c.to_ascii_uppercase().to_string(), crate::theme::ui_font(11.0), t.text_dim);
+    let ink = if enabled { t.text } else { t.text_disabled };
+    let x = rect.left() + MENU_TEXT_INSET + if check_column { MENU_CHECK_ROOM } else { 0.0 };
+    // A label wider than the menu (a runtime name, a longer translation) is clipped before the
+    // letter column rather than growing the row and taking the letter with it.
+    let clip = Rect::from_min_max(pos2(x, rect.top()), pos2(rect.right() - MENU_LETTER_RIGHT - 8.0, rect.bottom()));
+    ui.painter().with_clip_rect(clip).text(pos2(x, rect.center().y), Align2::LEFT_CENTER, label, menu_font(ui), ink);
+    if check_column {
+        let at = pos2(rect.left() + MENU_TEXT_INSET + 5.0, rect.center().y);
+        if checked == Some(true) {
+            ui.painter().add(egui::Shape::line(
+                vec![pos2(at.x - 4.5, at.y + 0.2), pos2(at.x - 0.8, at.y + 3.6), pos2(at.x + 5.0, at.y - 3.6)],
+                Stroke::new(1.6, ink),
+            ));
+        }
+    }
+    if let Some(c) = accel {
+        // A disabled row keeps its letter too, in the disabled ink: the column stays full and the
+        // key is still learnable, as in Excel's greyed menu items.
+        let letter_ink = if enabled { t.text_dim } else { t.text_disabled };
+        let at = pos2(rect.right() - MENU_LETTER_RIGHT, rect.center().y);
+        ui.painter().text(at, Align2::RIGHT_CENTER, c.to_ascii_uppercase().to_string(), crate::theme::ui_font(11.0), letter_ink);
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    resp
+}
+
+/// The rule between two groups of rows: as tall as a row, its hairline inset to the labels' block
+/// (never edge to edge), with the breathing room either side the row height gives it.
+pub fn menu_separator(ui: &mut egui::Ui, width: f32) {
+    let t = Tokens::get(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, MENU_ROW_HEIGHT), Sense::hover());
+    let y = rect.center().y;
+    ui.painter().line_segment([pos2(rect.left() + MENU_TEXT_INSET, y), pos2(rect.right() - MENU_TEXT_INSET, y)], Stroke::new(1.0, t.separator));
+}
+
+/// A row that opens a submenu: the same row as its siblings, with its arrow in the column outside
+/// the keyboard letters. egui's own submenu machinery keeps the parent menu open while it is up.
+pub fn menu_submenu(
+    ui: &mut egui::Ui,
+    label: &str,
+    accel: Option<char>,
+    enabled: bool,
+    width: f32,
+    content: impl FnOnce(&mut egui::Ui),
+) -> egui::Response {
+    let resp = menu_row(ui, label, accel, enabled, false, width);
+    let t = Tokens::get(ui.ctx());
+    let at = pos2(resp.rect.right() - MENU_ARROW_RIGHT, resp.rect.center().y);
+    ui.painter().add(egui::Shape::line(
+        vec![pos2(at.x - 2.0, at.y - 3.5), pos2(at.x + 2.0, at.y), pos2(at.x - 2.0, at.y + 3.5)],
+        Stroke::new(1.25, if enabled { t.text_dim } else { t.text_disabled }),
+    ));
+    // Two hosts, two mechanisms. Inside an egui menu (the sheet tab menu) `SubMenu` is the one
+    // that keeps the parent open; the grid's object menu is a plain `Area`, where that bookkeeping
+    // has no menu stack to hang from, so it uses a memory popup, which the object menu's
+    // press-away dismissal already knows how to wait for.
+    if enabled {
+        if egui::containers::menu::is_in_menu(ui) {
+            let _ = egui::containers::menu::SubMenu::new().show(ui, &resp, content);
+        } else {
+            let _ = egui::Popup::menu(&resp).align(egui::RectAlign::RIGHT_START).show(content);
+        }
     }
     resp
 }
@@ -752,11 +865,20 @@ pub struct MenuRow<'a> {
     pub label: &'a str,
     pub key: &'a str,
     pub enabled: bool,
+    /// `Some` turns the row into a toggle and the whole menu into a check list: the tick column
+    /// appears left of every label, and the rows that are on carry a tick.
+    pub checked: Option<bool>,
 }
 
 impl<'a> MenuRow<'a> {
     pub fn new(label: &'a str, key: &'a str) -> Self {
-        MenuRow { label, key, enabled: true }
+        MenuRow { label, key, enabled: true, checked: None }
+    }
+
+    /// A toggle row for a menu that chooses among several independent options (the status bar's
+    /// figures), drawn by the same row renderer as every action.
+    pub fn checked(label: &'a str, key: &'a str, on: bool) -> Self {
+        MenuRow { label, key, enabled: true, checked: Some(on) }
     }
 }
 
@@ -765,18 +887,23 @@ impl<'a> MenuRow<'a> {
 /// the hints and the disabled rows behave the same in every menu.
 pub fn menu_list(ui: &mut egui::Ui, rows: &[MenuRow<'_>], nav: Option<usize>, width: f32) -> Option<usize> {
     let keys: Vec<&str> = rows.iter().map(|r| r.key).collect();
+    let labels: Vec<&str> = rows.iter().map(|r| r.label).collect();
     let letters = menu_letters(&keys);
     let typed = typed_menu_letter(ui);
+    let check_column = rows.iter().any(|r| r.checked.is_some());
+    // A check list needs the tick column on top of the letter column, or the widest label would
+    // run under its own tick.
+    let width = menu_width(ui, &labels, width) + if check_column { MENU_CHECK_ROOM } else { 0.0 };
     let mut chosen = None;
     for (i, row) in rows.iter().enumerate() {
         if row.label == "-" {
-            ui.separator();
+            menu_separator(ui, width);
             continue;
         }
         let accel = letters.get(i).copied().flatten();
         let hit = row.enabled && typed.is_some() && typed == accel;
-        let resp = menu_row(ui, row.label, accel, row.enabled, nav == Some(i), width);
-        if chosen.is_none() && (resp.clicked() || hit) {
+        let resp = menu_entry(ui, row.label, accel, row.checked, check_column, row.enabled, nav == Some(i), width);
+        if chosen.is_none() && row.enabled && (resp.clicked() || hit) {
             chosen = Some(i);
         }
     }

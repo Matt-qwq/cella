@@ -4866,16 +4866,20 @@ fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
     let hover_moved = ui.input(|i| i.pointer.delta().length_sq() > 0.0);
     let resp = egui::Area::new(egui::Id::new("cell_context")).fixed_pos(at).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
-            ui.set_min_width(200.0);
+            // Rows touch, as in a menu, and the separators carry the breathing room.
+            ui.spacing_mut().item_spacing.y = 0.0;
             let lang = crate::i18n::current(ui.ctx());
+            let translated: Vec<&str> = items.iter().map(|(label, _)| lang.tr(label)).collect();
+            let width = crate::widgets::menu_width(ui, &translated, 190.0);
+            ui.set_min_width(width);
             for (index, (label, id)) in items.iter().enumerate() {
                 if *label == "-" {
-                    ui.separator();
+                    crate::widgets::menu_separator(ui, width);
                     continue;
                 }
                 let selected = app.grid.menu_nav.is_some_and(|n| n.items == items.len() && n.selected == index);
                 let accel = letters.get(index).copied().flatten();
-                let row = crate::widgets::menu_row(ui, lang.tr(label), accel, true, selected, 190.0);
+                let row = crate::widgets::menu_row(ui, translated.get(index).copied().unwrap_or(*label), accel, true, selected, width);
                 if hover_moved && row.hovered() {
                     app.grid.menu_nav = Some(MenuNav { items: items.len(), selected: index });
                 }
@@ -4912,7 +4916,7 @@ fn fill_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool) {
     let mut close = false;
     let response = egui::Area::new(egui::Id::new("fill_menu")).fixed_pos(at).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
-            ui.set_min_width(190.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
             let items = [
                 ("Copy Cells", "copy"),
                 ("Fill Series", "extend"),
@@ -4922,8 +4926,10 @@ fn fill_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool) {
                 ("Series…", "ui:series"),
             ];
             let lang = crate::i18n::current(ui.ctx());
+            let width = crate::widgets::menu_width(ui, &items.iter().map(|(label, _)| lang.tr(label)).collect::<Vec<_>>(), 180.0);
+            ui.set_min_width(width);
             let rows: Vec<crate::widgets::MenuRow> = items.iter().map(|(l, _)| crate::widgets::MenuRow::new(lang.tr(l), l)).collect();
-            if let Some(chosen) = crate::widgets::menu_list(ui, &rows, None, 180.0) {
+            if let Some(chosen) = crate::widgets::menu_list(ui, &rows, None, width) {
                 let (_, mode) = items[chosen];
                 close = true;
                 if mode == "ui:series" {
@@ -4949,7 +4955,7 @@ fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
     let widget = matches!(kind, "pivotSlicer" | "timeline");
     let resp = egui::Area::new(egui::Id::new("object_context")).fixed_pos(at).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
-            ui.set_min_width(200.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
             // A PivotTable widget deletes through `slicer.delete` (it also clears the report's
             // filter); a table slicer and the drawing objects use `object.delete`.
             let mut items: Vec<(&str, &str)> = vec![("Delete", if widget { "slicer.delete" } else { "object.delete" })];
@@ -4963,8 +4969,15 @@ fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
             if kind == "pivotSlicer" {
                 items.extend([("-", ""), ("Select All", "slicer.selectAll"), ("Clear Filter", "slicer.clear")]);
             }
+            let styles_label = lang.tr("Slicer Styles");
+            let mut labels: Vec<&str> = items.iter().map(|(l, _)| lang.tr(l)).collect();
+            if kind == "pivotSlicer" {
+                labels.push(styles_label);
+            }
+            let width = crate::widgets::menu_width(ui, &labels, 190.0);
+            ui.set_min_width(width);
             let rows: Vec<crate::widgets::MenuRow> = items.iter().map(|(l, _)| crate::widgets::MenuRow::new(lang.tr(l), l)).collect();
-            if let Some(chosen) = crate::widgets::menu_list(ui, &rows, None, 190.0) {
+            if let Some(chosen) = crate::widgets::menu_list(ui, &rows, None, width) {
                 close = true;
                 let (_, action) = items[chosen];
                 match action {
@@ -4989,13 +5002,16 @@ fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
             // Slicer styles are a submenu: the file's style names are the only choices (an
             // unknown name is refused by the command, not written into the file).
             if kind == "pivotSlicer" {
-                ui.separator();
-                ui.menu_button(lang.tr("Slicer Styles"), |ui| {
-                    for style in cella_engine::model::SLICER_STYLES {
-                        if ui.button(*style).clicked() {
-                            app.run_or_alert("slicer.setStyle", json!({"slicer": id, "style": style}));
-                            close = true;
-                        }
+                crate::widgets::menu_separator(ui, width);
+                crate::widgets::menu_submenu(ui, styles_label, None, true, width, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let rows: Vec<crate::widgets::MenuRow> =
+                        cella_engine::model::SLICER_STYLES.iter().map(|style| crate::widgets::MenuRow::new(style, style)).collect();
+                    if let Some(chosen) = crate::widgets::menu_list(ui, &rows, None, 160.0)
+                        && let Some(style) = cella_engine::model::SLICER_STYLES.get(chosen)
+                    {
+                        app.run_or_alert("slicer.setStyle", json!({"slicer": id, "style": style}));
+                        close = true;
                     }
                 });
             }
@@ -5334,16 +5350,19 @@ fn header_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool) {
     let hover_moved = ui.input(|i| i.pointer.delta().length_sq() > 0.0);
     let response = egui::Area::new(egui::Id::new("header_menu")).fixed_pos(at).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
-            ui.set_min_width(190.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
             let lang = crate::i18n::current(ui.ctx());
+            let translated: Vec<&str> = items.iter().map(|(label, _)| lang.tr(label)).collect();
+            let width = crate::widgets::menu_width(ui, &translated, 180.0);
+            ui.set_min_width(width);
             for (index, (label, id)) in items.iter().enumerate() {
                 if *label == "-" {
-                    ui.separator();
+                    crate::widgets::menu_separator(ui, width);
                     continue;
                 }
                 let selected = app.grid.menu_nav.is_some_and(|n| n.items == items.len() && n.selected == index);
                 let accel = letters.get(index).copied().flatten();
-                let row = crate::widgets::menu_row(ui, lang.tr(label), accel, true, selected, 180.0);
+                let row = crate::widgets::menu_row(ui, translated.get(index).copied().unwrap_or(*label), accel, true, selected, width);
                 if hover_moved && row.hovered() {
                     app.grid.menu_nav = Some(MenuNav { items: items.len(), selected: index });
                 }

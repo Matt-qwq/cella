@@ -290,3 +290,65 @@ fn the_tab_menu_takes_its_letter_and_shows_it() {
     h.run_steps(4);
     assert_eq!(h.state().session.doc().unwrap().wb.sheets.len(), 3, "D deleted the sheet");
 }
+
+/// The Tab Color row is the tab menu's one submenu. It is drawn by the same row renderer as its
+/// siblings (the arrow sits outside the letter column) and opens the palette; it used to be an
+/// egui menu button, a row of another height, hover and letter column.
+#[test]
+fn the_tab_colour_row_opens_its_palette() {
+    use egui_kittest::kittest::Queryable as _;
+    let mut h = harness_with(1200.0, 4, 0);
+    h.set_size(vec2(1200.0, 600.0));
+    h.run_steps(20);
+    let (text, _) = tab(&h, "Tab03").unwrap();
+    let at = text.center();
+    h.input_mut().events.extend([
+        Event::PointerMoved(at),
+        Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE },
+    ]);
+    h.step();
+    h.input_mut().events.push(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(20);
+    assert!(h.query_by_label("Tab Color").is_some(), "the tab menu offers Tab Color");
+    h.get_by_label("Tab Color").click();
+    h.run_steps(10);
+    assert!(h.query_by_label("No Color").is_some(), "Tab Color opens its palette beside the menu");
+}
+
+/// The status bar's figures answer a right-click with the chooser that picks which figures show,
+/// and the chooser is drawn by the shared menu renderer. The press target covers the figures
+/// (the cluster is laid out right to left, which had left the target empty).
+#[test]
+fn right_clicking_the_status_figures_opens_the_figure_chooser() {
+    use egui_kittest::kittest::Queryable as _;
+    let mut session = Session::new();
+    session.new_workbook();
+    session.execute("range.setValues", json!({"range": "A1:B2", "values": [[1, 2], [3, 4]]})).unwrap();
+    session.execute("selection.set", json!({"range": "A1:B2"})).unwrap();
+    let mut fonts_ready = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 120.0)).build_ui_state(
+        move |ui, app: &mut SheetApp| {
+            if !fonts_ready {
+                ui.ctx().set_fonts(cella_ui_egui::theme::font_definitions());
+                fonts_ready = true;
+                return;
+            }
+            cella_ui_egui::tabs::status_bar(app, ui);
+        },
+        SheetApp::new(session, Default::default()),
+    );
+    h.run_steps(20);
+    let at = h.get_by_label_contains("Sum:").rect().center();
+    h.input_mut().events.extend([
+        Event::PointerMoved(at),
+        Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE },
+    ]);
+    h.step();
+    h.input_mut().events.push(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(10);
+    assert!(h.state().status_stats[0], "Sum starts on, as Excel's default");
+    assert!(h.query_by_label("Sum").is_some(), "the right-click opened the figure chooser");
+    h.get_by_label("Sum").click();
+    h.run_steps(5);
+    assert!(!h.state().status_stats[0], "the chooser turned Sum off");
+}
