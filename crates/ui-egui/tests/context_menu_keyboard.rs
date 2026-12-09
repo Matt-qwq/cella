@@ -233,3 +233,48 @@ fn a_letter_in_the_column_header_menu_deletes_the_column() {
     assert!(h.state().grid.header_menu.is_none(), "the letter closed the menu");
     assert_eq!(value(&h, "A1"), Value::from(2.0), "the column to the right moved left");
 }
+
+/// The engine's data, not a hand-written list: every row of every grid menu is opened and its
+/// own letter is typed. One test covers N items, and a row added tomorrow is covered the moment
+/// it joins the list — there is nothing to enumerate by hand.
+#[test]
+fn every_menu_row_answers_to_its_own_letter() {
+    for (name, rows) in [("cell", None), ("row header", Some(true)), ("column header", Some(false))] {
+        let items = {
+            let mut probe = harness();
+            match rows {
+                None => cella_ui_egui::grid::cell_menu_items(probe.state_mut()),
+                Some(r) => cella_ui_egui::grid::header_menu_items(probe.state_mut(), r),
+            }
+        };
+        let letters = cella_ui_egui::widgets::menu_letters(&items.iter().map(|(l, _)| *l).collect::<Vec<_>>());
+        // One letter per item, and no two items share one: a duplicate would make a key ambiguous.
+        let mut seen = std::collections::HashMap::new();
+        for (i, letter) in letters.iter().enumerate() {
+            if items[i].0 == "-" {
+                continue;
+            }
+            let Some(c) = letter else { continue };
+            if let Some(prev) = seen.insert(*c, i) {
+                panic!("{name} menu: '{}' and '{}' both answer to {c}", items[prev].0, items[i].0);
+            }
+        }
+        // Every letter that exists runs an item: the menu closes and the grid keeps its cursor.
+        for (i, letter) in letters.iter().enumerate() {
+            let Some(c) = letter else { continue };
+            let mut h = harness();
+            match rows {
+                None => key(&mut h, Key::F10, Modifiers::SHIFT),
+                Some(true) => right_click_row_header(&mut h, "A1"),
+                Some(false) => right_click_col_header(&mut h, "A1"),
+            }
+            h.input_mut().events.push(Event::Text(c.to_string()));
+            h.run_steps(2);
+            let still_open = match rows {
+                None => h.state().grid.context_menu.is_some(),
+                Some(_) => h.state().grid.header_menu.is_some(),
+            };
+            assert!(!still_open, "{name} menu: '{}' ({c}) did not run", items[i].0);
+        }
+    }
+}

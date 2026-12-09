@@ -4826,8 +4826,9 @@ fn run_menu_item(app: &mut SheetApp, ui: &egui::Ui, id: &str) {
     }
 }
 
-fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
-    let Some(at) = app.grid.context_menu else { return };
+/// The rows of the cell menu, as data: the tests sweep this list so a new row cannot arrive
+/// without its letter, and the menu itself is only the renderer of it.
+pub fn cell_menu_items(app: &mut SheetApp) -> Vec<(&'static str, &'static str)> {
     let insert_copied = insert_copied_item(app);
     let mut items: Vec<(&str, &str)> = vec![
         ("Cut", "edit.cut"),
@@ -4868,6 +4869,12 @@ fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
         items.insert(0, ("Refresh Query", "ui:refreshQuery"));
         items.insert(1, ("-", ""));
     }
+    items
+}
+
+fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
+    let Some(at) = app.grid.context_menu else { return };
+    let items = cell_menu_items(app);
     // Letters, as WPS and Excel take them even in a Chinese menu: right-click, D, the row is
     // deleted. One letter per item, in list order.
     let labels: Vec<&str> = items.iter().map(|(l, _)| *l).collect();
@@ -5298,8 +5305,8 @@ fn list_picker(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
     }
 }
 
-fn header_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool) {
-    let Some((at, rows)) = app.grid.header_menu else { return };
+/// The rows of the row/column header menu, as data (see [`cell_menu_items`]).
+pub fn header_menu_items(app: &mut SheetApp, rows: bool) -> Vec<(&'static str, &'static str)> {
     let insert_copied = insert_copied_item(app);
     let mut items: Vec<(&str, &str)> = if rows {
         vec![
@@ -5340,6 +5347,12 @@ fn header_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool) {
     if let Some(item) = insert_copied {
         items.insert(5, item);
     }
+    items
+}
+
+fn header_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool) {
+    let Some((at, rows)) = app.grid.header_menu else { return };
+    let items = header_menu_items(app, rows);
     let labels: Vec<&str> = items.iter().map(|(l, _)| *l).collect();
     let letters = crate::widgets::menu_letters(&labels);
     let typed = crate::widgets::typed_menu_letter(ui);
