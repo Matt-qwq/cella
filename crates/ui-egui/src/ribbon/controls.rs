@@ -31,10 +31,26 @@ pub(super) fn keytip(app: &SheetApp, ui: &Ui, sequence: &str, at: egui::Pos2) {
     paint_keytip(ui, rest, at);
 }
 
-/// The same badge for the band, which carries its own copy of the armed prefix.
-pub(super) fn keytip_at(ui: &Ui, prefix: &str, sequence: &str, at: egui::Pos2) {
+/// Paint the rest of a sequence with its **bottom-right corner** at `corner`: the badge hangs
+/// above and to the right of its control, the way Excel's does, so it covers neither the control
+/// itself nor the row below (centring it on the control's bottom edge did both).
+pub(super) fn keytip_at_corner(ui: &Ui, prefix: &str, sequence: &str, corner: egui::Pos2) {
     let Some(rest) = sequence.strip_prefix(prefix).filter(|s| !s.is_empty()) else { return };
-    paint_keytip(ui, rest, at);
+    paint_keytip_corner(ui, rest, corner);
+}
+
+fn paint_keytip_corner(ui: &Ui, rest: &str, corner: egui::Pos2) {
+    let t = Tokens::get(ui.ctx());
+    // The badge hangs above its control, which can be outside that control's clip rect (the band
+    // clips to its own content), so it paints into the window and is clipped by the window only.
+    let painter =
+        ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("ribbon_keytips"))).with_clip_rect(ui.ctx().content_rect());
+    let text = painter.layout_no_wrap(rest.to_string(), theme::ui_bold(10.5), t.text);
+    let size = text.size() + vec2(7.0, 3.0);
+    let rect = egui::Rect::from_min_max(egui::pos2(corner.x - size.x, corner.y - size.y), corner);
+    painter.rect_filled(rect, 2.0, t.input_bg);
+    painter.rect_stroke(rect, 2.0, Stroke::new(1.0, t.text_dim), StrokeKind::Inside);
+    painter.galley(rect.min + vec2(3.5, 1.5), text, t.text);
 }
 
 /// Paint the rest of a sequence at `at`.
@@ -51,7 +67,7 @@ fn paint_keytip(ui: &Ui, rest: &str, at: egui::Pos2) {
 /// Paint the badge for a control that runs command `id`, when the armed prefix matches.
 pub(crate) fn control_keytip(app: &SheetApp, ui: &Ui, response: &egui::Response, id: &str) {
     if let Some(sequence) = keytip_table::control_badge(app.keytips.prefix().unwrap_or_default(), id) {
-        keytip(app, ui, sequence, response.rect.center_bottom());
+        keytip_at_corner(ui, app.keytips.prefix().unwrap_or_default(), sequence, response.rect.right_top() + vec2(1.0, -1.0));
     }
 }
 

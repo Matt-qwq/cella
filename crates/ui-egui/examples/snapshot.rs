@@ -21,6 +21,7 @@ fn main() {
     let mut cmds: Vec<String> = vec![];
     let mut tab = None;
     let mut dark = false;
+    let mut keytips = String::new();
     let mut high_contrast = false;
     let mut pane: Option<String> = None;
     let mut chart: Option<u32> = None;
@@ -77,6 +78,10 @@ fn main() {
                 tab = args.get(i).cloned();
             }
             "--dark" => dark = true,
+            "--keytips" => {
+                i += 1;
+                keytips = args.get(i).cloned().unwrap_or_default();
+            }
             "--lcd-strength" => {
                 i += 1;
                 lcd_strength = args.get(i).and_then(|s| s.parse().ok());
@@ -262,6 +267,33 @@ fn main() {
                 app
             },
         );
+    // `--keytips` arms the ribbon's key hints the way a tap of Alt does, so the badges can be
+    // looked at without a window.
+    if !keytips.is_empty() {
+        harness.input_mut().events.extend([
+            egui::Event::Key { key: egui::Key::AltLeft, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::ALT },
+            egui::Event::Key { key: egui::Key::AltLeft, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE },
+        ]);
+        harness.run_steps(2);
+        for c in keytips.chars().filter(|c| c.is_ascii_alphabetic()) {
+            let key = egui::Key::from_name(&c.to_ascii_uppercase().to_string()).unwrap_or(egui::Key::A);
+            harness.input_mut().events.push(egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.input_mut().events.push(egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.run_steps(2);
+        }
+    }
     if let Some(target) = &fake_link {
         use cella_engine::model::preserved::{Preserved, PreservedPart, PreservedRel};
         let xml = concat!(

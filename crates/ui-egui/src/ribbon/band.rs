@@ -16,7 +16,7 @@ use crate::keytips::keytip_table;
 use crate::theme::{self, Tokens};
 use crate::widgets::tooltip_text;
 
-use super::controls::keytip_at;
+use super::controls::keytip_at_corner;
 
 /// Heights of the two rows.
 pub(super) const ROW_H: [f32; 2] = [26.0, 24.0];
@@ -293,7 +293,9 @@ impl Group<'_, '_> {
 
     fn keytip(&self, c: &Cell<'_>, r: Rect) {
         if let Some(sequence) = keytip_table::control_badge(self.prefix, c.cmd) {
-            keytip_at(self.ui, self.prefix, sequence, pos2(r.center().x, r.bottom()));
+            // Above and to the right of the cell: centred on the cell's bottom edge, a badge
+            // sat on the icon of the row below.
+            keytip_at_corner(self.ui, self.prefix, sequence, pos2(r.right() + 1.0, r.top() - 1.0));
         }
     }
 
