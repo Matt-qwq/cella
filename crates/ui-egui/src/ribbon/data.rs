@@ -127,16 +127,14 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
                 ui,
                 &[
                     ("Data Validation…", "dialog:dataValidation", json!({})),
+                    // The same dialog, opened on the list rule: a dropdown list is a list rule,
+                    // not a second button that does what the first one does.
+                    ("Dropdown List…", "data.dropdownList", json!({})),
                     ("Circle Invalid Data", "data.circleInvalid", json!({})),
                     ("Clear Validation", "data.validation", json!({"clear": true})),
                 ],
             );
         });
-        // One click makes the selection a dropdown: the source is asked for in the dialog.
-        let dropdown = g.cell(Cell::new(Icon::Filter, "data.dropdownList").row(1).label(lang.tr("Dropdown")).tip("Dropdown List…"));
-        if dropdown.clicked() {
-            act(app, "data.dropdownList", json!({}));
-        }
     });
 
     // What-If: its own group, as in Excel's Data tab, paired with the forecast sheet.

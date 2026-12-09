@@ -102,6 +102,15 @@ impl Dialog {
         if self.name == "moveChart" && key == "where" {
             self.command = Some(if value.as_str() == Some("object") { "chart.moveToObject" } else { "chart.moveToSheet" });
         }
+        // Data Validation's fields follow its Allow choice (Source for a list, bounds for a
+        // number): without this the form kept the fields it opened with while the rule changed.
+        if self.name == "dataValidation" && matches!(key, "type" | "operator") {
+            self.values.insert(key.into(), value);
+            let kind = self.values.get("type").and_then(Json::as_str).unwrap_or("any").to_string();
+            let op = self.values.get("operator").and_then(Json::as_str).unwrap_or("between").to_string();
+            self.fields = data_validation_fields(&kind, &op);
+            return;
+        }
         self.values.insert(key.into(), value);
     }
 
@@ -685,13 +694,16 @@ impl Dialog {
                     json!({"table": table, "range": range}),
                 )
             }
-            "dataValidation" => Dialog::form(
-                "dataValidation",
-                "Data Validation",
-                "data.validation",
-                data_validation_fields("any", "between"),
-                validation_defaults(app),
-            ),
+            "dataValidation" => {
+                // The entry point may name the rule it opens on: the dropdown-list button starts
+                // on a list (Source + dropdown), the Data Validation button on the cell's rule.
+                let defs = validation_defaults(app);
+                let ty = p("type").as_str().map(str::to_string).unwrap_or_else(|| defs["type"].as_str().unwrap_or("any").to_string());
+                let op = defs["operator"].as_str().unwrap_or("between").to_string();
+                let mut d = Dialog::form("dataValidation", "Data Validation", "data.validation", data_validation_fields(&ty, &op), defs);
+                d.values.insert("type".into(), json!(ty));
+                d
+            }
             "cfQuick" => {
                 let ty = p("type").as_str().unwrap_or("cellIs").to_string();
                 let title = p("title").as_str().unwrap_or("Conditional Formatting").to_string();
@@ -1079,12 +1091,18 @@ mod tests {
     }
 
     #[test]
-    fn data_validation_without_a_rule_opens_on_a_blank_list() {
+    fn data_validation_opens_on_the_rule_its_entry_names() {
         let mut session = cella_engine::Session::default();
         session.new_workbook();
         let mut app = SheetApp::new(session, Default::default());
+        // The Data Validation button: no rule on the cell, so Any value (Excel's opener), and
+        // nothing to ask for.
         let d = Dialog::open(&mut app, "dataValidation", json!({})).unwrap();
-        assert_eq!(d.values["type"], "list");
+        assert_eq!(d.values["type"], "any");
         assert!(d.values.get("formula1").is_none());
+        // The dropdown-list entry: the same dialog, opened on a list, with its Source field.
+        let list = Dialog::open(&mut app, "dataValidation", json!({"type": "list"})).unwrap();
+        assert_eq!(list.values["type"], "list");
+        assert!(list.fields.iter().any(|f| matches!(f, Field::Text { key, .. } if *key == "formula1")));
     }
 }

@@ -105,7 +105,9 @@ fn samples() -> Vec<(&'static str, Json, &'static str, &'static str)> {
             "浅红填充色深红色文本",
             "Light Red Fill with Dark Red Text",
         ),
-        ("dataValidation", json!({}), "单元格内下拉列表", "In-cell dropdown"),
+        // The list rule is the one whose words are checkboxes (the plain dialog opens on Any
+        // value, whose only control is the Allow choice).
+        ("dataValidation", json!({"type": "list"}), "单元格内下拉列表", "In-cell dropdown"),
         // Format Cells, which is its own body per tab: the fields a Chinese build used to read wrong
         // (a paper size where the type size goes, a group level where the outer border goes).
         ("formatCells", json!({"tab": "Border"}), "上框线 细线", "Top thin"),

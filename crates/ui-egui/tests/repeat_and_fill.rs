@@ -52,3 +52,25 @@ fn f4_repeats_the_last_format_on_the_current_selection() {
     let c = CellRef::parse("C1").unwrap();
     assert!(d.wb.styles.get(sh.style_id(c)).font.bold, "F4 bolds the current cell too");
 }
+
+/// The two Data tab entries are not the same dialog: Data Validation opens on the cell's rule
+/// (Any value when it has none), the dropdown-list entry opens on a list with its Source field.
+#[test]
+fn the_validation_dialog_opens_on_the_rule_its_entry_names() {
+    let mut h = harness();
+    h.state_mut().open_dialog("dataValidation", json!({}));
+    let any = h.state().dialog.as_ref().expect("the dialog opens");
+    assert_eq!(any.values["type"], json!("any"));
+    assert!(
+        !any.fields.iter().any(|f| matches!(f, cella_ui_egui::dialogs::Field::Text { key, .. } if *key == "formula1")),
+        "Any value asks for no source"
+    );
+
+    h.state_mut().open_dialog("dataValidation", json!({"type": "list"}));
+    let list = h.state().dialog.as_ref().unwrap();
+    assert_eq!(list.values["type"], json!("list"));
+    assert!(
+        list.fields.iter().any(|f| matches!(f, cella_ui_egui::dialogs::Field::Text { key, .. } if *key == "formula1")),
+        "a list asks for its source"
+    );
+}
