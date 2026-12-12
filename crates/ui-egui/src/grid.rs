@@ -1102,7 +1102,10 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     if sh.show_headings {
         let headings = table_headings(&geo, sh, sel.active);
         paint_headers(&painter, &geo, sh, &sel, &t, &quads, &headings);
-        paint_freeze_handles(&painter, &geo, sh, &app.grid.drag, &t);
+        // In the sheet's own coordinates, as the headers are painted (a right-to-left sheet mirrors
+        // them after this).
+        let near = ui.ctx().input(|i| i.pointer.hover_pos()).map(|p| geo.mirror_pos(p));
+        paint_freeze_handles(&painter, &geo, sh, &app.grid.drag, &t, near);
     }
     if sh.show_outline_symbols {
         crate::outline::paint(&painter, &geo, sh, &t);
@@ -3575,12 +3578,26 @@ fn freeze_boundary(geo: &Geo, sh: &Sheet, p: Pos2, cols: bool) -> u32 {
     }
 }
 
-/// Paints the freeze handles and, while one is dragged, where the freeze line will go.
-fn paint_freeze_handles(p: &Painter, geo: &Geo, sh: &Sheet, drag: &Drag, t: &Tokens) {
+/// How near the pointer must come to a freeze handle for its bar to appear.
+const FREEZE_HANDLE_REVEAL: f32 = 24.0;
+
+/// Whether the freeze handles are drawn this frame: while one is being dragged, or while the
+/// pointer is within [`FREEZE_HANDLE_REVEAL`] of one of them. Always drawn, the two bars read as
+/// stray ticks on the corner rather than as something to grab; WPS and Excel desktop show nothing
+/// there at all, and Excel for the web shows them on approach.
+fn freeze_handles_visible(cols: Rect, rows: Rect, near: Option<Pos2>, dragging: bool) -> bool {
+    dragging || near.is_some_and(|at| cols.expand(FREEZE_HANDLE_REVEAL).contains(at) || rows.expand(FREEZE_HANDLE_REVEAL).contains(at))
+}
+
+/// Paints the freeze handles (see [`freeze_handles_visible`]) and, while one is dragged, where the
+/// freeze line will go.
+fn paint_freeze_handles(p: &Painter, geo: &Geo, sh: &Sheet, drag: &Drag, t: &Tokens, near: Option<Pos2>) {
     let (cols, rows) = freeze_handles(geo);
-    let bar = Color32::from_gray(150);
-    p.rect_filled(Rect::from_center_size(cols.center(), vec2(3.0, cols.height())), 1.0, bar);
-    p.rect_filled(Rect::from_center_size(rows.center(), vec2(rows.width(), 3.0)), 1.0, bar);
+    if freeze_handles_visible(cols, rows, near, matches!(drag, Drag::Freeze { .. })) {
+        let bar = Color32::from_gray(150);
+        p.rect_filled(Rect::from_center_size(cols.center(), vec2(3.0, cols.height())), 1.0, bar);
+        p.rect_filled(Rect::from_center_size(rows.center(), vec2(rows.width(), 3.0)), 1.0, bar);
+    }
     if let Drag::Freeze { cols, to: Some(to) } = *drag {
         let stroke = Stroke::new(2.0, t.accent);
         if cols {
@@ -4136,12 +4153,16 @@ fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
                 pad(ui, 10.0);
                 ui.horizontal(|ui| {
                     ui.add_space(12.0);
-                    let sort = |ui: &mut egui::Ui, icon: Icon, label: &str| {
-                        let text = crate::widgets::tr(ui, label);
-                        let galley = ui.painter().layout_no_wrap(text.to_string(), crate::theme::ui_font(13.0), t.text);
-                        let (rect, resp) = ui.allocate_exact_size(vec2(18.0 + 4.0 + galley.size().x, 22.0), egui::Sense::click());
-                        let info_label = crate::widgets::tr(ui, label).to_string();
-                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, info_label.clone()));
+                    // The two directions are icon buttons and only the colour sort is labelled, as in
+                    // WPS: three labelled items ran past the 288 px popup and the frame cut the last
+                    // one ("颜色排序" ended under the rounded corner). The tooltip and the accessible
+                    // name still say which direction each button sorts in.
+                    let sort = |ui: &mut egui::Ui, icon: Icon, label: &str, labelled: bool| {
+                        let text = crate::widgets::tr(ui, label).to_string();
+                        let galley = labelled.then(|| ui.painter().layout_no_wrap(text.clone(), crate::theme::ui_font(13.0), t.text));
+                        let w = 18.0 + 4.0 + galley.as_ref().map_or(0.0, |g| g.size().x);
+                        let (rect, resp) = ui.allocate_exact_size(vec2(w, 22.0), egui::Sense::click());
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text.clone()));
                         if resp.hovered() {
                             ui.painter().rect_filled(rect.shrink2(vec2(2.0, 0.0)), 5.0, t.hover);
                         }
@@ -4151,20 +4172,21 @@ fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
                             icon,
                             if resp.hovered() { t.text } else { t.text_dim },
                         );
-                        ui.painter().galley(pos2(rect.left() + 20.0, rect.center().y - galley.size().y / 2.0), galley, t.text);
-                        resp.clicked()
+                        if let Some(galley) = galley {
+                            ui.painter().galley(pos2(rect.left() + 20.0, rect.center().y - galley.size().y / 2.0), galley, t.text);
+                        }
+                        resp.on_hover_text(text).clicked()
                     };
-                    if sort(ui, Icon::SortAsc, "↑  Sort Ascending") {
+                    if sort(ui, Icon::SortAsc, "↑  Sort Ascending", false) {
                         let _ = app.run("data.sortAscending", json!({"column": col_to_letters(col)}));
                         close = true;
                     }
-                    ui.add_space(10.0);
-                    if sort(ui, Icon::SortDesc, "↓  Sort Descending") {
+                    if sort(ui, Icon::SortDesc, "↓  Sort Descending", false) {
                         let _ = app.run("data.sortDescending", json!({"column": col_to_letters(col)}));
                         close = true;
                     }
-                    ui.add_space(10.0);
-                    if sort(ui, Icon::Fill, "Colour Sort") {
+                    ui.add_space(6.0);
+                    if sort(ui, Icon::Fill, "Colour Sort", true) {
                         let _ = app.run("data.sortByColor", json!({"column": col_to_letters(col), "by": "cellColor"}));
                         close = true;
                     }
@@ -5003,7 +5025,7 @@ fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
             // unknown name is refused by the command, not written into the file).
             if kind == "pivotSlicer" {
                 crate::widgets::menu_separator(ui, width);
-                crate::widgets::menu_submenu(ui, styles_label, None, true, width, |ui| {
+                crate::widgets::menu_submenu(ui, styles_label, None, None, true, width, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let rows: Vec<crate::widgets::MenuRow> =
                         cella_engine::model::SLICER_STYLES.iter().map(|style| crate::widgets::MenuRow::new(style, style)).collect();

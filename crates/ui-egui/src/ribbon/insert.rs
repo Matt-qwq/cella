@@ -1,7 +1,7 @@
 //! The Insert tab on the band.
 
 use super::band::{Band, Cell};
-use super::controls::{act, invoke, popup_command};
+use super::controls::{act, invoke, menu_items, popup_command};
 
 use egui::{Sense, Ui, vec2};
 use serde_json::json;
@@ -32,28 +32,30 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui) {
     band.group(|g| {
         let pictures = g.cell(Cell::new(Icon::Picture, "insert.picture").label(lang.tr("Pictures")).caret().tip("Pictures"));
         egui::Popup::menu(&pictures).show(|ui| {
-            for (label, placement) in [("Place in Cell", "cell"), ("Place over Cells", "overCells")] {
-                if ui.button(crate::widgets::tr(ui, label)).clicked() {
-                    app.open_dialog("insertPicture", json!({"placement": placement}));
-                    ui.close();
-                }
-            }
+            menu_items(
+                app,
+                ui,
+                &[
+                    ("Place in Cell", "dialog:insertPicture", json!({"placement": "cell"})),
+                    ("Place over Cells", "dialog:insertPicture", json!({"placement": "overCells"})),
+                ],
+            );
         });
         let shapes = g.cell(Cell::new(Icon::Shapes, "insert.shape").label(lang.tr("Shapes")).caret().tip("Shapes"));
         egui::Popup::menu(&shapes).show(|ui| {
-            for (label, kind) in [
-                ("Rectangle", "rectangle"),
-                ("Rounded Rectangle", "roundedRectangle"),
-                ("Oval", "ellipse"),
-                ("Triangle", "triangle"),
-                ("Line", "line"),
-                ("Arrow", "arrow"),
-                ("Text Box", "textBox"),
-            ] {
-                if ui.button(crate::widgets::tr(ui, label)).clicked() {
-                    act(app, "insert.shape", json!({"kind": kind}));
-                }
-            }
+            menu_items(
+                app,
+                ui,
+                &[
+                    ("Rectangle", "insert.shape", json!({"kind": "rectangle"})),
+                    ("Rounded Rectangle", "insert.shape", json!({"kind": "roundedRectangle"})),
+                    ("Oval", "insert.shape", json!({"kind": "ellipse"})),
+                    ("Triangle", "insert.shape", json!({"kind": "triangle"})),
+                    ("Line", "insert.shape", json!({"kind": "line"})),
+                    ("Arrow", "insert.shape", json!({"kind": "arrow"})),
+                    ("Text Box", "insert.shape", json!({"kind": "textBox"})),
+                ],
+            );
         });
         let icons_cell = g.cell(Cell::new(Icon::Theme, "insert.icons").label(lang.tr("Icons")).caret().tip("Icons"));
         egui::Popup::menu(&icons_cell).show(|ui| {
@@ -105,17 +107,15 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui) {
             // Menu-style: with no chart type, run_or_alert opens the Insert Chart dialog.
             act(app, "insert.recommendedCharts", json!({}));
         }
-        // Three families on each row: a row of six bare icons under one label left the top row
-        // empty for 200 px and the separator standing beside the lower row alone.
+        // Three families on each row, each named beside its glyph like every other control in the
+        // band: six bare icons said nothing about what they insert.
         for (n, (icon, tip, cid, subs)) in families().into_iter().enumerate() {
-            let cell = g.cell(Cell::new(icon, cid).row(n % 2).caret().tip(tip));
+            let cell = g.cell(Cell::new(icon, cid).row(n % 2).label(lang.tr(tip)).caret().tip(tip));
             let forced = invoke(app, cid);
             egui::Popup::menu(&cell).open_memory(popup_command(forced, cell.clicked())).show(|ui| {
-                for (label, k, s) in &subs {
-                    if ui.button(crate::widgets::tr(ui, label)).clicked() {
-                        act(app, "insert.chart", json!({"type": k, "subtype": s}));
-                    }
-                }
+                let items: Vec<(&str, &str, serde_json::Value)> =
+                    subs.iter().map(|(label, k, s)| (*label, "insert.chart", json!({"type": k, "subtype": s}))).collect();
+                menu_items(app, ui, &items);
             });
         }
     });
@@ -128,11 +128,15 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui) {
         }
         let sparkline = g.cell(Cell::new(Icon::Sparkline, "insert.sparkline").label(lang.tr("Sparklines")).caret().tip("Sparklines"));
         egui::Popup::menu(&sparkline).show(|ui| {
-            for (label, kind) in [("Line", "line"), ("Column", "column"), ("Win/Loss", "winLoss")] {
-                if ui.button(crate::widgets::tr(ui, label)).clicked() {
-                    app.open_dialog("sparkline", json!({"type": kind}));
-                }
-            }
+            menu_items(
+                app,
+                ui,
+                &[
+                    ("Line", "dialog:sparkline", json!({"type": "line"})),
+                    ("Column", "dialog:sparkline", json!({"type": "column"})),
+                    ("Win/Loss", "dialog:sparkline", json!({"type": "winLoss"})),
+                ],
+            );
         });
         let checkbox =
             g.cell(Cell::new(Icon::Checkbox, "insert.checkbox").row(1).label(lang.tr("Checkbox")).tip("Insert checkboxes in the selected cells"));

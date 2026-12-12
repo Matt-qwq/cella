@@ -30,12 +30,22 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui) {
             act(app, "draw.pen", json!({"on": !pen_on, "color": colour, "width": 2.0}));
         }
         egui::Popup::menu(&pen_menu).show(|ui| {
-            for (label, ink, width) in PENS {
-                let name = label.replace('\n', " ");
-                if ui.button(crate::widgets::tr(ui, &name)).clicked() {
-                    act(app, "draw.pen", json!({"on": true, "color": ink, "width": width}));
-                    ui.close();
-                }
+            ui.spacing_mut().item_spacing.y = 0.0;
+            // The pens' translations are keyed with a line break ("Pen\nBlue" => "笔\n蓝色"),
+            // which a one-line row cannot show: the row's label is that translation flattened to
+            // one line, and the English key still gives the row its letter.
+            let names: Vec<String> = PENS.iter().map(|(label, _, _)| lang.tr(label).replace('\n', " ")).collect();
+            let labels: Vec<&str> = names.iter().map(String::as_str).collect();
+            // 220 px: the narrowest width a ribbon dropdown is drawn at (controls::menu_items).
+            let width = crate::widgets::menu_width(ui, &labels, 220.0);
+            ui.set_min_width(width);
+            let rows: Vec<crate::widgets::MenuRow> =
+                PENS.iter().zip(&names).map(|((label, _, _), name)| crate::widgets::MenuRow::new(name, label)).collect();
+            if let Some(chosen) = crate::widgets::menu_list(ui, &rows, None, width)
+                && let Some((_, ink, stroke)) = PENS.get(chosen)
+            {
+                act(app, "draw.pen", json!({"on": true, "color": ink, "width": stroke}));
+                ui.close();
             }
         });
     });

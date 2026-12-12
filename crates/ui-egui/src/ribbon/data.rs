@@ -142,8 +142,11 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
 
     // What-If: its own group, as in Excel's Data tab, paired with the forecast sheet.
     band.group(|g| {
-        let ((what_if, what_if_menu), (forecast, _)) =
+        let ((_, what_if_menu), (forecast, _)) =
             g.pair(Cell::new(Icon::Calc, "data.goalSeek").label(lang.tr("What-If")).caret(), Cell::new(Icon::ChartLine, "data.forecastSheet").row(1));
+        // One popup for the cell: Popup::menu toggles its open state on the click that opened it,
+        // so a second show on the same response in the same frame toggled the menu shut again and
+        // it flashed for a single frame.
         egui::Popup::menu(&what_if_menu).show(|ui| {
             menu_items(
                 app,
@@ -155,9 +158,6 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
                 ],
             );
         });
-        if what_if.clicked() {
-            egui::Popup::menu(&what_if_menu).show(|_| {});
-        }
         if forecast.clicked() {
             app.open_dialog("forecastSheet", json!({}));
         }

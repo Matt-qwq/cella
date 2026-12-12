@@ -660,6 +660,18 @@ impl SheetApp {
             self.follow_active_window();
             return r;
         }
+        // A new chart's placeholder title is interface text, not data: Excel and WPS write it in
+        // the window's language, so the interface supplies it and a programmatic caller (which
+        // sends none) still gets the engine's English default.
+        let params = if id == "insert.chart" && params.get("placeholderTitle").is_none() {
+            let mut p = params;
+            if let Some(obj) = p.as_object_mut() {
+                obj.insert("placeholderTitle".into(), json!(self.ui.language.tr("Chart Title")));
+            }
+            p
+        } else {
+            params
+        };
         let r = self.session.run(id, params);
         // The interface state belongs to the window the command left current: Switch Windows,
         // New Window, Unhide and Close hand it over to the next window's parked state.

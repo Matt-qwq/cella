@@ -204,24 +204,23 @@ fn combo_popup(
         if filter {
             ui.separator();
         }
-        let button_h = ui.spacing().interact_size.y.max(20.0);
-        let spacing = ui.spacing().item_spacing.y;
-        let n = filtered.len() as f32;
-
-        let content_h = n * button_h + (n - 1.0).max(0.0) * spacing;
-
+        // The list is the shared menu row: rows touch, each is MENU_ROW_HEIGHT tall, and nine of
+        // them fit before it scrolls.
+        let row_h = crate::widgets::MENU_ROW_HEIGHT;
         let max_rows = 9.0_f32;
-        let max_h = max_rows * button_h + (max_rows - 1.0) * spacing;
-
-        let desired_h = content_h.min(max_h);
+        let desired_h = (filtered.len() as f32 * row_h).min(max_rows * row_h);
 
         ui.set_min_height(desired_h);
 
         egui::ScrollArea::vertical().max_height(desired_h).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             for (pos, i) in filtered.iter().enumerate() {
                 let (value, disp) = &items[*i];
+                // A display with a tab in it is a label and a preview column ("Currency\t$1,234.50"):
+                // the preview is right-aligned in the dim ink, so it lines up down the list.
+                let (label, detail) = disp.split_once('\t').map_or((disp.as_str(), None), |(label, detail)| (label, Some(detail)));
 
-                let row = ui.add(egui::Button::selectable(pos as i32 == st.sel, egui::RichText::new(disp)).min_size(vec2(row_w, 20.0)));
+                let row = crate::widgets::list_row(ui, label, detail, *value == current_value, pos as i32 == st.sel, row_w);
 
                 if (down || up) && pos as i32 == st.sel && !ui.clip_rect().contains_rect(row.rect) {
                     row.scroll_to_me(Some(if down { egui::Align::Max } else { egui::Align::Min }));
@@ -244,31 +243,31 @@ fn combo_popup(
     result
 }
 
+/// A ribbon dropdown's rows, drawn by the shared menu renderer: the same 20 px rows, inset, hover
+/// fill and letter column as a right-click menu. `-` is a separator; a typed letter runs its item,
+/// as Excel and WPS menus do even when their labels are Chinese; and while keytips are armed, an
+/// item that has a sequence shows its badge on its row.
 pub(super) fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[(&str, &str, serde_json::Value)]) {
-    // Letters for every item that has one (separators none), and the letter typed this frame:
-    // pressing it runs the item, as Excel and WPS menus do even when their labels are Chinese.
-    let labels: Vec<&str> = items.iter().map(|(l, _, _)| *l).collect();
-    let letters = crate::widgets::menu_letters(&labels);
-    let typed = crate::widgets::typed_menu_letter(ui);
-    for (n, (label, id, p)) in items.iter().enumerate() {
-        if *label == "-" {
-            ui.separator();
-            continue;
-        }
-        let lang = app.ui.language;
-        let response = ui.add(egui::Button::new(lang.tr(label)).frame_when_inactive(false).min_size(vec2(220.0, 22.0)));
-        if let Some(sequence) = keytip_table::item_letter(app.keytips.prefix().unwrap_or_default(), id) {
+    // Rows touch, as in a menu, and the separators carry the breathing room.
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let lang = app.ui.language;
+    let rows: Vec<crate::widgets::MenuRow> = items.iter().map(|(label, _, _)| crate::widgets::MenuRow::new(lang.tr(label), label)).collect();
+    let prefix = app.keytips.prefix().unwrap_or_default();
+    let chosen = crate::widgets::menu_list_with(ui, &rows, None, 220.0, |n, response, ui| {
+        if let Some(sequence) = items.get(n).and_then(|(_, id, _)| keytip_table::item_letter(prefix, id)) {
             keytip(app, ui, sequence, pos2(response.rect.right() - 10.0, response.rect.center().y));
         }
-        let by_letter = typed.is_some() && typed == letters.get(n).copied().flatten();
-        if response.clicked() || by_letter {
-            if let Some(d) = id.strip_prefix("dialog:") {
-                app.open_dialog(d, p.clone());
-            } else if *id == "edit.paste" {
-                app.paste_from_clipboard();
-            } else {
-                act(app, id, p.clone());
-            }
+    });
+    if let Some((_, id, p)) = chosen.and_then(|n| items.get(n)) {
+        if let Some(d) = id.strip_prefix("dialog:") {
+            app.open_dialog(d, p.clone());
+        } else if *id == "edit.paste" {
+            app.paste_from_clipboard();
+        } else {
+            act(app, id, p.clone());
         }
+        // A click closes the popup by itself (egui's menus close on any click); a typed letter
+        // has to say so, or the menu would stay open over the thing its item just did.
+        ui.close();
     }
 }

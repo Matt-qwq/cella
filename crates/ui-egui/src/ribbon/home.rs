@@ -161,8 +161,11 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
                     act(app, "home.borders", json!({"preset": preset}));
                 }
             }
-            ui.separator();
-            if ui.button(tr(ui, "More Borders…")).clicked() {
+            // The presets are a gallery and keep their own rows; the command under them is a menu
+            // row like every other dropdown's, as wide as the gallery above it.
+            let width = ui.min_rect().width();
+            crate::widgets::menu_separator(ui, width);
+            if crate::widgets::menu_row(ui, lang.tr("More Borders…"), None, true, false, width).clicked() {
                 app.open_dialog("formatCells", json!({"tab": "Border"}));
             }
         });
@@ -417,15 +420,12 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
             act(app, "formulas.autoSum", json!({}));
         }
         egui::Popup::menu(&sum_menu).show(|ui| {
-            for f in ["SUM", "AVERAGE", "COUNT", "MAX", "MIN"] {
-                if ui.button(f).clicked() {
-                    act(app, "formulas.autoSum", json!({"function": f}));
-                }
-            }
-            ui.separator();
-            if ui.button(tr(ui, "More Functions…")).clicked() {
-                app.open_dialog("insertFunction", json!({}));
-            }
+            // Function names are not translated, as Excel keeps them in every language.
+            let mut items: Vec<_> =
+                ["SUM", "AVERAGE", "COUNT", "MAX", "MIN"].iter().map(|f| (*f, "formulas.autoSum", json!({"function": f}))).collect();
+            items.push(("-", "", json!(null)));
+            items.push(("More Functions…", "dialog:insertFunction", json!({})));
+            menu_items(app, ui, &items);
         });
 
         let sort_cell = Cell::new(Icon::SortAsc, "data.sortAscending").label(lang.tr("Sort")).tip("Sort & Filter").caret();
@@ -564,9 +564,11 @@ fn number_combo(app: &mut SheetApp, g: &mut Group, st: &Style) {
         .map(|n| {
             let code = cella_engine::cmd::format::format_code_for(n);
             let preview = app.session.active().map(|d| cella_engine::display::format(&sample, code, &d.wb).text).unwrap_or_default();
-            (*n, format!("{:<12}   {preview}", lang.tr(n)))
+            // The tab splits the row into its label and its preview column; the list draws the
+            // preview right-aligned, so it lines up whatever the label's width (CJK included).
+            (*n, format!("{}\t{preview}", lang.tr(n)))
         })
-        .chain(std::iter::once(("__more", format!("{:>12}", lang.tr("More Number Formats…")))))
+        .chain(std::iter::once(("__more", lang.tr("More Number Formats…").to_string())))
         .collect();
     let ui = g.ui();
     if let ComboResult::Picked(value) = editable_combo(ui, &resp, "number", &current, &items, forced) {
@@ -643,24 +645,44 @@ fn size_box(app: &mut SheetApp, ui: &mut Ui, frame: Rect, current: &str) {
     }
 }
 
+/// The Conditional Formatting dropdown: the five groups of rules as submenu rows, then the three
+/// commands on the rules themselves. Every row is the shared menu row, as in a right-click menu.
 fn cf_menu(app: &mut SheetApp, ui: &mut Ui) {
-    ui.menu_button(tr(ui, "Highlight Cells Rules"), |ui| {
-        for (label, op) in [("Greater Than…", "greater"), ("Less Than…", "less"), ("Between…", "between"), ("Equal To…", "equal")] {
-            if ui.button(tr(ui, label)).clicked() {
-                app.open_dialog("cfQuick", json!({"type": "cellIs", "operator": op, "title": label}));
-            }
-        }
-        if ui.button(tr(ui, "Text that Contains…")).clicked() {
-            app.open_dialog("cfQuick", json!({"type": "containsText", "title": "Text that Contains"}));
-        }
-        if ui.button(tr(ui, "A Date Occurring…")).clicked() {
-            app.open_dialog("cfQuick", json!({"type": "timePeriod", "title": "A Date Occurring"}));
-        }
-        if ui.button(tr(ui, "Duplicate Values…")).clicked() {
-            act(app, "home.conditionalFormat", json!({"rule": {"type": "duplicate"}}));
-        }
+    // Rows touch, as in a menu, and the separators carry the breathing room.
+    ui.spacing_mut().item_spacing.y = 0.0;
+    // The rows as data: translated label for the eye, the English label for the letter.
+    const KEYS: &[&str] =
+        &["Highlight Cells Rules", "Top/Bottom Rules", "Data Bars", "Color Scales", "Icon Sets", "-", "New Rule…", "Clear Rules", "Manage Rules…"];
+    let lang = app.ui.language;
+    let labels: Vec<&str> = KEYS.iter().map(|key| lang.tr(key)).collect();
+    let letters = crate::widgets::menu_letters(KEYS);
+    // A typed letter belongs to the deepest menu that is open: reading it consumes the event, so
+    // while one of the groups is open this menu leaves it for that group's rows.
+    let group_open = egui::containers::menu::MenuState::from_ui(ui, |state, _| state.open_item.is_some());
+    let typed = if group_open { None } else { crate::widgets::typed_menu_letter(ui) };
+    // The rows' labels are settled before the first row is drawn, so the whole menu is as wide as
+    // its widest row and every letter keeps one column.
+    let width = crate::widgets::menu_width(ui, &labels, 220.0);
+    ui.set_min_width(width);
+    let accel = |n: usize| letters.get(n).copied().flatten();
+    let hit = |n: usize| typed.is_some() && typed == accel(n);
+
+    crate::widgets::menu_submenu(ui, labels[0], accel(0), typed, true, width, |ui| {
+        menu_items(
+            app,
+            ui,
+            &[
+                ("Greater Than…", "dialog:cfQuick", json!({"type": "cellIs", "operator": "greater", "title": "Greater Than…"})),
+                ("Less Than…", "dialog:cfQuick", json!({"type": "cellIs", "operator": "less", "title": "Less Than…"})),
+                ("Between…", "dialog:cfQuick", json!({"type": "cellIs", "operator": "between", "title": "Between…"})),
+                ("Equal To…", "dialog:cfQuick", json!({"type": "cellIs", "operator": "equal", "title": "Equal To…"})),
+                ("Text that Contains…", "dialog:cfQuick", json!({"type": "containsText", "title": "Text that Contains"})),
+                ("A Date Occurring…", "dialog:cfQuick", json!({"type": "timePeriod", "title": "A Date Occurring"})),
+                ("Duplicate Values…", "home.conditionalFormat", json!({"rule": {"type": "duplicate"}})),
+            ],
+        );
     });
-    ui.menu_button(tr(ui, "Top/Bottom Rules"), |ui| {
+    crate::widgets::menu_submenu(ui, labels[1], accel(1), typed, true, width, |ui| {
         menu_items(
             app,
             ui,
@@ -674,48 +696,49 @@ fn cf_menu(app: &mut SheetApp, ui: &mut Ui) {
             ],
         );
     });
-    ui.menu_button(tr(ui, "Data Bars"), |ui| {
-        for (label, c) in
+    crate::widgets::menu_submenu(ui, labels[2], accel(2), typed, true, width, |ui| {
+        let items: Vec<_> =
             [("Blue", "#638EC6"), ("Green", "#63BE7B"), ("Red", "#F8696B"), ("Orange", "#FFB628"), ("Light Blue", "#008AEF"), ("Purple", "#D6007B")]
-        {
-            if ui.button(tr(ui, label)).clicked() {
-                act(app, "home.conditionalFormat", json!({"rule": {"type": "dataBar", "color": c}}));
-            }
-        }
+                .iter()
+                .map(|(label, c)| (*label, "home.conditionalFormat", json!({"rule": {"type": "dataBar", "color": c}})))
+                .collect();
+        menu_items(app, ui, &items);
     });
-    ui.menu_button(tr(ui, "Color Scales"), |ui| {
-        for (label, cols) in [
+    crate::widgets::menu_submenu(ui, labels[3], accel(3), typed, true, width, |ui| {
+        let items: Vec<_> = [
             ("Green - Yellow - Red", vec!["#63BE7B", "#FFEB84", "#F8696B"]),
             ("Red - Yellow - Green", vec!["#F8696B", "#FFEB84", "#63BE7B"]),
             ("Green - White - Red", vec!["#63BE7B", "#FCFCFF", "#F8696B"]),
             ("Blue - White - Red", vec!["#5A8AC6", "#FCFCFF", "#F8696B"]),
             ("White - Green", vec!["#FCFCFF", "#63BE7B"]),
             ("White - Red", vec!["#FCFCFF", "#F8696B"]),
-        ] {
-            if ui.button(tr(ui, label)).clicked() {
-                act(app, "home.conditionalFormat", json!({"rule": {"type": "colorScale", "colors": cols}}));
-            }
-        }
+        ]
+        .iter()
+        .map(|(label, cols)| (*label, "home.conditionalFormat", json!({"rule": {"type": "colorScale", "colors": cols}})))
+        .collect();
+        menu_items(app, ui, &items);
     });
-    ui.menu_button(tr(ui, "Icon Sets"), |ui| {
-        for (label, set) in [
+    crate::widgets::menu_submenu(ui, labels[4], accel(4), typed, true, width, |ui| {
+        let items: Vec<_> = [
             ("3 Arrows", "3Arrows"),
             ("3 Traffic Lights", "3TrafficLights1"),
             ("3 Symbols", "3Symbols"),
             ("4 Ratings", "4Rating"),
             ("5 Arrows", "5Arrows"),
             ("5 Quarters", "5Quarters"),
-        ] {
-            if ui.button(tr(ui, label)).clicked() {
-                act(app, "home.conditionalFormat", json!({"rule": {"type": "iconSet", "set": set}}));
-            }
-        }
+        ]
+        .iter()
+        .map(|(label, set)| (*label, "home.conditionalFormat", json!({"rule": {"type": "iconSet", "set": set}})))
+        .collect();
+        menu_items(app, ui, &items);
     });
-    ui.separator();
-    if ui.button(tr(ui, "New Rule…")).clicked() {
+    crate::widgets::menu_separator(ui, width);
+    if crate::widgets::menu_row(ui, labels[6], accel(6), true, false, width).clicked() || hit(6) {
         app.open_dialog("cfQuick", json!({"type": "expression", "title": "New Formatting Rule"}));
+        // A click closes the menu by itself; a typed letter has to say so, as `menu_items` does.
+        ui.close();
     }
-    ui.menu_button(tr(ui, "Clear Rules"), |ui| {
+    crate::widgets::menu_submenu(ui, labels[7], accel(7), typed, true, width, |ui| {
         menu_items(
             app,
             ui,
@@ -725,8 +748,9 @@ fn cf_menu(app: &mut SheetApp, ui: &mut Ui) {
             ],
         );
     });
-    if ui.button(tr(ui, "Manage Rules…")).clicked() {
+    if crate::widgets::menu_row(ui, labels[8], accel(8), true, false, width).clicked() || hit(8) {
         app.open_dialog("manageRules", json!({}));
+        ui.close();
     }
 }
 

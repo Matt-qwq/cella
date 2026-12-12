@@ -1,4 +1,5 @@
 use super::Dialog;
+use super::show::ok_only;
 
 use egui::Color32;
 use serde_json::{Value as Json, json};
@@ -14,9 +15,8 @@ pub(super) fn spelling(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, op
     let issues = r["issues"].as_array().cloned().unwrap_or_default();
     let Some(it) = issues.get(d.list_index) else {
         ui.label(crate::widgets::tr(ui, "The spelling check is complete for the entire sheet."));
-        if ui.button(crate::widgets::tr(ui, "OK")).clicked() {
-            *open = false;
-        }
+        // The same right-aligned OK as every other dialog's button row.
+        ok_only(ui, open);
         return;
     };
     let word = it["word"].as_str().unwrap_or("").to_string();

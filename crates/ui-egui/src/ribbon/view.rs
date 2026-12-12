@@ -103,27 +103,48 @@ pub(super) fn view(app: &mut SheetApp, ui: &mut Ui) {
         let switching =
             g.cell(Cell::new(Icon::SheetList, "view.switchWindows").row(1).label(lang.tr("Switch Windows")).caret().tip("Switch Windows"));
         egui::Popup::menu(&switching).show(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             let windows = app.session.windows();
             let active = app.session.active_window();
-            for (i, (_, w)) in windows.iter().enumerate() {
-                if w.hidden {
-                    continue;
-                }
-                let label = app.window_label(w.id);
-                if ui.selectable_label(active == Some(w.id), label).clicked() {
+            // The windows that are showing, as (index, name, current): the menu is a check list,
+            // like the status bar's, so the window you are in is ticked.
+            let shown: Vec<(usize, String, bool)> = windows
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, w))| !w.hidden)
+                .map(|(i, (_, w))| (i, app.window_label(w.id), active == Some(w.id)))
+                .collect();
+            // Every window hidden leaves an empty list, as it always has: nothing is drawn, so
+            // nothing is given a width either.
+            if !shown.is_empty() {
+                let labels: Vec<&str> = shown.iter().map(|(_, label, _)| label.as_str()).collect();
+                // 220 px: the narrowest width a ribbon dropdown is drawn at (controls::menu_items).
+                let width = crate::widgets::menu_width(ui, &labels, 220.0);
+                ui.set_min_width(width);
+                let rows: Vec<crate::widgets::MenuRow> =
+                    shown.iter().map(|(_, label, on)| crate::widgets::MenuRow::checked(label, label, *on)).collect();
+                if let Some(chosen) = crate::widgets::menu_list(ui, &rows, None, width)
+                    && let Some((i, _, _)) = shown.get(chosen)
+                {
                     act(app, "window.activate", json!({"index": i}));
+                    ui.close();
                 }
             }
         });
-        let hide = g.cell(Cell::new(Icon::Minus, "view.hideWindow").row(1).tip("Hide this window; the document stays open"));
+        let hide = g.cell(Cell::new(Icon::Minus, "view.hideWindow").row(1).label(lang.tr("Hide")).tip("Hide this window; the document stays open"));
         if hide.clicked() || invoke(app, "view.hideWindow") {
             act(app, "view.hideWindow", json!({}));
         }
-        let unhide = g.cell(Cell::new(Icon::Plus, "view.unhideWindow").row(1).tip("Show a hidden window again"));
+        let unhide = g.cell(Cell::new(Icon::Plus, "view.unhideWindow").row(1).label(lang.tr("Unhide")).tip("Show a hidden window again"));
         if unhide.clicked() || invoke(app, "view.unhideWindow") {
             act(app, "view.unhideWindow", json!({}));
         }
-        let close = g.cell(Cell::new(Icon::Close, "view.closeWindow").row(1).tip("Close this window (its document closes with the last one)"));
+        let close = g.cell(
+            Cell::new(Icon::Close, "view.closeWindow")
+                .row(1)
+                .label(lang.tr("Close Window"))
+                .tip("Close this window (its document closes with the last one)"),
+        );
         if close.clicked() || invoke(app, "view.closeWindow") {
             act(app, "view.closeWindow", json!({}));
         }

@@ -585,6 +585,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Tab Color" => "标签颜色",
         "No Color" => "无颜色",
         "Hide" => "隐藏",
+        "Hide this window; the document stays open" => "隐藏此窗口；文档保持打开",
+        "Show a hidden window again" => "重新显示已隐藏的窗口",
+        "Close this window (its document closes with the last one)" => "关闭此窗口（最后一个窗口关闭时，其文档一并关闭）",
         "Unhide…" => "取消隐藏…",
         "Select All Sheets" => "选择所有工作表",
         "AutoSave" => "自动保存",
@@ -1422,6 +1425,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         }
         "Tables" => "表格",
         "There are no comments on this sheet." => "此工作表没有批注。",
+        "There are no values above this cell to pick from." => "此单元格上方没有可选择的值。",
         "Anova: Two-Factor With Replication" => "方差分析：可重复双因素",
         "Anova: Two-Factor Without Replication" => "方差分析：无重复双因素",
         "Format Chart Area" => "设置图表区格式",

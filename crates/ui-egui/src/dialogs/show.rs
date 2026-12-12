@@ -365,8 +365,17 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                         Some(seen.into_iter().collect())
                     })
                     .unwrap_or_default();
+                if items.is_empty() {
+                    // An empty box under a title says nothing about why it is empty.
+                    ui.label(
+                        egui::RichText::new(crate::widgets::tr(ui, "There are no values above this cell to pick from."))
+                            .color(crate::theme::Tokens::get(ui.ctx()).text_dim),
+                    );
+                }
+                // The values are choices like a menu's rows: the same 20 px row, inset and hover.
+                let width = ui.available_width();
                 for it in items {
-                    if ui.button(&it).clicked() {
+                    if crate::widgets::menu_row(ui, &it, None, true, false, width).clicked() {
                         app.run_or_alert("cell.set", json!({"input": it}));
                         open = false;
                     }
@@ -412,34 +421,35 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 ui.label(ask);
                 // Asked while quitting: once answered, the next unsaved workbook is asked about.
                 let quitting = d.values.get("quit").and_then(Json::as_bool) == Some(true);
-                ui.horizontal(|ui| {
-                    if ui.button(crate::widgets::tr(ui, "Don't Save")).clicked() {
+                // The same right-aligned row as every other dialog's, with Save the primary
+                // action: the three buttons used to sit against the left edge in egui's own style.
+                let buttons = button_row(ui, &[("Save", true, true), ("Cancel", false, true), ("Don't Save", false, true)]);
+                if buttons[2].clicked() {
+                    app.run_or_alert("file.close", json!({"force": true}));
+                    if quitting {
+                        app.continue_quit(ui.ctx());
+                    }
+                    open = false;
+                }
+                if buttons[1].clicked() {
+                    open = false;
+                }
+                // File operations must include the cell the user is still editing (as the File > Save menu item already does).
+                if buttons[0].clicked() && app.commit_edit(0, 0, false, false) {
+                    // Synchronously: the close below depends on the save having happened, and
+                    // the deferred save behind the progress bar would leave the workbook dirty
+                    // for one more frame -- long enough for the window never to close.
+                    if let Err(e) = app.run("file.save", json!({})) {
+                        app.alert(e);
+                    }
+                    if app.session.active().is_some_and(|x| !x.is_dirty()) {
                         app.run_or_alert("file.close", json!({"force": true}));
                         if quitting {
                             app.continue_quit(ui.ctx());
                         }
-                        open = false;
                     }
-                    if ui.button(crate::widgets::tr(ui, "Cancel")).clicked() {
-                        open = false;
-                    }
-                    // File operations must include the cell the user is still editing (as the File > Save menu item already does).
-                    if ui.button(crate::widgets::tr(ui, "Save")).clicked() && app.commit_edit(0, 0, false, false) {
-                        // Synchronously: the close below depends on the save having happened, and
-                        // the deferred save behind the progress bar would leave the workbook dirty
-                        // for one more frame -- long enough for the window never to close.
-                        if let Err(e) = app.run("file.save", json!({})) {
-                            app.alert(e);
-                        }
-                        if app.session.active().is_some_and(|x| !x.is_dirty()) {
-                            app.run_or_alert("file.close", json!({"force": true}));
-                            if quitting {
-                                app.continue_quit(ui.ctx());
-                            }
-                        }
-                        open = false;
-                    }
-                });
+                    open = false;
+                }
             }
             "start" => {
                 ui.heading(crate::widgets::tr(ui, "Start a new workbook"));
@@ -594,60 +604,77 @@ pub(super) fn ok_cancel(ui: &mut egui::Ui, confirm: &mut bool, open: &mut bool) 
     ok_cancel_enabled(ui, confirm, open, true);
 }
 
+/// One dialog button, in the app's vocabulary: 28 px tall, a 6 px corner, 72 px at least. The
+/// primary action is filled with the accent; every other button is a ghost with an outline. Every
+/// dialog's buttons come through here, so a row of them never mixes shapes.
+///
+/// Unavailable, a button keeps its shape but drops the accent: a faded accent button left white
+/// text on a pale green fill at about 2:1. The muted fill and dim ink here read at better than
+/// 4.5:1 in both themes.
+pub(super) fn dialog_button(ui: &mut egui::Ui, label: &str, primary: bool, enabled: bool) -> egui::Response {
+    let lang = crate::i18n::current(ui.ctx());
+    let t = crate::theme::Tokens::get(ui.ctx());
+    let (fill, stroke, ink) = match (primary, enabled) {
+        (true, true) => (t.accent, egui::Stroke::NONE, if t.dark { Color32::BLACK } else { Color32::WHITE }),
+        (true, false) => (t.hover, egui::Stroke::new(1.0, t.input_border), t.text_dim),
+        (false, true) => (Color32::TRANSPARENT, egui::Stroke::new(1.0, t.input_border), t.text),
+        (false, false) => (Color32::TRANSPARENT, egui::Stroke::new(1.0, t.input_border), t.text_dim),
+    };
+    ui.scope(|ui| {
+        if !enabled {
+            // The disabled fade would take the muted ink down to 50 % alpha; the colour above
+            // already carries the state, so keep it at full strength.
+            ui.style_mut().visuals.disabled_alpha = 1.0;
+        }
+        ui.add_enabled(
+            enabled,
+            egui::Button::new(egui::RichText::new(lang.tr(label)).size(13.0).color(ink))
+                .fill(fill)
+                .stroke(stroke)
+                .corner_radius(6.0)
+                .min_size(vec2(72.0, 28.0)),
+        )
+    })
+    .inner
+}
+
+/// A dialog's button row: [`BUTTON_GAP`] under the content, the buttons against the right edge in
+/// the order they are given (the primary one first, so it sits furthest right). A row as tall as
+/// the buttons, because a right-to-left layout straight in the window takes all the height it is
+/// offered, which stretched every form dialog to the screen's height.
+pub(super) fn button_row(ui: &mut egui::Ui, buttons: &[(&str, bool, bool)]) -> Vec<egui::Response> {
+    ui.add_space(BUTTON_GAP);
+    let mut out = Vec::with_capacity(buttons.len());
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            for (n, (label, primary, enabled)) in buttons.iter().enumerate() {
+                if n > 0 {
+                    ui.add_space(8.0);
+                }
+                out.push(dialog_button(ui, label, *primary, *enabled));
+            }
+        });
+    });
+    out
+}
+
+/// A dialog that only reports something: one OK, where every other dialog has its buttons.
+pub(super) fn ok_only(ui: &mut egui::Ui, open: &mut bool) {
+    if button_row(ui, &[("OK", true, true)])[0].clicked() {
+        *open = false;
+    }
+}
+
 /// `ok_cancel` with the accent button greyed out while the dialog's input is incomplete (Compare
 /// Ranges needs both ranges before it can run).
 pub(super) fn ok_cancel_enabled(ui: &mut egui::Ui, confirm: &mut bool, open: &mut bool, enabled: bool) {
-    ui.add_space(BUTTON_GAP);
-    // A row as tall as the buttons: a right-to-left layout straight in the window takes all the
-    // height it is offered, which stretched every form dialog to the screen's height.
-    ui.horizontal(|ui| {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let lang = crate::i18n::current(ui.ctx());
-            let t = crate::theme::Tokens::get(ui.ctx());
-            // One pair of buttons for every dialog: OK filled in the accent, Cancel a ghost beside
-            // it, both 28 px tall with the same 6 px corner. Cancel is drawn first from the right,
-            // so the order is Cancel then OK, the same pair in every dialog.
-            // Unavailable, OK keeps its shape but drops the accent: a faded accent button left
-            // white text on a pale green fill at about 2:1. The muted fill and dim ink here read
-            // at better than 4.5:1 in both themes.
-            let (fill, stroke, ink) = if enabled {
-                (t.accent, egui::Stroke::NONE, if t.dark { Color32::BLACK } else { Color32::WHITE })
-            } else {
-                (t.hover, egui::Stroke::new(1.0, t.input_border), t.text_dim)
-            };
-            let ok = ui
-                .scope(|ui| {
-                    if !enabled {
-                        // The disabled fade would take the muted ink down to 50 % alpha; the
-                        // colour above already carries the state, so keep it at full strength.
-                        ui.style_mut().visuals.disabled_alpha = 1.0;
-                    }
-                    ui.add_enabled(
-                        enabled,
-                        egui::Button::new(egui::RichText::new(lang.tr("OK")).size(13.0).color(ink))
-                            .fill(fill)
-                            .stroke(stroke)
-                            .corner_radius(6.0)
-                            .min_size(vec2(72.0, 28.0)),
-                    )
-                })
-                .inner;
-            if enabled && (ok.clicked() || ui.input(|i| i.key_pressed(Key::Enter))) {
-                *confirm = true;
-            }
-            ui.add_space(8.0);
-            let cancel = ui.add(
-                egui::Button::new(egui::RichText::new(lang.tr("Cancel")).size(13.0).color(t.text))
-                    .fill(Color32::TRANSPARENT)
-                    .stroke(egui::Stroke::new(1.0, t.input_border))
-                    .corner_radius(6.0)
-                    .min_size(vec2(72.0, 28.0)),
-            );
-            if cancel.clicked() {
-                *open = false;
-            }
-        })
-    });
+    let buttons = button_row(ui, &[("OK", true, enabled), ("Cancel", false, true)]);
+    if enabled && (buttons[0].clicked() || ui.input(|i| i.key_pressed(Key::Enter))) {
+        *confirm = true;
+    }
+    if buttons[1].clicked() {
+        *open = false;
+    }
 }
 
 pub(super) fn form(ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {

@@ -65,7 +65,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Insert Chart",
             ["Insert", "Charts"],
             None,
-            "{range?, type?: column|bar|line|pie|doughnut|area|scatter|bubble|radar|combo|histogram|waterfall|funnel|treemap|sunburst|boxWhisker|stock, subtype?: clustered|stacked|stacked100|markers, title?, at?: \"H2\", width?, height?}",
+            "{range?, type?: column|bar|line|pie|doughnut|area|scatter|bubble|radar|combo|histogram|waterfall|funnel|treemap|sunburst|boxWhisker|stock, subtype?: clustered|stacked|stacked100|markers, title?, placeholderTitle?: \"Chart Title\" (used when no title and no single series name), at?: \"H2\", width?, height?}",
             has_doc,
             insert_chart
         ),
@@ -913,7 +913,9 @@ pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
         if series.len() == 1 {
             series[0].name.as_ref().map(|n| cella_calc::evaluate(&d.wb, sheet, at, n).display())
         } else {
-            Some("Chart Title".into())
+            // The placeholder an interface writes in its own language (Excel and WPS write
+            // 图表标题 in a Chinese window); a caller that sends none gets the English one.
+            Some(str_param(p, "placeholderTitle").unwrap_or("Chart Title").to_string())
         }
     });
     let chart = Chart {

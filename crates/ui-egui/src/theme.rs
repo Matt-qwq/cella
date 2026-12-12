@@ -640,6 +640,7 @@ pub fn font_definitions_with(language: crate::i18n::Language, used: &[String], e
     // The non-Latin fallback faces have to sit at the end of each chain: a Latin font owns Latin,
     // and epaint picks the first face that has the glyph, so they only catch their own scripts.
     let fallback = load_fallback(&mut fonts, HanOrder::of(language));
+    let bold_fallback = load_bold_fallback(&mut fonts);
     for role in [UI, UI_BOLD, CELL, CELL_BOLD, CELL_ITALIC, CELL_BOLD_ITALIC, SERIF, MONO] {
         let paths = candidates(role);
         let refs: Vec<(&str, u32)> = paths.iter().map(|(p, i)| (p.as_str(), *i)).collect();
@@ -659,6 +660,14 @@ pub fn font_definitions_with(language: crate::i18n::Language, used: &[String], e
             chain.push(format!("sys-{CELL}"));
         }
         chain.extend(if role == MONO { base_mono.clone() } else { base_prop.clone() });
+        // Bold interface text takes its Han glyphs from the bold face, ahead of the regular
+        // fallbacks. Only this family: the cell roles fake a missing weight themselves (the
+        // decision is made when they are bound), and doubling it there would embolden twice.
+        if role == UI_BOLD
+            && let Some(key) = &bold_fallback
+        {
+            chain.push(key.clone());
+        }
         chain.extend(fallback.iter().cloned());
         chain.retain(|k| fonts.font_data.contains_key(k));
         let synthesis = builtin_synthesis(role, &chain);
@@ -826,16 +835,18 @@ fn devanagari() -> Vec<(String, u32)> {
 }
 
 /// Linux directories that hold CJK fonts across distributions: Debian/Ubuntu (`opentype/noto`,
-/// `truetype/wqy`), Fedora (`google-noto-cjk`, and the `google-noto-sans-cjk-vf-fonts` variable
-/// collection newer releases ship instead), Arch (`noto-cjk`, `wenquanyi`), ChromeOS's Linux
+/// `truetype/wqy`), Fedora (`google-noto-cjk`, the `google-noto-sans-cjk-vf-fonts` variable
+/// collection newer releases ship, and the static `google-noto-sans-cjk-fonts` collection that
+/// carries the bold face), Arch (`noto-cjk`, `wenquanyi`), ChromeOS's Linux
 /// container (`chromeos/notocjk`, #1762), plus local and
 /// flat layouts. Flatpak exposes the same host layouts through read-only font mounts.
-const LINUX_CJK_DIRS: [&str; 26] = [
+const LINUX_CJK_DIRS: [&str; 28] = [
     // Flatpak mounts host fonts here without a broad filesystem permission. Keep the same
     // distribution layouts as below; /usr/share/fonts inside the sandbox belongs to the runtime.
     "/run/host/fonts/opentype/noto",
     "/run/host/fonts/google-noto-cjk",
     "/run/host/fonts/google-noto-sans-cjk-vf-fonts",
+    "/run/host/fonts/google-noto-sans-cjk-fonts",
     "/run/host/fonts/wqy-microhei-fonts",
     "/run/host/fonts/noto-cjk",
     "/run/host/fonts/truetype/noto",
@@ -849,6 +860,7 @@ const LINUX_CJK_DIRS: [&str; 26] = [
     "/usr/share/fonts/opentype/noto",
     "/usr/share/fonts/google-noto-cjk",
     "/usr/share/fonts/google-noto-sans-cjk-vf-fonts",
+    "/usr/share/fonts/google-noto-sans-cjk-fonts",
     "/usr/share/fonts/wqy-microhei-fonts",
     "/usr/share/fonts/noto-cjk",
     "/usr/share/fonts/truetype/noto",
@@ -903,6 +915,41 @@ fn cjk_han_simplified() -> Vec<(String, u32)> {
         v.push((format!("{d}/wqy-microhei.ttc"), 0));
     }
     v
+}
+
+/// Bold Han faces, for the interface's bold family (see [`load_bold_fallback`]). A static bold
+/// collection only: a variable font's weight axis is not reachable through egui's font data, so a
+/// machine that ships just the variable collection keeps the regular face for bold text.
+fn cjk_han_bold() -> Vec<(String, u32)> {
+    let win = std::env::var("WINDIR").map(|w| format!("{w}\\Fonts")).unwrap_or_else(|_| "C:\\Windows\\Fonts".into());
+    let mut v: Vec<(String, u32)> = Vec::new();
+    v.push((format!("{win}\\msyhbd.ttc"), 0)); // Microsoft YaHei Bold
+    v.push((format!("{win}\\simhei.ttf"), 0)); // SimHei
+    for d in LINUX_CJK_DIRS {
+        v.push((format!("{d}/NotoSansCJKsc-Bold.otf"), 0));
+        v.push((format!("{d}/NotoSansCJK-Bold.ttc"), 2)); // SC face, as in the regular collection
+    }
+    v
+}
+
+/// The key of the bold Han face in `fonts`, once one is loaded.
+///
+/// The interface's bold family starts with a Latin bold face, which has no Han glyphs, and ends
+/// with the regular script fallbacks: without a bold face of its own every Chinese heading drew at
+/// regular weight right beside its bold Latin words ("从 **Web**", "关于 **Cella**"). Cells fake
+/// the weight by drawing twice; interface text cannot, so it gets the real face when one is
+/// installed, and the regular one when none is (nothing is bundled).
+fn load_bold_fallback(fonts: &mut FontDefinitions) -> Option<String> {
+    for (path, index) in cjk_han_bold() {
+        if let Some(mut fd) = try_load(&[(path.as_str(), index)]) {
+            // As for the regular script faces: a hinted CJK stroke at 12 pt is a one-pixel line.
+            fd.tweak.hinting = Some(false);
+            let key = "sys-cjk-han-bold".to_string();
+            fonts.font_data.insert(key.clone(), Arc::new(fd));
+            return Some(key);
+        }
+    }
+    None
 }
 
 /// Hangul faces (Korean). The Han faces above that come from the region-merged Noto Sans CJK file

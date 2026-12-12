@@ -24,7 +24,8 @@ pub(super) fn review(app: &mut SheetApp, ui: &mut Ui) {
         if stats.clicked() {
             app.open_dialog("statistics", json!({}));
         }
-        let a11y = g.cell(Cell::new(Icon::Validation, "dialog:accessibility").row(1).tip("Check Accessibility"));
+        let a11y =
+            g.cell(Cell::new(Icon::Validation, "dialog:accessibility").row(1).label(lang.tr("Check Accessibility")).tip("Check Accessibility"));
         if a11y.clicked() {
             app.open_dialog("accessibility", json!({}));
         }
@@ -36,7 +37,7 @@ pub(super) fn review(app: &mut SheetApp, ui: &mut Ui) {
         if comment.clicked() {
             app.open_dialog("comment", json!({"threaded": true}));
         }
-        let delete = g.cell(Cell::new(Icon::Delete, "review.deleteComment").tip("Delete Comment"));
+        let delete = g.cell(Cell::new(Icon::Delete, "review.deleteComment").label(lang.tr("Delete Comment")).tip("Delete Comment"));
         if delete.clicked() {
             act(app, "review.deleteComment", json!({}));
         }
@@ -49,7 +50,7 @@ pub(super) fn review(app: &mut SheetApp, ui: &mut Ui) {
             }
         }
         for (icon, id, tip) in [(Icon::Left, "review.previousComment", "Previous Comment"), (Icon::Right, "review.nextComment", "Next Comment")] {
-            let cell = g.cell(Cell::new(icon, id).row(1).tip(tip));
+            let cell = g.cell(Cell::new(icon, id).row(1).label(lang.tr(tip)).tip(tip));
             if cell.clicked() {
                 act(app, id, json!({}));
                 app.grid.ensure_visible = true;

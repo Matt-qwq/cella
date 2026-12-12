@@ -45,11 +45,11 @@ pub(super) fn table_design(app: &mut SheetApp, ui: &mut Ui) {
 
     // What the table can do.
     band.group(|g| {
-        let dup = g.cell(Cell::new(Icon::Duplicates, "data.removeDuplicates").tip("Remove Duplicates"));
+        let dup = g.cell(Cell::new(Icon::Duplicates, "data.removeDuplicates").label(lang.tr("Remove Duplicates")).tip("Remove Duplicates"));
         if dup.clicked() {
             act(app, "data.removeDuplicates", json!({}));
         }
-        let slicer = g.cell(Cell::new(Icon::Filter, "table.insertSlicer").tip("Insert Slicer"));
+        let slicer = g.cell(Cell::new(Icon::Filter, "table.insertSlicer").label(lang.tr("Insert Slicer")).tip("Insert Slicer"));
         if slicer.clicked() {
             act(app, "table.insertSlicer", json!({"table": tname}));
         }
@@ -142,11 +142,11 @@ pub(super) fn chart_design(app: &mut SheetApp, ui: &mut Ui) {
                 ],
             );
         });
-        let switch = g.cell(Cell::new(Icon::Redo, "chart.switchRowColumn").row(1).tip("Switch Row/Column"));
+        let switch = g.cell(Cell::new(Icon::Redo, "chart.switchRowColumn").row(1).label(lang.tr("Switch Row/Column")).tip("Switch Row/Column"));
         if switch.clicked() {
             act(app, "chart.switchRowColumn", json!({"chart": id}));
         }
-        let data = g.cell(Cell::new(Icon::Table, "dialog:selectData").row(1).tip("Select Data"));
+        let data = g.cell(Cell::new(Icon::Table, "dialog:selectData").row(1).label(lang.tr("Select Data")).tip("Select Data"));
         if data.clicked() {
             app.open_dialog("selectData", json!({"chart": id}));
         }
@@ -156,7 +156,7 @@ pub(super) fn chart_design(app: &mut SheetApp, ui: &mut Ui) {
     band.group(|g| {
         let kind = g.cell(Cell::new(Icon::ChartBar, "chart.changeTypeMenu").label(lang.tr("Change Chart Type")).caret().tip("Change Chart Type"));
         egui::Popup::menu(&kind).open_memory(popup_command(invoke(app, "chart.changeTypeMenu"), kind.clicked())).show(|ui| {
-            for (label, k, s) in [
+            let items: Vec<(&str, &str, serde_json::Value)> = [
                 ("Clustered Column", "column", ""),
                 ("Stacked Column", "column", "stacked"),
                 ("Bar", "bar", ""),
@@ -169,33 +169,33 @@ pub(super) fn chart_design(app: &mut SheetApp, ui: &mut Ui) {
                 ("Waterfall", "waterfall", ""),
                 ("Funnel", "funnel", ""),
                 ("Treemap", "treemap", ""),
-            ] {
-                if ui.button(crate::widgets::tr(ui, label)).clicked() {
-                    act(app, "chart.set", json!({"chart": id, "type": k, "subtype": s}));
-                }
-            }
+            ]
+            .into_iter()
+            .map(|(label, k, s)| (label, "chart.set", json!({"chart": id, "type": k, "subtype": s})))
+            .collect();
+            menu_items(app, ui, &items);
         });
-        let title = g.cell(Cell::new(Icon::TextBox, "chartTitle").row(1).tip("Edit chart title"));
+        let title = g.cell(Cell::new(Icon::TextBox, "chartTitle").row(1).label(lang.tr("Edit chart title")).tip("Edit chart title"));
         if title.clicked() || invoke(app, "chartTitle") {
             app.open_dialog("chartTitle", json!({"chart": id}));
         }
-        let pane = g.cell(Cell::new(Icon::Settings, "chartFormatPane").row(1).tip("Format Chart pane"));
+        let pane = g.cell(Cell::new(Icon::Settings, "chartFormatPane").row(1).label(lang.tr("Format Chart pane")).tip("Format Chart pane"));
         if pane.clicked() || invoke(app, "chartFormatPane") {
             app.grid.pane = Some("formatChart".into());
         }
-        let move_chart = g.cell(Cell::new(Icon::Sheet, "dialog:moveChart").row(1).tip("Move Chart"));
+        let move_chart = g.cell(Cell::new(Icon::Sheet, "dialog:moveChart").row(1).label(lang.tr("Move Chart")).tip("Move Chart"));
         if move_chart.clicked() {
             app.open_dialog("moveChart", json!({"chart": id}));
         }
-        let save = g.cell(Cell::new(Icon::Save, "chart.saveTemplate").row(1).tip("Save as Template"));
+        let save = g.cell(Cell::new(Icon::Save, "chart.saveTemplate").row(1).label(lang.tr("Save as Template")).tip("Save as Template"));
         if save.clicked() {
             act(app, "chart.saveTemplate", json!({"chart": id}));
         }
-        let apply = g.cell(Cell::new(Icon::Format, "chart.applyTemplate").row(1).tip("Apply Chart Template"));
+        let apply = g.cell(Cell::new(Icon::Format, "chart.applyTemplate").row(1).label(lang.tr("Apply Chart Template")).tip("Apply Chart Template"));
         if apply.clicked() {
             act(app, "chart.applyTemplate", json!({"chart": id}));
         }
-        let delete = g.cell(Cell::new(Icon::Delete, "chart.delete").row(1).tip("Delete chart"));
+        let delete = g.cell(Cell::new(Icon::Delete, "chart.delete").row(1).label(lang.tr("Delete chart")).tip("Delete chart"));
         if delete.clicked() {
             act(app, "chart.delete", json!({"chart": id}));
             app.selected_chart = None;

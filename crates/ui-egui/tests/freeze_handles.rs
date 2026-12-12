@@ -74,3 +74,30 @@ fn dragging_the_handles_freezes_moves_and_unfreezes() {
     drag(&mut h, rows.center(), pos2(rows.center().x, g.cells.top() - 5.0));
     assert_eq!(freeze(&h), None);
 }
+
+/// The two bars, found by their fixed grey fill inside their own rectangles.
+fn bars_painted(h: &Harness, cols: egui::Rect, rows: egui::Rect) -> bool {
+    let bar = egui::Color32::from_gray(150);
+    let on = |r: egui::Rect| {
+        h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(f) if f.fill == bar && r.expand(1.0).contains_rect(f.rect)))
+    };
+    on(cols) && on(rows)
+}
+
+#[test]
+fn the_handles_appear_on_approach_and_not_before() {
+    let mut h = harness();
+    let (cols, rows) = freeze_handles(&geo(&h));
+    assert!(!bars_painted(&h, cols, rows), "nothing is painted on the corner at rest");
+
+    // Approaching either handle shows both.
+    h.input_mut().events.push(Event::PointerMoved(cols.center() + vec2(12.0, 0.0)));
+    h.step();
+    assert!(bars_painted(&h, cols, rows), "the bars appear when the pointer comes near");
+
+    // Away from the headers again: gone.
+    let g = geo(&h);
+    h.input_mut().events.push(Event::PointerMoved(pos2(g.cells.right() - 20.0, g.cells.bottom() - 20.0)));
+    h.step();
+    assert!(!bars_painted(&h, cols, rows), "and leave again with the pointer");
+}

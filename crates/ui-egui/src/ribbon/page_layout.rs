@@ -3,7 +3,7 @@
 use super::band::{Band, Cell};
 use super::controls::{act, invoke, menu_items};
 
-use egui::{Color32, Sense, Ui, vec2};
+use egui::{Color32, Rect, Ui, pos2, vec2};
 use serde_json::json;
 
 use crate::SheetApp;
@@ -23,16 +23,33 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
     band.group(|g| {
         let themes = g.cell(Cell::new(Icon::Theme, "pageLayout.theme").label(lang.tr("Themes")).primary().caret().tip("Themes"));
         egui::Popup::menu(&themes).show(|ui| {
-            for (name, colors) in cella_engine::cmd::view::themes() {
-                ui.horizontal(|ui| {
-                    for c in colors.iter().skip(4).take(6) {
-                        let (r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                        ui.painter().rect_filled(r, 1.0, Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, *c as u8));
-                    }
-                    if ui.button(name).clicked() {
-                        act(app, "pageLayout.theme", json!({"name": name}));
-                    }
-                });
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let themes = cella_engine::cmd::view::themes();
+            let labels: Vec<&str> = themes.iter().map(|(name, _)| *name).collect();
+            let letters = crate::widgets::menu_letters(&labels);
+            let typed = crate::widgets::typed_menu_letter(ui);
+            // A plain row, plus the strip's own room: the label keeps the same air before the strip
+            // that a plain row keeps before its letter, and the strip ends where the widest label
+            // of a plain row would, so the letters stay in their column.
+            let chip = 12.0_f32;
+            let gap = ui.spacing().item_spacing.x;
+            let strip = 6.0 * chip + 5.0 * gap;
+            // 220 px: the narrowest width a ribbon dropdown is drawn at (controls::menu_items).
+            let width = crate::widgets::menu_width(ui, &labels, 220.0) + crate::widgets::MENU_LETTER_ROOM + strip;
+            ui.set_min_width(width);
+            let enabled = ui.is_enabled();
+            for (i, (name, colors)) in themes.iter().enumerate() {
+                let accel = letters.get(i).copied().flatten();
+                let row = crate::widgets::menu_row(ui, name, accel, enabled, false, width);
+                let x = row.rect.right() - crate::widgets::MENU_LETTER_RIGHT - crate::widgets::MENU_LETTER_ROOM - strip;
+                for (n, c) in colors.iter().skip(4).take(6).enumerate() {
+                    let at = Rect::from_min_size(pos2(x + n as f32 * (chip + gap), row.rect.center().y - chip / 2.0), vec2(chip, chip));
+                    ui.painter().rect_filled(at, 1.0, Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, *c as u8));
+                }
+                if row.clicked() || (typed.is_some() && typed == accel) {
+                    act(app, "pageLayout.theme", json!({"name": name}));
+                    ui.close();
+                }
             }
         });
         // Page setup reads as three big buttons, as in the reference: icon over name, one row of
@@ -69,7 +86,7 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
         let size = g.cell(Cell::new(Icon::Paper, "pageLayout.size").label(lang.tr("Size")).caret().tip("Paper Size"));
         egui::Popup::menu(&size).show(|ui| {
             // B4/B5/B6 are the JIS sizes Japanese Excel uses; the ISO ones stay selectable by name.
-            for p in [
+            let items: Vec<(&str, &str, serde_json::Value)> = [
                 "Letter",
                 "Legal",
                 "Tabloid",
@@ -90,11 +107,11 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
                 "B4 (ISO)",
                 "B5 (ISO)",
                 "B6 (ISO)",
-            ] {
-                if ui.button(crate::widgets::tr(ui, p)).clicked() {
-                    act(app, "pageLayout.size", json!({"paper": p}));
-                }
-            }
+            ]
+            .into_iter()
+            .map(|p| (p, "pageLayout.size", json!({"paper": p})))
+            .collect();
+            menu_items(app, ui, &items);
         });
         let area = g.cell(Cell::new(Icon::PrintArea, "pageLayout.printArea").label(lang.tr("Print Area")).caret().tip("Print Area"));
         egui::Popup::menu(&area).show(|ui| {

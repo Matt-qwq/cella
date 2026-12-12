@@ -732,18 +732,18 @@ mod mnemonic_tests {
 pub const MENU_ROW_HEIGHT: f32 = 20.0;
 
 /// Where a row's label starts, from the row's left edge. A separator's hairline starts here too.
-const MENU_TEXT_INSET: f32 = 10.0;
+pub const MENU_TEXT_INSET: f32 = 10.0;
 
 /// Where the keyboard letter's right edge sits, from the row's right edge. Every row of every menu
 /// keeps this column, so letters do not move from row to row or from menu to menu.
-const MENU_LETTER_RIGHT: f32 = 22.0;
+pub const MENU_LETTER_RIGHT: f32 = 22.0;
 
 /// Where a submenu's arrow sits, from the row's right edge: outside the letter column.
 const MENU_ARROW_RIGHT: f32 = 8.0;
 
 /// The air after a label plus the letter itself: [`menu_width`] adds it so a wide label can never
 /// push a letter off its column.
-const MENU_LETTER_ROOM: f32 = 18.0;
+pub const MENU_LETTER_ROOM: f32 = 18.0;
 
 /// The extra left inset a menu with check marks gives its labels, so the ticks get a column.
 const MENU_CHECK_ROOM: f32 = 16.0;
@@ -809,8 +809,15 @@ fn menu_entry(
     }
     if let Some(c) = accel {
         // A disabled row keeps its letter too, in the disabled ink: the column stays full and the
-        // key is still learnable, as in Excel's greyed menu items.
-        let letter_ink = if enabled { t.text_dim } else { t.text_disabled };
+        // key is still learnable, as in Excel's greyed menu items. On a highlighted row the letter
+        // takes the label's ink: dim ink on the dark theme's hover fill measured 4.6:1.
+        let letter_ink = if !enabled {
+            t.text_disabled
+        } else if selected || resp.hovered() {
+            t.text
+        } else {
+            t.text_dim
+        };
         let at = pos2(rect.right() - MENU_LETTER_RIGHT, rect.center().y);
         ui.painter().text(at, Align2::RIGHT_CENTER, c.to_ascii_uppercase().to_string(), crate::theme::ui_font(11.0), letter_ink);
     }
@@ -829,10 +836,15 @@ pub fn menu_separator(ui: &mut egui::Ui, width: f32) {
 
 /// A row that opens a submenu: the same row as its siblings, with its arrow in the column outside
 /// the keyboard letters. egui's own submenu machinery keeps the parent menu open while it is up.
+///
+/// `typed` is the letter typed while the menu is open this frame, if the host read one (see
+/// [`typed_menu_letter`]). A letter that belongs to this row opens its submenu, as hovering the
+/// row does, so the letter a row shows is never a letter that does nothing.
 pub fn menu_submenu(
     ui: &mut egui::Ui,
     label: &str,
     accel: Option<char>,
+    typed: Option<char>,
     enabled: bool,
     width: f32,
     content: impl FnOnce(&mut egui::Ui),
@@ -850,12 +862,53 @@ pub fn menu_submenu(
     // press-away dismissal already knows how to wait for.
     if enabled {
         if egui::containers::menu::is_in_menu(ui) {
+            open_by_letter(ui, &resp, accel, typed);
             let _ = egui::containers::menu::SubMenu::new().show(ui, &resp, content);
         } else {
             let _ = egui::Popup::menu(&resp).align(egui::RectAlign::RIGHT_START).show(content);
         }
     }
     resp
+}
+
+/// Makes the menu's open item follow a typed letter (see [`menu_submenu`]).
+///
+/// egui opens a submenu when its row is hovered or clicked and has no keyboard path, and the
+/// pointer cannot be moved from inside a frame. So the row names itself as the menu's open item
+/// instead, every frame from the letter until the pointer moves to another row: that is the rule
+/// egui applies to a hovered row, and it closes the submenu when another row is hovered.
+fn open_by_letter(ui: &mut egui::Ui, resp: &egui::Response, accel: Option<char>, typed: Option<char>) {
+    use egui::containers::menu::{MenuState, SubMenu};
+    let id = SubMenu::id_from_widget_id(resp.id);
+    let flag = id.with("cella_letter_open");
+    let pass = ui.ctx().cumulative_pass_nr();
+    // The pass the letter was typed in, and where the pointer was then. A flag older than the
+    // last pass belongs to a menu that has closed since: it must not open this one.
+    let stored = ui.ctx().data(|d| d.get_temp::<(u64, Option<egui::Pos2>)>(flag));
+    let was_open = stored.is_some_and(|(at, _)| at.saturating_add(1) >= pass);
+    let hit = accel.is_some() && typed == accel;
+    // (Nothing that touches the context may run inside `from_ui`'s closure: it holds the context's
+    // data lock.)
+    let menu_id = MenuState::from_ui(ui, |_, stack| stack.id);
+    let root = ui.ctx().read_response(menu_id);
+    let hover = ui.ctx().pointer_hover_pos();
+    let in_menu = match (root, hover) {
+        (Some(root), Some(at)) => ui.ctx().layer_id_at(at) == Some(root.layer_id) && root.rect.contains(at),
+        _ => false,
+    };
+    // A pointer that has not moved since the letter is where the user left it, not a choice
+    // against this row: a submenu opened from the keyboard stays open until the pointer goes to
+    // another row, and egui then closes it as it closes a hovered one.
+    let moved = stored.map(|(_, at)| at) != Some(hover);
+    let elsewhere = in_menu && !hover.is_some_and(|at| resp.rect.contains(at)) && moved;
+    if !hit && !(was_open && !elsewhere) {
+        return;
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(flag, (pass, hover)));
+    // The menu drops an open item that was not shown in the previous pass, so the submenu counts
+    // as shown this pass before the menu state names it.
+    MenuState::from_id(ui.ctx(), id, |_| {});
+    MenuState::from_ui(ui, |state, _| state.open_item = Some(id));
 }
 
 /// One entry of a [`menu_list`]: `key` is the English label the letter comes from (`label` may be
@@ -886,6 +939,20 @@ impl<'a> MenuRow<'a> {
 /// is on (`nav`). Separators are rows whose label is "-". One implementation means the letters,
 /// the hints and the disabled rows behave the same in every menu.
 pub fn menu_list(ui: &mut egui::Ui, rows: &[MenuRow<'_>], nav: Option<usize>, width: f32) -> Option<usize> {
+    menu_list_with(ui, rows, nav, width, |_, _, _| {})
+}
+
+/// [`menu_list`] for a host that needs each row as it is drawn: `on_row` is called with the row's
+/// index, its response and the menu's own `Ui` after every action row (separators are skipped), so
+/// the host can paint on that row — the ribbon's menus put a keytip badge there. The rows, their
+/// letters and the index returned are [`menu_list`]'s.
+pub fn menu_list_with(
+    ui: &mut egui::Ui,
+    rows: &[MenuRow<'_>],
+    nav: Option<usize>,
+    width: f32,
+    mut on_row: impl FnMut(usize, &egui::Response, &mut egui::Ui),
+) -> Option<usize> {
     let keys: Vec<&str> = rows.iter().map(|r| r.key).collect();
     let labels: Vec<&str> = rows.iter().map(|r| r.label).collect();
     let letters = menu_letters(&keys);
@@ -903,9 +970,46 @@ pub fn menu_list(ui: &mut egui::Ui, rows: &[MenuRow<'_>], nav: Option<usize>, wi
         let accel = letters.get(i).copied().flatten();
         let hit = row.enabled && typed.is_some() && typed == accel;
         let resp = menu_entry(ui, row.label, accel, row.checked, check_column, row.enabled, nav == Some(i), width);
+        on_row(i, &resp, ui);
         if chosen.is_none() && row.enabled && (resp.clicked() || hit) {
             chosen = Some(i);
         }
     }
     chosen
+}
+
+/// One row of a list that picks a single value — a combo box's dropdown, where typing filters, so
+/// there is no letter column. It is [`menu_row`]'s row (same height, same inset, same hover fill)
+/// with two additions: `current`, the value the list is on, keeps the accent-soft fill whenever
+/// nothing else is highlighted; and `detail` is a second column, right-aligned in the dim ink, for
+/// a preview. The keyboard or pointer highlight (`selected`) is drawn over the current row, since
+/// that is the row Enter would pick. Every row's ink is the body text ink, the current one
+/// included: the fill says which row is current, never the colour of the text.
+pub fn list_row(ui: &mut egui::Ui, label: &str, detail: Option<&str>, current: bool, selected: bool, width: f32) -> egui::Response {
+    let t = Tokens::get(ui.ctx());
+    let enabled = ui.is_enabled();
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, MENU_ROW_HEIGHT), sense);
+    if enabled && (selected || resp.hovered()) {
+        ui.painter().rect_filled(rect, 0.0, t.hover);
+    } else if current {
+        ui.painter().rect_filled(rect, 0.0, t.accent_soft);
+    }
+    let ink = if enabled { t.text } else { t.text_disabled };
+    let x = rect.left() + MENU_TEXT_INSET;
+    // The list's right inset is the label's inset: with no letter column the text runs to it.
+    let right = rect.right() - MENU_TEXT_INSET;
+    // A preview's right edge is the row's own, so the previews line up down the list; the label
+    // gives way before it, the way a menu label gives way before the letter column.
+    let detail_width = detail.map(|d| ui.painter().layout_no_wrap(d.to_string(), menu_font(ui), Color32::PLACEHOLDER).size().x).unwrap_or(0.0);
+    let label_right = if detail.is_some() { (right - detail_width - MENU_TEXT_INSET).max(x) } else { right };
+    let clip = Rect::from_min_max(pos2(x, rect.top()), pos2(label_right, rect.bottom()));
+    ui.painter().with_clip_rect(clip).text(pos2(x, rect.center().y), Align2::LEFT_CENTER, label, menu_font(ui), ink);
+    if let Some(detail) = detail {
+        let clip = Rect::from_min_max(pos2(x, rect.top()), pos2(right, rect.bottom()));
+        let detail_ink = if enabled { t.text_dim } else { t.text_disabled };
+        ui.painter().with_clip_rect(clip).text(pos2(right, rect.center().y), Align2::RIGHT_CENTER, detail, menu_font(ui), detail_ink);
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    resp
 }

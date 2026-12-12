@@ -412,13 +412,21 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                     // A palette, not an action: the one row that opens a submenu, so
                                     // it carries the arrow beside its letter and the keys of its own
                                     // rows, in the same row the others use.
-                                    crate::widgets::menu_submenu(ui, lang.tr("Tab Color"), letters.get(5).copied().flatten(), true, width, |ui| {
-                                        let colors = app.session.active().map(|d| d.wb.theme.colors).unwrap_or_default();
-                                        if let Some(c) = crate::widgets::color_palette_fixed(ui, &colors, lang.tr("No Color")) {
-                                            app.run_or_alert("sheet.tabColor", json!({"sheet": i, "color": c}));
-                                            ui.close();
-                                        }
-                                    });
+                                    crate::widgets::menu_submenu(
+                                        ui,
+                                        lang.tr("Tab Color"),
+                                        letters.get(5).copied().flatten(),
+                                        typed,
+                                        true,
+                                        width,
+                                        |ui| {
+                                            let colors = app.session.active().map(|d| d.wb.theme.colors).unwrap_or_default();
+                                            if let Some(c) = crate::widgets::color_palette_fixed(ui, &colors, lang.tr("No Color")) {
+                                                app.run_or_alert("sheet.tabColor", json!({"sheet": i, "color": c}));
+                                                ui.close();
+                                            }
+                                        },
+                                    );
                                     crate::widgets::menu_separator(ui, width);
                                     if row(ui, 7, &hide_label, true).clicked() || hit(7) {
                                         app.run_or_alert("sheet.hide", json!({"sheets": &batch}));
