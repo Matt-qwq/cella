@@ -6,6 +6,10 @@ use serde_json::{Value as Json, json};
 use crate::SheetApp;
 use crate::theme::{self, Tokens};
 
+/// The square every per-row action button takes (bring forward, send backward, delete). A row
+/// reserves these and their gaps before it hands the rest to [`crate::widgets::list_row`].
+const ROW_ACTION: f32 = 22.0;
+
 pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     // The Comments pane is engine state (`review.showComments`, so agents can drive it); the other
     // panes are UI state. One pane shows at a time: opening another one closes Comments.
@@ -100,21 +104,21 @@ fn comments(app: &mut SheetApp, ui: &mut Ui) {
                 }
                 let key = egui::Id::unique(("reply", &cell));
                 let mut draft: String = ui.ctx().data_mut(|m| m.get_temp(key)).unwrap_or_default();
-                // Buttons first, right to left, so the reply field gets exactly the width they leave:
-                // a field sized by a guess wider than the row pushes the resizable pane wider every frame.
+                // The reply field owns its line and the actions share the one below it, right
+                // aligned: three dialog buttons beside a field inside 280 px leave the field about
+                // forty, wide enough for three dots and no more.
+                let field = ui.add(egui::TextEdit::singleline(&mut draft).hint_text(crate::widgets::tr(ui, "Reply…")).desired_width(f32::INFINITY));
+                let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if crate::widgets::text_button(ui, "Delete", false, true).clicked() {
+                        if crate::widgets::text_button_compact(ui, "Delete", false, true).clicked() {
                             app.run_or_alert("review.deleteComment", json!({"cell": cell}));
                         }
-                        if crate::widgets::text_button(ui, if c.resolved { "Reopen" } else { "Resolve" }, false, true).clicked() {
+                        if crate::widgets::text_button_compact(ui, if c.resolved { "Reopen" } else { "Resolve" }, false, true).clicked() {
                             app.run_or_alert("review.resolveComment", json!({"cell": cell, "resolved": !c.resolved}));
                         }
-                        let send = crate::widgets::text_button(ui, "Send", false, true).clicked();
-                        let r = ui.add(
-                            egui::TextEdit::singleline(&mut draft).hint_text(crate::widgets::tr(ui, "Reply…")).desired_width(ui.available_width()),
-                        );
-                        if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) || send) && !draft.is_empty() {
+                        let send = crate::widgets::text_button_compact(ui, "Send", false, true).clicked();
+                        if (entered || send) && !draft.is_empty() {
                             app.run_or_alert("review.replyComment", json!({"cell": cell, "text": draft}));
                             draft.clear();
                         }
@@ -183,14 +187,17 @@ fn selection(app: &mut SheetApp, ui: &mut Ui) {
         let id = it["id"].as_u64().unwrap_or(0) as u32;
         ui.horizontal(|ui| {
             let sel = app.selected_chart == Some(id);
-            // The row is the shared list row, as wide as what the three buttons leave it: the pane
-            // is a list of objects, and a list is not a menu.
-            let room = (ui.available_width() - 3.0 * 24.0).max(60.0);
+            // The row is the shared list row, as wide as what the three buttons and their gaps
+            // leave it: the pane is a list of objects, and a list is not a menu. The gaps are part
+            // of the reservation — a row that leaves them out overflows by a few points a frame,
+            // and a resizable panel widens to fit its content, so the pane crept to its maximum.
+            let gap = ui.spacing().item_spacing.x;
+            let room = (ui.available_width() - 3.0 * ROW_ACTION - 3.0 * gap - 1.0).max(60.0);
             let name = it["name"].as_str().unwrap_or("").to_string();
             if crate::widgets::list_row(ui, &name, None, sel, false, room).clicked() {
                 app.selected_chart = Some(id);
             }
-            let size = vec2(22.0, 22.0);
+            let size = vec2(ROW_ACTION, ROW_ACTION);
             if crate::widgets::icon_button(ui, crate::icons::Icon::ChevronUp, t.text, "Bring Forward", size).clicked() {
                 app.run_or_alert("arrange.bringForward", json!({"kind": kind, "id": id}));
             }
@@ -204,11 +211,12 @@ fn selection(app: &mut SheetApp, ui: &mut Ui) {
     }
     for (name, id) in widgets {
         ui.horizontal(|ui| {
-            let room = (ui.available_width() - 24.0).max(60.0);
+            let gap = ui.spacing().item_spacing.x;
+            let room = (ui.available_width() - ROW_ACTION - gap - 1.0).max(60.0);
             if crate::widgets::list_row(ui, &name, None, app.selected_chart == Some(id), false, room).clicked() {
                 app.selected_chart = Some(id);
             }
-            if crate::widgets::icon_button(ui, crate::icons::Icon::Close, t.text_dim, "Delete", vec2(22.0, 22.0)).clicked() {
+            if crate::widgets::icon_button(ui, crate::icons::Icon::Close, t.text_dim, "Delete", vec2(ROW_ACTION, ROW_ACTION)).clicked() {
                 app.run_or_alert("slicer.delete", json!({"slicer": id}));
                 if app.selected_chart == Some(id) {
                     app.selected_chart = None;
@@ -320,7 +328,7 @@ fn queries(app: &mut SheetApp, ui: &mut Ui) {
                         Err(e) => app.message = Some(("Cella".into(), crate::clean_error(&e))),
                     }
                 }
-                if crate::widgets::text_button(ui, "Delete", false, true).clicked() {
+                if crate::widgets::text_button_compact(ui, "Delete", false, true).clicked() {
                     match app.session.run("data.query.delete", json!({"name": name})) {
                         Ok(_) => {
                             if selected {

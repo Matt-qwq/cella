@@ -1,7 +1,7 @@
 //! Ribbon-style widgets: icon buttons, large buttons, split buttons, colour palettes, and the
 //! message box / toast overlays.
 
-use egui::{Align2, Color32, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Color32, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
 use crate::SheetApp;
 use crate::i18n;
@@ -99,6 +99,18 @@ pub fn text_field(ui: &mut Ui, id: egui::Id, label: &str, text: &mut String, wid
 /// text on a pale green fill at about 2:1. The muted fill and dim ink here read at better than
 /// 4.5:1 in both themes.
 pub fn text_button(ui: &mut Ui, label: &str, primary: bool, enabled: bool) -> Response {
+    text_button_sized(ui, label, primary, enabled, vec2(72.0, 28.0))
+}
+
+/// The same button as [`text_button`] at the height of a control row: a card or a pane row that
+/// holds three of them cannot spend 72 px of a 240 px card on each, so the label sets the width
+/// and the height is the row's own. Everything else — fill, outline, ink, corner — is the shared
+/// body's.
+pub fn text_button_compact(ui: &mut Ui, label: &str, primary: bool, enabled: bool) -> Response {
+    text_button_sized(ui, label, primary, enabled, vec2(0.0, CONTROL_H))
+}
+
+fn text_button_sized(ui: &mut Ui, label: &str, primary: bool, enabled: bool, min_size: Vec2) -> Response {
     let t = Tokens::get(ui.ctx());
     let (fill, stroke, ink) = match (primary, enabled) {
         (true, true) => (t.accent, Stroke::NONE, if t.dark { Color32::BLACK } else { Color32::WHITE }),
@@ -115,11 +127,7 @@ pub fn text_button(ui: &mut Ui, label: &str, primary: bool, enabled: bool) -> Re
         }
         ui.add_enabled(
             enabled,
-            egui::Button::new(egui::RichText::new(name).size(13.0).color(ink))
-                .fill(fill)
-                .stroke(stroke)
-                .corner_radius(6.0)
-                .min_size(vec2(72.0, 28.0)),
+            egui::Button::new(egui::RichText::new(name).size(13.0).color(ink)).fill(fill).stroke(stroke).corner_radius(6.0).min_size(min_size),
         )
     })
     .inner
