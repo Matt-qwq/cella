@@ -190,6 +190,28 @@ cell's menu.
 as a pressed button), a Unicode glyph as a button's icon, or `ui.button` for an action that belongs
 to the app's vocabulary.
 
+## Galleries
+
+A gallery is a block of fixed swatches under a light heading: table styles, cell styles, the border
+presets, and anything else that shows a picture of what it applies.
+
+- **`widgets::gallery_cell(ui, size, label, current, draw)`** is one swatch. It takes an exact size,
+  paints the content the closure draws, and draws its own edge: `input_border` when idle, the accent
+  ring on hover, `accent_soft` when it is the value in force. The label is the swatch's accessible
+  name — a gallery is a list of named styles, and a screen reader that cannot name them sees a block
+  of colours.
+- **`widgets::gallery_section(ui, label, first)`** is the heading. 12 px, `text_dim`, bold, with its
+  own space above so the first block is not indented away from the popup's edge.
+- **Rows of a fixed count, never `egui::Grid`.** A grid measures its content twice (the first pass
+  fixes the column widths, the second paints), and headings laid out in the first pass stay where
+  the second no longer wants them. `for row in names.chunks(7) { ui.horizontal(…) }` with exact
+  cell sizes lays out once.
+- **Names go to the diagram, not beside it.** The border presets are a grid of diagrams four to a
+  row with the name on hover (`border_preview::preset_cell`); a gallery of pictures with a column of
+  words is a list again.
+- Tests: `crates/ui-egui/tests/galleries.rs` (named swatches, a heading between its neighbours) and
+  `tests/borders.rs` (every preset applies).
+
 ## Colours and type
 
 - **Colours** come from `theme::Tokens` (`Tokens::get(ctx)`), never a literal `Color32` in chrome:
