@@ -79,6 +79,32 @@ Fixing one bug means proving **that bug** stays fixed, not running everything. T
 - **Full suite at release, not per commit.** The gate is fmt + clippy -D warnings + the crates you touched while iterating; the 2136-test sweep (and wasm/assets/layers/parity) runs once when cutting a release. Shared value types (`Value`, `Cell`) and the command protocol's JSON shape are the cases where widening to the caller's crate is worth it.
 - **Say what you ran and what you skipped.** "Not run" is not "passing"; a perf or memory claim without a test run says so explicitly.
 
+## Building without taking the machine down
+
+A build on a desktop that is also running a game can freeze the machine. rustc and the linker ask
+for gigabytes in a burst, the kernel answers by reclaiming and compressing other processes' pages,
+and the desktop stops answering input **before any OOM killer fires** — allocation keeps
+succeeding, so nothing is ever killed and nothing is logged. Measured here: input lag 63 ms → 664 ms
+in fifteen seconds, then silence.
+
+Every build goes through [`scripts/build.sh`](scripts/build.sh), which runs cargo in a transient
+systemd scope with a budget and lets the *build* die instead of the session:
+
+```bash
+scripts/build.sh build -p cella-ui-egui --example snapshot
+scripts/build.sh test -p cella-engine --lib
+```
+
+- `MemoryMax=8G`, `MemorySwapMax=1G` — no unbounded burst, no filling zram
+- `CPUQuota=150%` — at most 1.5 cores; the rest of the machine stays usable
+- `OOMPolicy=continue` — one killed process does not take the scope with it
+- `ManagedOOMMemoryPressure=kill` — systemd-oomd kills the scope when system pressure spikes
+- `CARGO_BUILD_JOBS` (1 by default) and `nice -n 19`
+
+The gate refuses to start with less than 12 GiB available or a game running (`FORCE=1` overrides);
+`MIN_AVAIL_MB`, `JOBS`, `MEMORY_MAX` and `CPU_QUOTA` override the rest. Without systemd the script
+prints that it is running unbounded — the case it exists to prevent.
+
 ## Running and looking at the app
 - `cargo run --release -p cella -- --sample sales --control 7979` (sample workbook + control channel).
 - Drive it: JSON lines on `127.0.0.1:7979`, e.g. `{"id":1,"method":"engine.execute","params":{"command":"cell.set","params":{"cell":"B2","input":"=SUM(A1:A9)"}}}` then `{"id":2,"method":"ui.screenshot","params":{"path":"/tmp/shot.png"}}`. Methods: `crates/ui-egui/src/control.rs`, docs: `docs/control-protocol.md`.
