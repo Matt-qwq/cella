@@ -27,6 +27,7 @@ pub(super) fn table_gallery(app: &mut SheetApp, ui: &mut Ui, cmd: &str) {
     const COLS: usize = 7;
     ui.set_width(COLS as f32 * (TABLE_SWATCH.x + GAP));
     let Some(wb) = app.session.active().map(|d| d.wb.clone()) else { return };
+    let current = current_table_style(app);
     for (k, (fam, n)) in [("Light", 21u32), ("Medium", 28), ("Dark", 11)].into_iter().enumerate() {
         widgets::gallery_section(ui, fam, k == 0);
         for start in (1..=n).step_by(COLS) {
@@ -34,7 +35,8 @@ pub(super) fn table_gallery(app: &mut SheetApp, ui: &mut Ui, cmd: &str) {
                 ui.spacing_mut().item_spacing = vec2(GAP, GAP);
                 for i in start..=(start + COLS as u32 - 1).min(n) {
                     let name = format!("TableStyle{fam}{i}");
-                    let resp = widgets::gallery_cell(ui, TABLE_SWATCH, &name, false, |ui, r| paint_table_swatch(ui, r, &wb, &name));
+                    let current = current.as_deref() == Some(name.as_str());
+                    let resp = widgets::gallery_cell(ui, TABLE_SWATCH, &name, current, |ui, r| paint_table_swatch(ui, r, &wb, &name));
                     if resp.on_hover_text(&name).clicked() {
                         act(app, cmd, json!({"style": name}));
                         ui.close();
@@ -84,6 +86,7 @@ pub(super) fn cell_style_gallery(app: &mut SheetApp, ui: &mut Ui) {
     const COLS: usize = 6;
     ui.set_width(COLS as f32 * (CELL_SWATCH.x + GAP));
     let Some(wb) = app.session.active().map(|d| d.wb.clone()) else { return };
+    let current = current_cell_style(app, &wb);
     let groups: &[(&str, &[&str])] = &[
         ("Good, Bad and Neutral", &["Normal", "Bad", "Good", "Neutral"]),
         ("Data and Model", &["Calculation", "Check Cell", "Explanatory Text", "Input", "Linked Cell", "Note", "Output", "Warning Text"]),
@@ -126,7 +129,8 @@ pub(super) fn cell_style_gallery(app: &mut SheetApp, ui: &mut Ui) {
                 ui.spacing_mut().item_spacing = vec2(GAP, GAP);
                 for n in &names[start..(start + COLS).min(names.len())] {
                     let st = cella_engine::cmd::format::builtin_cell_style(n, &wb.theme).unwrap_or_default();
-                    let resp = widgets::gallery_cell(ui, CELL_SWATCH, n, false, |ui, r| paint_cell_swatch(ui, r, &wb, n, &st));
+                    let on = current.as_deref() == Some(*n);
+                    let resp = widgets::gallery_cell(ui, CELL_SWATCH, n, on, |ui, r| paint_cell_swatch(ui, r, &wb, n, &st));
                     if resp.on_hover_text(tr(ui, n)).clicked() {
                         act(app, "home.cellStyle", json!({"name": n}));
                         ui.close();
@@ -163,4 +167,86 @@ pub(super) fn paint_cell_swatch(ui: &Ui, r: Rect, wb: &cella_engine::model::Work
         egui::FontId::new((st.font.size).clamp(10.0, 15.0), fam),
         col,
     );
+}
+
+/// The style the cell at the selection still carries, by name.
+///
+/// The workbook stores a style id per cell, not the name it was applied under, so "in force" means
+/// "the cell's style is still exactly this one": one edit to a bold or a fill and no swatch is
+/// marked. That is a stricter answer than the reference's sticky style name, and an honest one —
+/// the alternative is marking a style the cell no longer looks like.
+fn current_cell_style(app: &SheetApp, wb: &cella_engine::model::Workbook) -> Option<String> {
+    let d = app.session.active()?;
+    let sh = d.wb.active()?;
+    let style = wb.styles.get(sh.style_id(d.selection.active));
+    // A named style shadows the builtin of the same name.
+    for (name, named) in &wb.cell_styles {
+        if named == style {
+            return Some(name.clone());
+        }
+    }
+    CELL_STYLE_NAMES
+        .iter()
+        .find(|name| cella_engine::cmd::format::builtin_cell_style(name, &wb.theme).as_ref() == Some(style))
+        .map(|name| (*name).to_string())
+}
+
+/// Every style the Cell Styles gallery offers, in gallery order: the builtins the engine can
+/// resolve by name.
+const CELL_STYLE_NAMES: [&str; 47] = [
+    "Normal",
+    "Bad",
+    "Good",
+    "Neutral",
+    "Calculation",
+    "Check Cell",
+    "Explanatory Text",
+    "Input",
+    "Linked Cell",
+    "Note",
+    "Output",
+    "Warning Text",
+    "Heading 1",
+    "Heading 2",
+    "Heading 3",
+    "Heading 4",
+    "Title",
+    "Total",
+    "20% - Accent1",
+    "20% - Accent2",
+    "20% - Accent3",
+    "20% - Accent4",
+    "20% - Accent5",
+    "20% - Accent6",
+    "40% - Accent1",
+    "40% - Accent2",
+    "40% - Accent3",
+    "40% - Accent4",
+    "40% - Accent5",
+    "40% - Accent6",
+    "60% - Accent1",
+    "60% - Accent2",
+    "60% - Accent3",
+    "60% - Accent4",
+    "60% - Accent5",
+    "60% - Accent6",
+    "Accent1",
+    "Accent2",
+    "Accent3",
+    "Accent4",
+    "Accent5",
+    "Accent6",
+    "Comma",
+    "Comma [0]",
+    "Currency",
+    "Currency [0]",
+    "Percent",
+];
+
+/// The style of the table the selection sits in, if it sits in one.
+fn current_table_style(app: &SheetApp) -> Option<String> {
+    let d = app.session.active()?;
+    let sh = d.wb.active()?;
+    let at = d.selection.active;
+    sh.tables.iter().find(|t| t.range.contains(at)).map(|t| t.style.clone())
 }

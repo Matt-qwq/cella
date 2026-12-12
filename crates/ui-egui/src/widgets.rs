@@ -949,6 +949,10 @@ pub fn gallery_section(ui: &mut egui::Ui, label: &str, first: bool) {
     ui.add_space(3.0);
 }
 
+/// The ring a gallery swatch shows under the pointer: the orange the reference uses for a style
+/// under consideration, distinct from the accent ring of the style in force.
+const HOVER_RING: Color32 = Color32::from_rgb(0xE8, 0x7D, 0x2B);
+
 /// One swatch in a gallery: a table style, a cell style, a border preset. The cell keeps the size
 /// it is handed, paints its own content, and draws its own edge — a hairline when idle, the accent
 /// ring when hovered, the accent-soft ring when it is the value in force.
@@ -960,12 +964,17 @@ pub fn gallery_cell(ui: &mut egui::Ui, size: Vec2, label: &str, current: bool, d
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     draw(ui, rect);
     // The swatch is the control: a style gallery is a list of named styles, and a screen reader (or
-    // a test) that cannot name them sees a block of colours.
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    // a test) that cannot name them sees a block of colours. `selected` is the style in force, so
+    // the same fact the ring draws is the one assistive tools get.
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, current, label));
+    // Hover is the gallery's own orange, the one the reference rings a swatch with; the style in
+    // force keeps the accent ring whether or not the pointer is on it, so the answer to "which one
+    // am I using" is there before anything is hovered.
     let (stroke, pad) = if resp.hovered() {
-        (Stroke::new(2.0, t.accent), 1.0)
+        (Stroke::new(2.0, HOVER_RING), 1.0)
     } else if current {
-        (Stroke::new(2.0, t.accent_soft), 1.0)
+        (Stroke::new(2.0, t.accent), 1.0)
     } else {
         (Stroke::new(1.0, t.input_border), 0.0)
     };
