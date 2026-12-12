@@ -937,6 +937,42 @@ pub fn check_row(ui: &mut egui::Ui, label: &str, checked: bool, detail: Option<&
     resp
 }
 
+/// A gallery's group heading: the light 12 px label over a block of swatches ("Light", "Medium",
+/// "Dark", "Good, Bad and Neutral"). It carries the space above the block itself, so the first
+/// block in a gallery is not indented away from the popup's edge.
+pub fn gallery_section(ui: &mut egui::Ui, label: &str, first: bool) {
+    if !first {
+        ui.add_space(8.0);
+    }
+    let ink = Tokens::get(ui.ctx()).text_dim;
+    ui.label(egui::RichText::new(tr(ui, label)).size(12.0).strong().color(ink));
+    ui.add_space(3.0);
+}
+
+/// One swatch in a gallery: a table style, a cell style, a border preset. The cell keeps the size
+/// it is handed, paints its own content, and draws its own edge — a hairline when idle, the accent
+/// ring when hovered, the accent-soft ring when it is the value in force.
+///
+/// The size is exact on purpose. A gallery laid out by egui's grid asks for its content twice, and
+/// the headings painted in the first pass stay on screen where the second pass moved them.
+pub fn gallery_cell(ui: &mut egui::Ui, size: Vec2, label: &str, current: bool, draw: impl FnOnce(&egui::Ui, Rect)) -> Response {
+    let t = Tokens::get(ui.ctx());
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    draw(ui, rect);
+    // The swatch is the control: a style gallery is a list of named styles, and a screen reader (or
+    // a test) that cannot name them sees a block of colours.
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    let (stroke, pad) = if resp.hovered() {
+        (Stroke::new(2.0, t.accent), 1.0)
+    } else if current {
+        (Stroke::new(2.0, t.accent_soft), 1.0)
+    } else {
+        (Stroke::new(1.0, t.input_border), 0.0)
+    };
+    ui.painter().rect_stroke(rect.expand(pad), 2.0, stroke, StrokeKind::Outside);
+    resp
+}
+
 /// The rule between two groups of rows: as tall as a row, its hairline inset to the labels' block
 /// (never edge to edge), with the breathing room either side the row height gives it.
 pub fn menu_separator(ui: &mut egui::Ui, width: f32) {

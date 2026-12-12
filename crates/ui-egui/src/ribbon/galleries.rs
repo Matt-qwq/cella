@@ -1,38 +1,53 @@
+//! The style galleries: table styles, cell styles, and the swatch painting they share.
+//!
+//! A gallery is a block of fixed swatches under a light group heading (Light / Medium / Dark,
+//! Good-Bad-Neutral / Data and Model / …). Each block is laid out as exact-size cells in rows of
+//! a fixed count — never as an `egui::Grid`, which measures its content twice and leaves the
+//! headings of the first pass painted where the second pass no longer wants them.
+
 use super::controls::act;
 
-use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Color32, Rect, Stroke, Ui, Vec2, pos2, vec2};
 use serde_json::json;
 
 use crate::SheetApp;
 use crate::theme;
-use crate::widgets::tr;
+use crate::widgets::{self, tr};
+
+/// A table-style swatch: as wide as a table's header and three rows, as tall as the five rows the
+/// preview paints.
+const TABLE_SWATCH: Vec2 = vec2(56.0, 40.0);
+/// A cell-style swatch: the width of "40% - Accent1" at 10 px, the height of one row.
+const CELL_SWATCH: Vec2 = vec2(84.0, 24.0);
+/// The gaps between swatches, both ways. Small: the swatches are the gallery, not the gaps.
+const GAP: f32 = 4.0;
 
 /// A gallery of table styles drawn as mini tables.
 pub(super) fn table_gallery(app: &mut SheetApp, ui: &mut Ui, cmd: &str) {
-    ui.set_width(430.0);
+    const COLS: usize = 7;
+    ui.set_width(COLS as f32 * (TABLE_SWATCH.x + GAP));
     let Some(wb) = app.session.active().map(|d| d.wb.clone()) else { return };
-    for (fam, n) in [("Light", 21u32), ("Medium", 28), ("Dark", 11)] {
-        ui.label(egui::RichText::new(tr(ui, fam)).strong());
-        egui::Grid::new(("tg", fam)).spacing(vec2(4.0, 4.0)).show(ui, |ui| {
-            for i in 1..=n {
-                let name = format!("TableStyle{fam}{i}");
-                let (r, resp) = ui.allocate_exact_size(vec2(54.0, 38.0), Sense::click());
-                paint_table_swatch(ui, r, &wb, &name);
-                if resp.hovered() {
-                    ui.painter().rect_stroke(r.expand(1.5), 2.0, Stroke::new(2.0, Color32::from_rgb(0xE8, 0x7D, 0x2B)), StrokeKind::Outside);
+    for (k, (fam, n)) in [("Light", 21u32), ("Medium", 28), ("Dark", 11)].into_iter().enumerate() {
+        widgets::gallery_section(ui, fam, k == 0);
+        for start in (1..=n).step_by(COLS) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+                for i in start..=(start + COLS as u32 - 1).min(n) {
+                    let name = format!("TableStyle{fam}{i}");
+                    let resp = widgets::gallery_cell(ui, TABLE_SWATCH, &name, false, |ui, r| paint_table_swatch(ui, r, &wb, &name));
+                    if resp.on_hover_text(&name).clicked() {
+                        act(app, cmd, json!({"style": name}));
+                        ui.close();
+                    }
                 }
-                if resp.on_hover_text(&name).clicked() {
-                    act(app, cmd, json!({"style": name}));
-                    ui.close();
-                }
-                if i % 7 == 0 {
-                    ui.end_row();
-                }
-            }
-        });
+            });
+            ui.add_space(GAP);
+        }
     }
 }
 
+/// The five-row preview inside a table-style swatch: the header band, alternating body rows, and
+/// three short dashes a row where the text would be.
 pub(super) fn paint_table_swatch(ui: &Ui, r: Rect, wb: &cella_engine::model::Workbook, style: &str) {
     let lk = cella_engine::tables::look(style);
     let res = |c: Option<cella_engine::model::Color>| c.and_then(|c| c.resolve(&wb.theme)).map(theme::color32);
@@ -55,17 +70,19 @@ pub(super) fn paint_table_swatch(ui: &Ui, r: Rect, wb: &cella_engine::model::Wor
         if let Some(l) = res(lk.line) {
             p.line_segment([rr.left_bottom(), rr.right_bottom()], Stroke::new(1.0, l));
         }
+        // The dashes stand in for the text: brighter in the header, where the style's font colour
+        // is the thing being shown.
+        let dash = if i == 0 { res(Some(lk.header_font)).unwrap_or(Color32::BLACK) } else { Color32::from_gray(165) };
         for k in 0..3 {
             let x = rr.left() + 4.0 + k as f32 * (r.width() - 8.0) / 3.0;
-            let col = if i == 0 { res(Some(lk.header_font)).unwrap_or(Color32::BLACK) } else { Color32::from_gray(120) };
-            p.line_segment([pos2(x, rr.center().y), pos2(x + 10.0, rr.center().y)], Stroke::new(1.0, col));
+            p.line_segment([pos2(x, rr.center().y), pos2(x + 9.0, rr.center().y)], Stroke::new(1.0, dash));
         }
     }
-    p.rect_stroke(r, 0.0, Stroke::new(1.0, Color32::from_gray(210)), StrokeKind::Inside);
 }
 
 pub(super) fn cell_style_gallery(app: &mut SheetApp, ui: &mut Ui) {
-    ui.set_width(520.0);
+    const COLS: usize = 6;
+    ui.set_width(COLS as f32 * (CELL_SWATCH.x + GAP));
     let Some(wb) = app.session.active().map(|d| d.wb.clone()) else { return };
     let groups: &[(&str, &[&str])] = &[
         ("Good, Bad and Neutral", &["Normal", "Bad", "Good", "Neutral"]),
@@ -102,48 +119,48 @@ pub(super) fn cell_style_gallery(app: &mut SheetApp, ui: &mut Ui) {
         ),
         ("Number Format", &["Comma", "Comma [0]", "Currency", "Currency [0]", "Percent"]),
     ];
-    for (g, names) in groups {
-        ui.label(egui::RichText::new(tr(ui, g)).strong());
-        egui::Grid::new(("csg", *g)).spacing(vec2(4.0, 4.0)).show(ui, |ui| {
-            for (i, n) in names.iter().enumerate() {
-                let st = cella_engine::cmd::format::builtin_cell_style(n, &wb.theme).unwrap_or_default();
-                let (r, resp) = ui.allocate_exact_size(vec2(82.0, 24.0), Sense::click());
-                let fill = st
-                    .fill
-                    .fg
-                    .resolve(&wb.theme)
-                    .filter(|_| st.fill.pattern != cella_engine::model::PatternType::None)
-                    .map(theme::color32)
-                    .unwrap_or(Color32::WHITE);
-                ui.painter().rect_filled(r, 0.0, fill);
-                ui.painter().rect_stroke(r, 0.0, Stroke::new(1.0, Color32::from_gray(210)), StrokeKind::Inside);
-                if !st.borders.bottom.is_none() {
-                    let c = st.borders.bottom.color.resolve(&wb.theme).map(theme::color32).unwrap_or(Color32::BLACK);
-                    ui.painter().line_segment(
-                        [r.left_bottom() + vec2(0.0, -1.5), r.right_bottom() + vec2(0.0, -1.5)],
-                        Stroke::new(st.borders.bottom.style.width(), c),
-                    );
+    for (k, (g, names)) in groups.iter().enumerate() {
+        widgets::gallery_section(ui, g, k == 0);
+        for start in (0..names.len()).step_by(COLS) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+                for n in &names[start..(start + COLS).min(names.len())] {
+                    let st = cella_engine::cmd::format::builtin_cell_style(n, &wb.theme).unwrap_or_default();
+                    let resp = widgets::gallery_cell(ui, CELL_SWATCH, n, false, |ui, r| paint_cell_swatch(ui, r, &wb, n, &st));
+                    if resp.on_hover_text(tr(ui, n)).clicked() {
+                        act(app, "home.cellStyle", json!({"name": n}));
+                        ui.close();
+                    }
                 }
-                let col = st.font.color.resolve(&wb.theme).map(theme::color32).unwrap_or(Color32::BLACK);
-                let fam = theme::cell_family(&st.font.name, st.font.bold, st.font.italic);
-                ui.painter().text(
-                    r.left_center() + vec2(4.0, 0.0),
-                    Align2::LEFT_CENTER,
-                    tr(ui, n),
-                    egui::FontId::new((st.font.size).clamp(10.0, 15.0), fam),
-                    col,
-                );
-                if resp.hovered() {
-                    ui.painter().rect_stroke(r.expand(1.5), 2.0, Stroke::new(2.0, Color32::from_rgb(0xE8, 0x7D, 0x2B)), StrokeKind::Outside);
-                }
-                if resp.clicked() {
-                    act(app, "home.cellStyle", json!({"name": n}));
-                    ui.close();
-                }
-                if (i + 1) % 6 == 0 {
-                    ui.end_row();
-                }
-            }
-        });
+            });
+            ui.add_space(GAP);
+        }
     }
+}
+
+/// One cell-style swatch: the style's fill, its bottom rule, and its name in the style's own font,
+/// colour and size — the light styles stay light, the accent 60 % ones stay legible on their fill.
+pub(super) fn paint_cell_swatch(ui: &Ui, r: Rect, wb: &cella_engine::model::Workbook, name: &str, st: &cella_engine::model::Style) {
+    let p = ui.painter();
+    let fill = st
+        .fill
+        .fg
+        .resolve(&wb.theme)
+        .filter(|_| st.fill.pattern != cella_engine::model::PatternType::None)
+        .map(theme::color32)
+        .unwrap_or(Color32::WHITE);
+    p.rect_filled(r, 0.0, fill);
+    if !st.borders.bottom.is_none() {
+        let c = st.borders.bottom.color.resolve(&wb.theme).map(theme::color32).unwrap_or(Color32::BLACK);
+        p.line_segment([r.left_bottom() + vec2(0.0, -1.5), r.right_bottom() + vec2(0.0, -1.5)], Stroke::new(st.borders.bottom.style.width(), c));
+    }
+    let col = st.font.color.resolve(&wb.theme).map(theme::color32).unwrap_or(Color32::BLACK);
+    let fam = theme::cell_family(&st.font.name, st.font.bold, st.font.italic);
+    p.with_clip_rect(r.shrink2(vec2(3.0, 0.0))).text(
+        r.left_center() + vec2(5.0, 0.0),
+        Align2::LEFT_CENTER,
+        tr(ui, name),
+        egui::FontId::new((st.font.size).clamp(10.0, 15.0), fam),
+        col,
+    );
 }
