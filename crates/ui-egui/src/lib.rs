@@ -2020,7 +2020,7 @@ impl SheetApp {
         widgets::message_box(self, &ctx);
         widgets::toast(self, &ctx);
         control::issue_screenshots(self, &ctx);
-        control::collect_screenshots(self, &ctx);
+        control::collect_screenshots(self);
         // The app's own window carries the document (and window) it shows in its title bar.
         if let Some(w) = window {
             let edited = i18n::current(&ctx).tr(" — Edited");

@@ -60,7 +60,7 @@ fn dialog_values(h: &Harness) -> Json {
 /// The dialog's text field: the only one inside the window (the grid's name box and formula bar
 /// sit outside it).
 fn dialog_field(h: &Harness) -> egui::Rect {
-    let area = h.ctx.memory(|m| m.area_rect(egui::Id::new("dialog").with("moveChart"))).expect("the Move Chart dialog is open");
+    let area = h.ctx.memory(|m| m.area_rect(egui::Id::unique("dialog").with("moveChart"))).expect("the Move Chart dialog is open");
     h.get_all_by_role(Role::TextInput).map(|n| n.rect()).find(|r| area.contains(r.center())).expect("the name field")
 }
 

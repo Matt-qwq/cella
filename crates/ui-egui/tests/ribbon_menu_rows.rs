@@ -261,7 +261,8 @@ fn the_current_combo_row_keeps_the_body_ink_in_every_theme() {
 
         // Font Size: the list behind the box's arrow.
         let mut h = themed(name);
-        h.get_by_label("Font Size").click();
+        // The field and its arrow share the name: pick the arrow.
+        h.get_by_role_and_label(Role::Button, "Font Size").click();
         h.run_steps(4);
         let rect = menu_row(&h, "11");
         let texts = popup_texts(&h, &closed, rect);

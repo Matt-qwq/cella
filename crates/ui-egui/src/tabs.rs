@@ -164,7 +164,7 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                     app.run_or_alert("sheet.next", json!({}));
                 }
                 let all = crate::widgets::icon_button(ui, Icon::SheetList, t.text_dim, app.ui.language.tr("All sheets"), vec2(24.0, 24.0));
-                all.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, app.ui.language.tr("All sheets")));
+                all.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, app.ui.language.tr("All sheets")));
                 let items = app.session.active().map(|d| navigator_items(&d.wb.sheets)).unwrap_or_default();
                 let active = app.session.active().map(|d| d.wb.active_sheet.to_string()).unwrap_or_default();
                 let rows: Vec<(&str, String)> = items.iter().map(|(i, name)| (i.as_str(), name.clone())).collect();
@@ -194,8 +194,8 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
             let tabs_width = (ui.available_width() * 0.6).max(100.0);
             // Reveal the selected sheet after navigation or layout changes, but
             // allow browsing other tabs without snapping back on every frame.
-            let reveal_key = egui::Id::new((d.uid, d.wb.active_sheet, &sheets, tabs_width.to_bits()));
-            let reveal_id = ui.id().with("worksheet_tabs_reveal");
+            let reveal_key = egui::Id::unique((d.uid, d.wb.active_sheet, &sheets, tabs_width.to_bits()));
+            let reveal_id = ui.scope_id().with("worksheet_tabs_reveal");
             let reveal_active = ui.ctx().data_mut(|data| {
                 let changed = data.get_temp::<egui::Id>(reveal_id) != Some(reveal_key);
                 data.insert_temp(reveal_id, reveal_key);
@@ -244,11 +244,11 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                 // the surface drawn (not a point above it that has no tab).
                                 let surface = Rect::from_min_max(pos2(r.left(), r.top() - 2.0), r.max);
                                 let grouped = app.grid.sheet_group.contains(&i);
-                                let resp = ui.interact(surface, ui.id().with(("sheet_tab", i)), Sense::click_and_drag());
+                                let resp = ui.interact(surface, ui.scope_id().with(("sheet_tab", i)), Sense::click_and_drag());
                                 // The tab's name is what a screen reader reads for it; a chart
                                 // sheet says so, as its glyph does on screen.
                                 let label = if chart_sheet { format!("{}, {}", name, app.ui.language.tr("Chart sheet")) } else { name.clone() };
-                                resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
+                                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
                                 if active && reveal_active {
                                     resp.scroll_to_me(None);
                                 }
@@ -567,6 +567,9 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                     ui.add_space(6.0);
                     let mut z = zoom as f32;
                     let slider = ui.add(egui::Slider::new(&mut z, 10.0..=400.0).show_value(false).logarithmic(true));
+                    let name = crate::widgets::tr(ui, "Zoom");
+                    let enabled = ui.is_enabled();
+                    slider.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, enabled, name));
                     if slider.changed() {
                         let _ = app.session.run("view.zoom", json!({"percent": z.round()}));
                     }
@@ -666,7 +669,7 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                         }
                         if let Some(rect) = figures {
                             let target = rect.expand2(vec2(5.0, 2.0));
-                            let resp = ui.interact(target, ui.id().with("status_stats"), egui::Sense::click());
+                            let resp = ui.interact(target, ui.scope_id().with("status_stats"), egui::Sense::click());
                             resp.context_menu(|ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 const NAMES: &[&str] = &["Sum", "Average", "Count", "Numerical Count", "Min", "Max"];

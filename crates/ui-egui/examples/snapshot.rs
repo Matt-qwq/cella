@@ -247,7 +247,7 @@ fn main() {
         egui_kittest::Harness::builder().with_size(egui::vec2(size.0, size.1)).with_pixels_per_point(scale).with_max_steps(12).wgpu().build_ui_state(
             move |ui, app: &mut SheetApp| {
                 if let Some(tab) = filter_tab {
-                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("filter_tab", 0u32)), tab));
+                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("filter_tab", 0u32)), tab));
                 }
                 let ctx = ui.ctx().clone();
                 app.logic(&ctx);

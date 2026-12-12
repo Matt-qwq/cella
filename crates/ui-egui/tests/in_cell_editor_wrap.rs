@@ -31,7 +31,7 @@ fn editor_rect(wrap: bool) -> Rect {
     frames(&ctx, &mut app);
     app.begin_edit(Some(TEXT.into()), false);
     frames(&ctx, &mut app);
-    ctx.read_response(Id::new("cella.cell_editor")).expect("the in-cell editor is shown").rect
+    ctx.read_response(Id::unique("cella.cell_editor")).expect("the in-cell editor is shown").rect
 }
 
 #[test]
@@ -54,7 +54,7 @@ fn a_short_wrap_text_edit_stays_one_line_tall() {
     frames(&ctx, &mut app);
     app.begin_edit(Some("short".into()), false);
     frames(&ctx, &mut app);
-    let field = ctx.read_response(Id::new("cella.cell_editor")).expect("the in-cell editor is shown").rect;
+    let field = ctx.read_response(Id::unique("cella.cell_editor")).expect("the in-cell editor is shown").rect;
     assert!(field.height() < 30.0, "a one-line edit doesn't reach over the rows below: {field:?}");
 }
 
@@ -72,7 +72,7 @@ fn the_editor_measures_the_text_at_the_fields_wrap_width() {
     frames(&ctx, &mut app);
     app.begin_edit(Some(TEXT.into()), false);
     frames(&ctx, &mut app);
-    let field = ctx.read_response(Id::new("cella.cell_editor")).expect("the in-cell editor is shown").rect;
+    let field = ctx.read_response(Id::unique("cella.cell_editor")).expect("the in-cell editor is shown").rect;
     let sheet = app.session.active().unwrap().wb.active().unwrap().clone();
     let st = app.session.active().unwrap().wb.styles.get(sheet.style_id(cella_engine::cell(0, 0))).clone();
     // The grid draws at its zoom: the cell is the field plus the 2 px inset a side, the font scales.
@@ -97,10 +97,14 @@ fn an_unwrapped_multiline_edit_shows_every_line() {
         frames(&ctx, &mut app);
         app.begin_edit(Some(text.into()), false);
         frames(&ctx, &mut app);
-        ctx.read_response(Id::new("cella.cell_editor")).expect("the in-cell editor is shown").rect
+        ctx.read_response(Id::unique("cella.cell_editor")).expect("the in-cell editor is shown").rect
     };
     let one = field("one").height();
     let three = field("one\ntwo\nthree").height();
-    assert!(three > 2.5 * one, "three lines are shown: {three} vs one line {one}");
+    let six = field("1\n2\n3\n4\n5\n6").height();
+    // A one-line field keeps the minimum interaction height, so three lines are not three times
+    // it; the growth is linear in the number of lines, which the six-line field proves.
+    assert!(three > 2.4 * one, "three lines are shown: {three} vs one line {one}");
     assert!(three < 3.5 * one, "and no more rows are reserved: {three} vs one line {one}");
+    assert!((six - 2.0 * three).abs() <= 2.0 * one, "each extra line adds one row: {three} -> {six}");
 }

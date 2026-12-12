@@ -216,7 +216,7 @@ impl State {
 
 impl State {
     fn reset(&mut self) {
-        let [w, h] = self.image.size;
+        let [w, h] = self.image.resolution();
         self.image = egui::ColorImage::filled([w, h], Color32::TRANSPARENT);
         self.shelf = Shelf::default();
         self.patches.clear();
@@ -225,14 +225,14 @@ impl State {
     }
 
     fn grow(&mut self) -> bool {
-        let [w, h] = self.image.size;
+        let [w, h] = self.image.resolution();
         if h >= ATLAS_MAX_HEIGHT {
             return false;
         }
         let next = (h * 2).min(ATLAS_MAX_HEIGHT);
         let mut image = egui::ColorImage::filled([w, next], Color32::TRANSPARENT);
-        let copy = (w * h).min(image.pixels.len());
-        if let (Some(dst), Some(src)) = (image.pixels.get_mut(..copy), self.image.pixels.get(..copy)) {
+        let copy = (w * h).min(image.pixels().len());
+        if let (Some(dst), Some(src)) = (image.pixels_mut().get_mut(..copy), self.image.pixels().get(..copy)) {
             dst.copy_from_slice(src);
         }
         self.image = image;
@@ -289,7 +289,7 @@ impl LcdText {
     /// What the atlas holds right now.
     pub fn stats(&self) -> Stats {
         let state = self.lock();
-        let [w, h] = state.image.size;
+        let [w, h] = state.image.resolution();
         let used = state.patches.values().map(|p| usize::from(p.w) * usize::from(p.h)).sum();
         Stats { patches: state.patches.len(), used, texels: w * h, bytes: w * h * 4, ..state.stats }
     }
@@ -475,7 +475,7 @@ impl LcdText {
     /// The atlas pixels, for tests only.
     #[cfg(test)]
     fn atlas_pixels(&self) -> Vec<Color32> {
-        self.lock().image.pixels.clone()
+        self.lock().image.pixels().to_vec()
     }
 }
 
@@ -581,7 +581,7 @@ fn composite(cov: &[[u8; PHASES]], fg: [u8; 3], bg: [u8; 3], transfer: FontColor
 
 /// Add one patch as a unit-texel quad: `mesh`'s texture must be the atlas `image`.
 fn push_quad(mesh: &mut Mesh, image: &egui::ColorImage, patch: Patch, quad: egui::Rect) {
-    let [w, h] = image.size;
+    let [w, h] = image.resolution();
     if w == 0 || h == 0 {
         return;
     }
@@ -667,7 +667,7 @@ impl State {
     fn pack(&mut self, coverage: &Coverage, key: PatchKey) -> Option<Patch> {
         let pixels = composite(&coverage.cov, key.fg, key.bg, transfer_of(key.transfer), strength());
         let (w, h) = (usize::from(coverage.w), usize::from(coverage.h));
-        let [aw, ah] = self.image.size;
+        let [aw, ah] = self.image.resolution();
         let (x, y) = match self.shelf.alloc(w, h, aw, ah) {
             Some(at) => at,
             None => {
@@ -675,7 +675,7 @@ impl State {
                     self.full = true;
                     return None;
                 }
-                let [aw, ah] = self.image.size;
+                let [aw, ah] = self.image.resolution();
                 self.shelf.alloc(w, h, aw, ah)?
             }
         };
@@ -684,7 +684,7 @@ impl State {
                 let from = row * w + col;
                 let Some(px) = pixels.get(from) else { continue };
                 let at = (y + row) * aw + x + col;
-                if let Some(slot) = self.image.pixels.get_mut(at) {
+                if let Some(slot) = self.image.pixels_mut().get_mut(at) {
                     *slot = *px;
                 }
             }

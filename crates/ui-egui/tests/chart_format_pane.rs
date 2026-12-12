@@ -74,7 +74,8 @@ fn select(h: &mut Harness, what: Selection) {
 
 /// Opens a collapsing section of the pane by its header.
 fn expand(h: &mut Harness, title: &str) {
-    h.get_by_role_and_label(Role::Button, title).click();
+    // A collapsing section is a disclosure triangle, not a button.
+    h.get_by_role_and_label(Role::DisclosureTriangle, title).click();
     h.run_steps(2);
 }
 

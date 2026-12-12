@@ -11,7 +11,7 @@ use crate::theme::{self, Tokens};
 pub(crate) fn preset_button(ui: &mut Ui, label: &str, preset: &str) -> Response {
     let label = crate::widgets::tr(ui, label);
     let response = ui.add(egui::Button::new("").frame(false).min_size(vec2(254.0, 26.0)));
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     let t = Tokens::get(ui.ctx());
     let rect = Rect::from_center_size(pos2(response.rect.left() + 16.0, response.rect.center().y), vec2(20.0, 16.0));
     let edges = [
@@ -59,7 +59,7 @@ pub(crate) fn sample(ui: &mut Ui, borders: &Borders, theme: &Theme) {
     // Translated outside the closure: a widget_info closure runs while egui holds the context lock,
     // so reading the frame's language in there would deadlock.
     let preview = crate::widgets::tr(ui, "Border preview");
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, preview));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, preview));
     let t = Tokens::get(ui.ctx());
     ui.painter().rect_filled(area, 4.0, t.grid_bg);
     ui.painter().rect_stroke(area, 4.0, Stroke::new(1.0, t.input_border), StrokeKind::Inside);

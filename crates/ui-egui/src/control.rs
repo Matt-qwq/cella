@@ -73,6 +73,8 @@ pub struct Shots {
     token: u64,
     queued: Vec<(u64, f64, u32)>,
     pending: Vec<(u64, Option<String>, Sender<ControlResponse>, f64)>,
+    /// Frames the integration has already read, and the token each one answers.
+    inbox: std::sync::Arc<std::sync::Mutex<Vec<(u64, std::sync::Arc<egui::ColorImage>)>>>,
 }
 
 fn ok(v: Json) -> Outcome {
@@ -518,10 +520,17 @@ pub fn poll(app: &mut SheetApp, ctx: &egui::Context) {
 
 pub fn issue_screenshots(app: &mut SheetApp, ctx: &egui::Context) {
     let now = crate::now_ms();
+    let inbox = app.shots.inbox.clone();
     app.shots.queued.retain_mut(|(token, at, frames)| {
         *frames += 1;
         if now >= *at && *frames >= 3 {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::new(*token)));
+            // The integration reads the pixels and hands them back through this callback; there
+            // is no event to carry a token any more, so the token rides in the closure.
+            let token = *token;
+            let inbox = inbox.clone();
+            ctx.request_screenshot(move |image| {
+                inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((token, image));
+            });
             false
         } else {
             true
@@ -532,23 +541,13 @@ pub fn issue_screenshots(app: &mut SheetApp, ctx: &egui::Context) {
     }
 }
 
-pub fn collect_screenshots(app: &mut SheetApp, ctx: &egui::Context) {
+pub fn collect_screenshots(app: &mut SheetApp) {
     if app.shots.pending.is_empty() {
         return;
     }
-    let events: Vec<(u64, std::sync::Arc<egui::ColorImage>)> = ctx.input(|i| {
-        i.raw
-            .events
-            .iter()
-            .filter_map(|e| match e {
-                egui::Event::Screenshot { user_data, image, .. } => {
-                    let token = user_data.data.as_ref().and_then(|d| d.downcast_ref::<u64>()).copied()?;
-                    Some((token, image.clone()))
-                }
-                _ => None,
-            })
-            .collect()
-    });
+    // The pixels arrive through the callback `issue_screenshots` registered.
+    let events: Vec<(u64, std::sync::Arc<egui::ColorImage>)> =
+        std::mem::take(&mut *app.shots.inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
     for (token, image) in events {
         if let Some(i) = app.shots.pending.iter().position(|(t, ..)| *t == token) {
             let (_, path, reply, _) = app.shots.pending.remove(i);
@@ -567,9 +566,9 @@ pub fn collect_screenshots(app: &mut SheetApp, ctx: &egui::Context) {
 
 /// Encodes a screenshot as PNG to `path`, or returns it as base64.
 pub fn save_image(image: &egui::ColorImage, path: Option<&str>) -> Json {
-    let [w, h] = image.size;
+    let [w, h] = image.resolution();
     let mut rgba = Vec::with_capacity(w * h * 4);
-    for p in &image.pixels {
+    for p in image.pixels() {
         rgba.extend_from_slice(&p.to_array());
     }
     let Some(img) = image::RgbaImage::from_raw(w as u32, h as u32, rgba) else { return json!({"ok": false, "error": "bad image"}) };

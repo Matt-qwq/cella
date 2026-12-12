@@ -226,7 +226,7 @@ impl Tokens {
 /// The egui-memory key the app sets each frame and [`Tokens::get`] reads: the app owns the
 /// preference, the palette lookups (which only get a context) follow it.
 fn high_contrast_key() -> egui::Id {
-    egui::Id::new("cella.high_contrast")
+    egui::Id::unique("cella.high_contrast")
 }
 
 /// Whether the app asked for the high-contrast palette this frame.
@@ -453,7 +453,7 @@ fn font_file(path: &str, index: u32) -> Option<&'static [u8]> {
 /// Last line of defence before [`FontDefinitions`] reach egui: drops every face epaint could not
 /// parse (and its key from every family), so a bad font costs a fallback, never a crash.
 pub(crate) fn drop_unparseable_fonts(fonts: &mut FontDefinitions) {
-    let bad: Vec<String> = fonts.font_data.iter().filter(|(_, fd)| !font_parses(&fd.font, fd.index)).map(|(k, _)| k.clone()).collect();
+    let bad: Vec<String> = fonts.font_data.iter().filter(|(_, fd)| !font_parses((*fd.font).as_ref(), fd.index)).map(|(k, _)| k.clone()).collect();
     for key in &bad {
         log::warn!("dropping font {key:?}: egui can't parse it");
         fonts.font_data.remove(key);
@@ -1456,7 +1456,7 @@ mod tests {
                 fallback_faces(HanOrder::of(language)).into_iter().filter_map(|(k, _)| fonts.font_data.get(k)).collect();
             for (i, a) in present.iter().enumerate() {
                 for b in present.iter().skip(i + 1) {
-                    assert!(a.font != b.font, "the same font file is loaded for two fallback scripts");
+                    assert!(a.font.as_ref().as_ref() != b.font.as_ref().as_ref(), "the same font file is loaded for two fallback scripts");
                 }
             }
         }
@@ -1528,7 +1528,7 @@ mod tests {
     fn unparseable_font_files_are_rejected_not_fatal() {
         // #226: epaint panics in `set_fonts` on a face it can't parse ("An offset was out of
         // bounds"). Garbage, a truncated real font and a bad collection index must all be refused.
-        let real = FontDefinitions::default().font_data.values().next().map(|fd| fd.font.to_vec()).unwrap_or_default();
+        let real = FontDefinitions::default().font_data.values().next().map(|fd| (*fd.font).as_ref().to_vec()).unwrap_or_default();
         assert!(font_parses(&real, 0), "egui's own font must parse");
         assert!(!font_parses(b"", 0));
         assert!(!font_parses(&[0xAB; 64], 0));
@@ -1560,13 +1560,13 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let bad = dir.join("broken.ttf");
         let good = dir.join("good.ttf");
-        let real = FontDefinitions::default().font_data.values().next().map(|fd| fd.font.to_vec()).unwrap_or_default();
+        let real = FontDefinitions::default().font_data.values().next().map(|fd| (*fd.font).as_ref().to_vec()).unwrap_or_default();
         let _ = std::fs::write(&bad, real.get(..40).unwrap_or_default());
         let _ = std::fs::write(&good, &real);
         let (bad_s, good_s) = (bad.to_string_lossy().into_owned(), good.to_string_lossy().into_owned());
         assert!(try_load(&[(bad_s.as_str(), 0)]).is_none());
         let loaded = try_load(&[(bad_s.as_str(), 0), (good_s.as_str(), 0)]);
-        assert_eq!(loaded.map(|fd| fd.font.len()), Some(real.len()));
+        assert_eq!(loaded.map(|fd| (*fd.font).as_ref().len()), Some(real.len()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1580,11 +1580,9 @@ mod tests {
         let first = try_load(&[(p.as_str(), 0)]).unwrap();
         std::fs::remove_file(&path).unwrap();
         let second = try_load(&[(p.as_str(), 0)]).expect("kept from the first read");
-        let (std::borrow::Cow::Borrowed(a), std::borrow::Cow::Borrowed(b)) = (&first.font, &second.font) else {
-            panic!("interface font bytes must be borrowed, so egui shares them instead of copying");
-        };
-        assert!(std::ptr::eq(*a, *b));
-        assert_eq!(*a, epaint_default_fonts::UBUNTU_LIGHT);
+        let (a, b) = ((*first.font).as_ref(), (*second.font).as_ref());
+        assert!(std::ptr::eq(a, b), "interface font bytes are shared, so egui does not copy them a second time");
+        assert_eq!(a, epaint_default_fonts::UBUNTU_LIGHT);
         assert!(try_load(&[(p.as_str(), 3)]).is_none(), "a face the kept file doesn't have is still refused");
     }
 
@@ -1718,7 +1716,7 @@ mod tests {
 #[test]
 fn the_font_set_stays_inside_its_budget() {
     let fonts = crate::theme::font_definitions();
-    let total: usize = fonts.font_data.values().map(|f| f.font.len()).sum();
+    let total: usize = fonts.font_data.values().map(|f| (*f.font).as_ref().len()).sum();
     assert!(fonts.font_data.len() <= 20, "one face per role and script: {}", fonts.font_data.len());
     assert!(total <= 70_000_000, "the default font set is {} MB, budget 70", total / 1_000_000);
     // The Latin faces are small; the script fallbacks are what the budget is about.
@@ -1726,7 +1724,7 @@ fn the_font_set_stays_inside_its_budget() {
         .font_data
         .iter()
         .filter(|(name, _)| !name.starts_with("sys-cjk") && **name != "sys-devanagari" && **name != "sys-hebrew" && **name != "sys-thai")
-        .map(|(_, f)| f.font.len())
+        .map(|(_, f)| (*f.font).as_ref().len())
         .sum();
     assert!(latin < 15_000_000, "the Latin set is {} MB", latin / 1_000_000);
 }

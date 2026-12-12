@@ -18,7 +18,7 @@ pub struct EditState {
 }
 
 pub(crate) fn editor_id() -> egui::Id {
-    egui::Id::new("cella.text_box_editor")
+    egui::Id::unique("cella.text_box_editor")
 }
 
 impl SheetApp {

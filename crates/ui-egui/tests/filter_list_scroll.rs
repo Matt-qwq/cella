@@ -54,6 +54,7 @@ fn filter_list_scrolls_with_the_pointer_right_of_the_values() {
         delta: vec2(0.0, -3.0),
         phase: TouchPhase::Move,
         modifiers: Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
     });
     h.run_steps(20);
     let now = h.query_by_label("ITEM-001").map(|n| n.rect().top());

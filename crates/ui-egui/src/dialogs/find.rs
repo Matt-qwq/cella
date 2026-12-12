@@ -139,7 +139,12 @@ pub(super) fn go_to(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confi
     let mut r = d.values.get("reference").and_then(Json::as_str).unwrap_or("").to_string();
     ui.horizontal(|ui| {
         ui.label(crate::widgets::tr(ui, "Reference:"));
-        ui.text_edit_singleline(&mut r).request_focus();
+        let resp = ui.text_edit_singleline(&mut r);
+        resp.request_focus();
+        // The label beside a field is not the field's accessible name.
+        let name = crate::widgets::tr(ui, "Reference:");
+        let enabled = ui.is_enabled();
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, name));
     });
     d.values.insert("reference".into(), json!(r.clone()));
     if ui.button(crate::widgets::tr(ui, "Special…")).clicked() {

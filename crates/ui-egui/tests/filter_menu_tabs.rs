@@ -52,7 +52,7 @@ fn the_text_tab_filters_the_column_by_a_contains_condition() {
     h.run_steps(2);
     // The condition's value lives in the menu's own state; set it the way a keystroke would, then
     // press OK.
-    h.ctx.data_mut(|d| d.insert_temp(egui::Id::new(("filter_cond_a", 0u32)), "a".to_string()));
+    h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("filter_cond_a", 0u32)), "a".to_string()));
     h.run_steps(2);
     h.get_by_label("OK").click();
     h.run_steps(4);

@@ -115,6 +115,7 @@ fn manual_wheel_and_trackpad_browsing_does_not_change_selection_or_snap_back() {
                 phase: egui::TouchPhase::Start,
                 delta: vec2(0.0, 0.0),
                 modifiers: Modifiers::NONE,
+                source: egui::MouseWheelSource::Wheel,
             },
         ]);
         h.step();
@@ -123,6 +124,7 @@ fn manual_wheel_and_trackpad_browsing_does_not_change_selection_or_snap_back() {
             phase: egui::TouchPhase::Move,
             delta,
             modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
         });
         h.step();
         h.input_mut().events.push(Event::MouseWheel {
@@ -130,6 +132,7 @@ fn manual_wheel_and_trackpad_browsing_does_not_change_selection_or_snap_back() {
             phase: egui::TouchPhase::End,
             delta: vec2(0.0, 0.0),
             modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
         });
         h.run_steps(40);
         assert!(!tab(&h, "Tab00").is_some_and(|(r, c)| c.contains_rect(r)), "gesture should browse away from the selected tab: {delta:?}");

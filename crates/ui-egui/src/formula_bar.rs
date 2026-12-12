@@ -42,7 +42,7 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
                 ui.painter().rect_filled(field, 4.0, t.input_bg);
                 ui.painter().rect_stroke(field, 4.0, Stroke::new(1.0, t.input_border), StrokeKind::Inside);
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field.shrink2(vec2(6.0, 2.0))));
-                let id = egui::Id::new("cella.formula_bar");
+                let id = egui::Id::unique("cella.formula_bar");
                 let read_only = active_spill_anchor(app).is_some();
                 if app.editor.is_some() {
                     editor_widget(app, &mut child, id, theme::ui_font(13.0), expanded, field.width() - 12.0);
@@ -119,7 +119,7 @@ fn active_picture(app: &SheetApp) -> Option<String> {
 }
 
 fn name_box(app: &mut SheetApp, ui: &mut egui::Ui, t: &Tokens) {
-    let id = egui::Id::new("cella.name_box");
+    let id = egui::Id::unique("cella.name_box");
     let shown = app.name_box_text();
     let mut text = app.name_box.clone().unwrap_or(shown.clone());
     let rect = Rect::from_min_size(ui.cursor().min, vec2(118.0, 22.0));
@@ -127,6 +127,11 @@ fn name_box(app: &mut SheetApp, ui: &mut egui::Ui, t: &Tokens) {
     ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.0, t.input_border), StrokeKind::Inside);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(rect.min + vec2(6.0, 2.0), vec2(96.0, 18.0))));
     let resp = child.add(TextEdit::singleline(&mut text).id(id).frame(egui::Frame::NONE).font(theme::ui_font(13.0)).desired_width(96.0));
+    // A field with no name is a field a screen reader cannot announce (egui's own kittest checks
+    // this since 0.37).
+    let name = crate::widgets::tr(ui, "Name Box");
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, name));
     if resp.gained_focus() {
         app.name_box = Some(shown.clone());
     }
@@ -192,7 +197,7 @@ fn entry_shrank(chars_before: usize, text: &str) -> bool {
 /// The text editor used in the cell and in the formula bar (they share `app.editor`).
 pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: FontId, multiline: bool, width: f32) {
     let Some(mut ed) = app.editor.take() else { return };
-    let mine = ed.from_formula_bar == (id == egui::Id::new("cella.formula_bar"));
+    let mine = ed.from_formula_bar == (id == egui::Id::unique("cella.formula_bar"));
     // Keys the editor handles itself (before the TextEdit sees them), only where it has focus.
     let focused = ui.ctx().memory(|m| m.focused());
     let has_focus = focused == Some(id) || (mine && (ed.request_focus || focused.is_none()));
@@ -205,7 +210,7 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
     // drawn here from the same engine the grid paints cells with. Text the shaper cannot reorder
     // (Latin, Cyrillic, CJK, a wrapped or multi-line cell) keeps egui's own editing untouched.
     let sheet_rtl = app.session.active().and_then(|d| d.wb.sheet(ed.sheet)).is_some_and(|s| s.right_to_left);
-    let in_cell = id == egui::Id::new("cella.cell_editor");
+    let in_cell = id == egui::Id::unique("cella.cell_editor");
     let cell_text_color = if in_cell { Color32::BLACK } else { Tokens::get(ui.ctx()).text };
     let direction = crate::text::base_direction(&ed.text, sheet_rtl);
     let engine = std::sync::Arc::clone(&app.text);
@@ -374,7 +379,7 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
     // The text widget.
     let refs = formula_refs(&ed.text);
     let text_color = Tokens::get(ui.ctx()).text;
-    let in_cell = id == egui::Id::new("cella.cell_editor");
+    let in_cell = id == egui::Id::unique("cella.cell_editor");
     let cell_text_color = if in_cell { Color32::BLACK } else { text_color };
     let font2 = font.clone();
     let glyph_color = if visual { Color32::TRANSPARENT } else { cell_text_color };
@@ -430,7 +435,7 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
         store_cursor = true;
     } else if resp.clicked() || resp.gained_focus() {
         // Clicking into the other editor moves editing there.
-        ed.from_formula_bar = id == egui::Id::new("cella.formula_bar");
+        ed.from_formula_bar = id == egui::Id::unique("cella.formula_bar");
         ed.enter_mode = false;
         app.session.mode = cella_engine::Mode::Edit;
     }

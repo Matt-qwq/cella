@@ -50,7 +50,8 @@ fn picture(h: &Harness, id: u32) -> Image {
 
 /// Opens a collapsing section of the pane by its header.
 fn expand(h: &mut Harness, title: &str) {
-    h.get_by_role_and_label(Role::Button, title).click();
+    // A collapsing section is a disclosure triangle to assistive tech, not a button.
+    h.get_by_role_and_label(Role::DisclosureTriangle, title).click();
     h.run_steps(2);
 }
 
@@ -74,7 +75,7 @@ fn tick(h: &mut Harness, label: &str) {
 }
 
 fn header(h: &Harness, title: &str) -> bool {
-    h.query_by_role_and_label(Role::Button, title).is_some()
+    h.query_by_role_and_label(Role::DisclosureTriangle, title).is_some()
 }
 
 /// Every field the pane draws on its right-hand side, top to bottom.

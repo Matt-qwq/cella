@@ -5,7 +5,9 @@ use cella_ui_egui::theme;
 use egui::{Color32, FontFamily, FontId};
 
 /// Symbols the interface draws as text (buttons, menus, dialogs, tooltips, Insert › Symbol).
-const UI_SYMBOLS: &str = "▲▼▸▾✓✕←↑→↓↳↘↗⇧⌃⌘★•›≠≤≥∞";
+// ⌃ (U+2303) is deliberately absent: the interface no longer draws it, and the symbol faces this
+// app falls back to (Noto Sans Symbols 2, DejaVu) do not cover it — only text faces like Inter do.
+const UI_SYMBOLS: &str = "▲▼▸▾✓✕←↑→↓↳↘↗⇧⌘★•›≠≤≥∞";
 
 #[test]
 fn ui_symbols_have_glyphs_when_a_symbol_face_is_installed() {

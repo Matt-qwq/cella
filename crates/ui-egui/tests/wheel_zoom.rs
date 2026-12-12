@@ -40,7 +40,13 @@ fn wheel_turns(h: &mut Harness, turns: &[f32], frames: usize) {
     h.input_mut().events.push(Event::ModifiersChanged(Modifiers::COMMAND));
     for &t in turns {
         let delta = vec2(0.0, t);
-        h.input_mut().events.push(Event::MouseWheel { unit: MouseWheelUnit::Line, delta, phase: TouchPhase::Move, modifiers: Modifiers::COMMAND });
+        h.input_mut().events.push(Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta,
+            phase: TouchPhase::Move,
+            modifiers: Modifiers::COMMAND,
+            source: egui::MouseWheelSource::Wheel,
+        });
         h.run_steps(frames);
     }
     h.run_steps(60);
@@ -61,6 +67,7 @@ fn a_notch_steps_at_once() {
         delta: vec2(0.0, 1.0),
         phase: TouchPhase::Move,
         modifiers: Modifiers::COMMAND,
+        source: egui::MouseWheelSource::Wheel,
     });
     let seen: Vec<u16> = (0..20)
         .map(|_| {

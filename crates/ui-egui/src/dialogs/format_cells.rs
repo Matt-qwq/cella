@@ -27,7 +27,7 @@ fn list_row(ui: &mut egui::Ui, selected: bool, label: &str) -> bool {
         t.text,
     );
     let info = label.to_string();
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, info.clone()));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, info.clone()));
     resp.clicked()
 }
 
@@ -155,7 +155,7 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
             });
             // The label is a sibling, not the combo's own text: name the control so assistive
             // technology (and the tests) can tell which box this is.
-            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, lang.tr("Font")));
+            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, lang.tr("Font")));
             // Keyed by context: Page Setup's "Size" is paper size, this one is type size.
             ui.label(lang.tr("Format Cells|Size"));
             ui.add(egui::Slider::new(&mut st.font.size, 6.0..=72.0));
@@ -226,8 +226,7 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                     ] {
                         let label = lang.tr(label);
                         let response = ui.selectable_label(slot.style == s, label);
-                        response
-                            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::SelectableLabel, ui.is_enabled(), format!("{n} {label}")));
+                        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::RadioButton, ui.is_enabled(), format!("{n} {label}")));
                         if response.clicked() {
                             slot.style = s;
                         }

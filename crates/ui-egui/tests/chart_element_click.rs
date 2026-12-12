@@ -89,10 +89,11 @@ fn clicking_a_bar_selects_its_series_and_that_point() {
     click(&mut h, at);
     assert_eq!(h.state().format_selection, Selection::Series(0), "the next click picks the bar's series");
 
-    // The Data Point section is pointed at the bar that was clicked.
+    // The Data Point section is pointed at the bar that was clicked. A collapsing section is a
+    // disclosure triangle to assistive tech, which is not a button.
     h.state_mut().grid.pane = Some("formatChart".into());
     h.run_steps(2);
-    h.get_by_role_and_label(Role::Button, "Data Point").click();
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Data Point").click();
     h.run_steps(2);
     let point = h.get_all_by_role(Role::SpinButton).next().expect("the point field").value();
     assert_eq!(point.as_deref(), Some("1"), "the first bar is point 1 of 3");

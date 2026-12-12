@@ -43,7 +43,7 @@ fn paint_keytip_corner(ui: &Ui, rest: &str, corner: egui::Pos2) {
     // The badge hangs above its control, which can be outside that control's clip rect (the band
     // clips to its own content), so it paints into the window and is clipped by the window only.
     let painter =
-        ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("ribbon_keytips"))).with_clip_rect(ui.ctx().content_rect());
+        ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("ribbon_keytips"))).with_clip_rect(ui.ctx().content_rect());
     let text = painter.layout_no_wrap(rest.to_string(), theme::ui_bold(10.5), t.text);
     let size = text.size() + vec2(7.0, 3.0);
     let rect = egui::Rect::from_center_size(corner, size);
@@ -55,7 +55,7 @@ fn paint_keytip_corner(ui: &Ui, rest: &str, corner: egui::Pos2) {
 /// Paint the rest of a sequence at `at`.
 fn paint_keytip(ui: &Ui, rest: &str, at: egui::Pos2) {
     let t = Tokens::get(ui.ctx());
-    let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("ribbon_keytips"))).with_clip_rect(ui.clip_rect());
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("ribbon_keytips"))).with_clip_rect(ui.clip_rect());
     let text = painter.layout_no_wrap(rest.to_string(), theme::ui_bold(10.5), t.text);
     let rect = Rect::from_center_size(at, text.size() + vec2(7.0, 3.0));
     painter.rect_filled(rect, 2.0, t.input_bg);

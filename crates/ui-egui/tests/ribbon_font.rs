@@ -231,7 +231,8 @@ fn the_font_and_size_boxes_show_the_cell_and_set_what_is_picked() {
 
     // The size box reads the cell's size and its arrow lists the standard sizes.
     assert!(h.get_all_by_role(Role::TextInput).any(|n| n.value().as_deref() == Some("11")), "the size box shows 11");
-    h.get_by_label("Font Size").click();
+    // The field and its arrow share the name (one is an edit box, the other a button).
+    h.get_by_role_and_label(Role::Button, "Font Size").click();
     h.run_steps(3);
     h.get_by_role_and_label(Role::Button, "16").click();
     h.run_steps(3);

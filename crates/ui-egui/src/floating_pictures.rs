@@ -81,7 +81,7 @@ impl Cache {
             self.bytes = self.bytes.saturating_sub(old.bytes);
         }
         let decoded = decode(data, side);
-        let bytes = decoded.as_ref().map_or(0, |(image, _)| image.pixels.len().saturating_mul(4));
+        let bytes = decoded.as_ref().map_or(0, |(image, _)| image.pixels().len().saturating_mul(4));
         while self.entries.len() >= MAX_CACHE_ITEMS || self.bytes.saturating_add(bytes) > MAX_CACHE_BYTES {
             let oldest = self.entries.iter().filter(|(_, e)| e.used.saturating_add(1) < frame).min_by_key(|(_, e)| e.used).map(|(key, _)| *key);
             let Some(oldest) = oldest else { break };
@@ -138,7 +138,7 @@ fn decode(data: &[u8], side: u32) -> Option<(egui::ColorImage, bool)> {
 fn cache(ctx: &egui::Context) -> Arc<Mutex<Cache>> {
     // Context-local, like cell pictures: texture handles never leak between offscreen, native
     // and browser contexts.
-    ctx.data_mut(|data| data.get_temp_mut_or_default::<Arc<Mutex<Cache>>>(egui::Id::new("cella.floating_pictures")).clone())
+    ctx.data_mut(|data| data.get_temp_mut_or_default::<Arc<Mutex<Cache>>>(egui::Id::unique("cella.floating_pictures")).clone())
 }
 
 /// Drops the textures of workbooks that are no longer open. Called every frame the grid paints.
@@ -183,10 +183,10 @@ mod tests {
         let data = png(3000, 1000, [10, 120, 200, 255]);
         let k = key(1, 1, &data);
         let small = cache.texture(&ctx, k, &data, 300).unwrap();
-        assert_eq!(small.size(), [384, 128], "drawn 300 px long: decoded for 384");
+        assert_eq!(small.resolution(), [384, 128], "drawn 300 px long: decoded for 384");
         assert_eq!(cache.texture(&ctx, k, &data, 380).unwrap().id(), small.id(), "still within its size: not decoded again");
         let larger = cache.texture(&ctx, k, &data, 900).unwrap();
-        assert_eq!(larger.size(), [1024, 341], "drawn larger: decoded again for 1024");
+        assert_eq!(larger.resolution(), [1024, 341], "drawn larger: decoded again for 1024");
         assert_eq!(cache.entries.len(), 1);
         assert_eq!(cache.bytes, 1024 * 341 * 4, "the smaller texture's bytes are given back");
         assert_eq!(texture_side(1280, 8192), 1536);
@@ -194,9 +194,9 @@ mod tests {
         assert_eq!(texture_side(1, 8192), MIN_TEXTURE_SIDE);
         assert_eq!(texture_side(u32::MAX, 8192), MAX_TEXTURE_SIDE);
         // Never past the GPU's limit (2048 in a default context) nor the source.
-        assert_eq!(cache.texture(&ctx, k, &data, 50_000).unwrap().size(), [2048, 683]);
+        assert_eq!(cache.texture(&ctx, k, &data, 50_000).unwrap().resolution(), [2048, 683]);
         let tiny = png(40, 20, [0, 0, 0, 255]);
-        assert_eq!(cache.texture(&ctx, key(1, 2, &tiny), &tiny, 4000).unwrap().size(), [40, 20]);
+        assert_eq!(cache.texture(&ctx, key(1, 2, &tiny), &tiny, 4000).unwrap().resolution(), [40, 20]);
         assert_eq!(cache.entries.get(&key(1, 2, &tiny)).map(|e| e.side), Some(u32::MAX), "the whole picture: never decoded again");
     }
 
@@ -258,7 +258,7 @@ mod tests {
         huge[ihdr + 17..ihdr + 21].copy_from_slice(&crc.to_be_bytes());
         assert_eq!(image::ImageReader::with_format(Cursor::new(&huge), image::ImageFormat::Png).into_dimensions().unwrap(), (20_000, 20_000));
         assert!(decode(&huge, 64).is_none());
-        assert!(decode(&png(4, 2, [255, 0, 0, 255]), 64).is_some_and(|(i, complete)| i.size == [4, 2] && complete));
+        assert!(decode(&png(4, 2, [255, 0, 0, 255]), 64).is_some_and(|(i, complete)| i.resolution() == [4, 2] && complete));
     }
 
     fn crc32(bytes: &[u8]) -> u32 {

@@ -107,7 +107,7 @@ impl Selection {
 /// The `Data Point` section's selected point for `series`, kept in the UI's temporary store so a
 /// click on a bar, slice or marker can point the section at it.
 fn point_key(chart: u32, series: usize) -> egui::Id {
-    egui::Id::new(("cella.chart_point", chart, series))
+    egui::Id::unique(("cella.chart_point", chart, series))
 }
 
 /// Points the pane at what a click on the chart landed on: an axis, a series, or a bar/slice/marker
@@ -528,8 +528,8 @@ fn chart_area(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32) {
         }
     });
     ui.collapsing(tr(ui, "Chart Title"), |ui| {
-        let field = egui::Id::new(("cella.chart_title", id));
-        if let Some(title) = crate::widgets::committed_text(ui, field, chart.title.as_deref().unwrap_or(""), None) {
+        let field = egui::Id::unique(("cella.chart_title", id));
+        if let Some(title) = crate::widgets::committed_text(ui, field, "Chart Title", chart.title.as_deref().unwrap_or(""), None) {
             app.run_or_alert("chart.set", json!({"chart": id, "title": title}));
         }
         // The title's own font (`c:title/c:tx/c:rich`), the same fields Excel's Format Chart Title
@@ -538,7 +538,7 @@ fn chart_area(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32) {
         let f = chart.title_font.clone().unwrap_or_default();
         ui.horizontal(|ui| {
             ui.label(tr(ui, "Text size"));
-            let id_size = egui::Id::new(("cella.chart_title_size", id));
+            let id_size = egui::Id::unique(("cella.chart_title_size", id));
             if let Some(v) = number(ui, id_size, f64::from(f.size.unwrap_or(14.0)), 1.0..=400.0, "") {
                 app.run_or_alert("chart.set", json!({"chart": id, "titleFontSize": v}));
             }
@@ -556,8 +556,8 @@ fn chart_area(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32) {
         });
         ui.horizontal(|ui| {
             ui.label(tr(ui, "Typeface"));
-            let field = egui::Id::new(("cella.chart_title_font", id));
-            if let Some(name) = crate::widgets::committed_text(ui, field, f.typeface.as_deref().unwrap_or(""), Some(120.0)) {
+            let field = egui::Id::unique(("cella.chart_title_font", id));
+            if let Some(name) = crate::widgets::committed_text(ui, field, "Typeface", f.typeface.as_deref().unwrap_or(""), Some(120.0)) {
                 let value = if name.trim().is_empty() { Json::Null } else { json!(name) };
                 app.run_or_alert("chart.set", json!({"chart": id, "titleTypeface": value}));
             }
@@ -628,8 +628,8 @@ fn chart_area(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32) {
         {
             ui.horizontal(|ui| {
                 ui.label(tr(ui, label));
-                let field = egui::Id::new(("cella.chart_axis_title", id, key));
-                if let Some(text) = crate::widgets::committed_text(ui, field, current.unwrap_or(""), None) {
+                let field = egui::Id::unique(("cella.chart_axis_title", id, key));
+                if let Some(text) = crate::widgets::committed_text(ui, field, "Title", current.unwrap_or(""), None) {
                     app.run_or_alert("chart.set", json!({"chart": id, key: if text.is_empty() { Json::Null } else { json!(text) }}));
                 }
             });
@@ -637,7 +637,7 @@ fn chart_area(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32) {
             let font = if key == "xTitle" { chart.x_title_font.clone() } else { chart.y_title_font.clone() }.unwrap_or_default();
             ui.horizontal(|ui| {
                 ui.label(tr(ui, "Text size"));
-                let id_size = egui::Id::new(("cella.axis_title_size", id, key));
+                let id_size = egui::Id::unique(("cella.axis_title_size", id, key));
                 if let Some(v) = number(ui, id_size, f64::from(font.size.unwrap_or(10.0)), 1.0..=400.0, "") {
                     run_font(app, id, &format!("{key}FontSize"), json!(v));
                 }
@@ -683,7 +683,7 @@ fn chart_area(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32) {
     ui.collapsing(tr(ui, "chart|Size"), |ui| {
         // Keep the value being typed or dragged between frames; reloading it from the chart every
         // frame threw the edit away.
-        let draft = egui::Id::new(("cella.chart_size_draft", id));
+        let draft = egui::Id::unique(("cella.chart_size_draft", id));
         let min = crate::chartview::OBJECT_MIN_SIZE;
         let (mut w, mut h) = ui.data_mut(|d| d.get_temp::<(f32, f32)>(draft)).unwrap_or((chart.anchor.width, chart.anchor.height));
         let a = ui.add(egui::DragValue::new(&mut w).prefix(tr(ui, "Width ")).range(min..=4000.0));
@@ -755,7 +755,7 @@ fn run_data_table(app: &mut SheetApp, id: u32, params: Json) {
 fn gridlines(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32) {
     let t = Tokens::get(ui.ctx());
     // Which axis the section is editing, remembered per chart.
-    let key = egui::Id::new(("cella.gridlines_axis", id));
+    let key = egui::Id::unique(("cella.gridlines_axis", id));
     let mut x_axis = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
     // A scatter's category axis is its numeric X axis, so that is what it is called.
     let x_name = match chart.kind {
@@ -804,7 +804,7 @@ fn gridlines(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32) {
         }
         if minor_ok {
             // The set's own line (Excel's Format Major/Minor Gridlines): a colour, a width and a dash.
-            let set_key = egui::Id::new(("cella.gridline_minor_set", id));
+            let set_key = egui::Id::unique(("cella.gridline_minor_set", id));
             let mut minor_set = ui.data(|d| d.get_temp::<bool>(set_key)).unwrap_or(false);
             ui.horizontal(|ui| {
                 ui.label(tr(ui, "Set"));
@@ -833,7 +833,7 @@ fn gridlines(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32) {
             });
             ui.horizontal(|ui| {
                 ui.label(tr(ui, "Width"));
-                let field = egui::Id::new(("cella.gridline_width", id, x_axis, minor_set));
+                let field = egui::Id::unique(("cella.gridline_width", id, x_axis, minor_set));
                 if let Some(w) = number(ui, field, f64::from(style.and_then(|s| s.width).unwrap_or(0.75)), 0.25..=12.0, "pt") {
                     run_gridlines(app, id, x_axis, json!({"minor": minor_set, "width": w}));
                 }
@@ -931,13 +931,13 @@ fn axis(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32, value_axis: boo
             ui.label(RichText::new(tr(ui, r)).small().color(t.text_dim));
         }
         if group.is_none() {
-            if let Some(b) = bound(ui, egui::Id::new(("chart_axis_min", id, value_axis)), o.min, "Minimum", lo.floor(), -1e15..=1e15) {
+            if let Some(b) = bound(ui, egui::Id::unique(("chart_axis_min", id, value_axis)), o.min, "Minimum", lo.floor(), -1e15..=1e15) {
                 match b {
                     Bound::Auto => app.run_or_alert("chart.setAxis", clear_axis_params(chart, value_axis, axis_name, "min")),
                     Bound::Set(v) => run_axis(app, id, axis_name, json!({"min": v})),
                 }
             }
-            if let Some(b) = bound(ui, egui::Id::new(("chart_axis_max", id, value_axis)), o.max, "Maximum", hi.ceil(), -1e15..=1e15) {
+            if let Some(b) = bound(ui, egui::Id::unique(("chart_axis_max", id, value_axis)), o.max, "Maximum", hi.ceil(), -1e15..=1e15) {
                 match b {
                     Bound::Auto => app.run_or_alert("chart.setAxis", clear_axis_params(chart, value_axis, axis_name, "max")),
                     Bound::Set(v) => run_axis(app, id, axis_name, json!({"max": v})),
@@ -956,7 +956,7 @@ fn axis(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32, value_axis: boo
             };
             let label = if value_axis || dated { "Major unit" } else { "Labels every" };
             let range = if dated { 1.0..=31_999.0 } else { 1e-9..=1e15 };
-            if let Some(b) = bound(ui, egui::Id::new(("chart_axis_unit", id, value_axis)), o.major_unit, label, step, range) {
+            if let Some(b) = bound(ui, egui::Id::unique(("chart_axis_unit", id, value_axis)), o.major_unit, label, step, range) {
                 match b {
                     Bound::Auto => app.run_or_alert("chart.setAxis", clear_axis_params(chart, value_axis, axis_name, "majorUnit")),
                     Bound::Set(v) => run_axis(app, id, axis_name, json!({"majorUnit": v})),
@@ -967,7 +967,7 @@ fn axis(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32, value_axis: boo
         // category axis does not.
         if value_axis || (!value_axis && o.date) {
             let step = if hi > lo { nice_step((hi - lo) / 20.0) } else { 1.0 };
-            let id_minor = egui::Id::new(("chart_axis_minor", id, value_axis));
+            let id_minor = egui::Id::unique(("chart_axis_minor", id, value_axis));
             if let Some(b) = bound(ui, id_minor, o.minor_unit, "Minor unit", step, 1e-9..=1e15) {
                 match b {
                     Bound::Auto => app.run_or_alert("chart.setAxis", clear_axis_params(chart, value_axis, axis_name, "minorUnit")),
@@ -980,7 +980,7 @@ fn axis(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32, value_axis: boo
             let label_font = o.label_font.clone().unwrap_or_default();
             ui.horizontal(|ui| {
                 ui.label(tr(ui, "Text size"));
-                let id_size = egui::Id::new(("chart_axis_label_size", id, value_axis));
+                let id_size = egui::Id::unique(("chart_axis_label_size", id, value_axis));
                 if let Some(v) = number(ui, id_size, f64::from(label_font.size.unwrap_or(9.0)), 1.0..=400.0, "") {
                     run_axis(app, id, axis_name, json!({"labelFontSize": v}));
                 }
@@ -998,8 +998,8 @@ fn axis(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32, value_axis: boo
             });
             ui.horizontal(|ui| {
                 ui.label(tr(ui, "Typeface"));
-                let field = egui::Id::new(("chart_axis_label_font", id, value_axis));
-                if let Some(name) = crate::widgets::committed_text(ui, field, label_font.typeface.as_deref().unwrap_or(""), Some(120.0)) {
+                let field = egui::Id::unique(("chart_axis_label_font", id, value_axis));
+                if let Some(name) = crate::widgets::committed_text(ui, field, "Typeface", label_font.typeface.as_deref().unwrap_or(""), Some(120.0)) {
                     let value = if name.trim().is_empty() { Json::Null } else { json!(name) };
                     run_axis(app, id, axis_name, json!({"labelTypeface": value}));
                 }
@@ -1039,7 +1039,7 @@ fn axis(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32, value_axis: boo
                     run_axis(app, id, axis_name, json!({"logBase": if log { 10.0 } else { 0.0 }}));
                 }
                 if let Some(base) = o.log_base
-                    && let Some(v) = number(ui, egui::Id::new(("chart_axis_log", id, value_axis)), base, 2.0..=1000.0, "base")
+                    && let Some(v) = number(ui, egui::Id::unique(("chart_axis_log", id, value_axis)), base, 2.0..=1000.0, "base")
                 {
                     run_axis(app, id, axis_name, json!({"logBase": v}));
                 }
@@ -1083,7 +1083,7 @@ fn axis(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32, value_axis: boo
                 );
             });
             if let AxisCrossing::At(v) = o.crosses
-                && let Some(v) = number(ui, egui::Id::new(("chart_axis_cross_value", id, value_axis)), v, -1e15..=1e15, "value")
+                && let Some(v) = number(ui, egui::Id::unique(("chart_axis_cross_value", id, value_axis)), v, -1e15..=1e15, "value")
             {
                 run_axis(app, id, axis_name, json!({"crosses": v}));
             }
@@ -1126,8 +1126,8 @@ fn axis(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32, value_axis: boo
         }
         ui.horizontal(|ui| {
             ui.label(tr(ui, "Format code"));
-            let field = egui::Id::new(("cella.chart_axis_numfmt", id, value_axis));
-            if let Some(code) = crate::widgets::committed_text(ui, field, o.number_format.as_deref().unwrap_or(""), None) {
+            let field = egui::Id::unique(("cella.chart_axis_numfmt", id, value_axis));
+            if let Some(code) = crate::widgets::committed_text(ui, field, "Number format", o.number_format.as_deref().unwrap_or(""), None) {
                 run_axis(app, id, axis_name, json!({"numberFormat": code}));
             }
         });
@@ -1303,8 +1303,9 @@ fn data_labels(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32, series: 
                 None => {
                     ui.horizontal(|ui| {
                         ui.label(tr(ui, "Separator"));
-                        let field = egui::Id::new(("cella.chart_label_sep", id, series));
-                        if let Some(text) = crate::widgets::committed_text(ui, field, o.separator.as_deref().unwrap_or(", "), Some(60.0)) {
+                        let field = egui::Id::unique(("cella.chart_label_sep", id, series));
+                        if let Some(text) = crate::widgets::committed_text(ui, field, "Separator", o.separator.as_deref().unwrap_or(", "), Some(60.0))
+                        {
                             run_labels(app, id, series, json!({"separator": text}));
                         }
                     });
@@ -1317,8 +1318,10 @@ fn data_labels(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32, series: 
                 None => {
                     ui.horizontal(|ui| {
                         ui.label(tr(ui, "Number format"));
-                        let field = egui::Id::new(("cella.chart_label_numfmt", id, series));
-                        if let Some(text) = crate::widgets::committed_text(ui, field, o.number_format.as_deref().unwrap_or(""), Some(90.0)) {
+                        let field = egui::Id::unique(("cella.chart_label_numfmt", id, series));
+                        if let Some(text) =
+                            crate::widgets::committed_text(ui, field, "Number format", o.number_format.as_deref().unwrap_or(""), Some(90.0))
+                        {
                             run_labels(app, id, series, json!({"numberFormat": text}));
                         }
                     });
@@ -1428,7 +1431,7 @@ fn error_bars(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32, series: O
         ui.add_enabled_ui(kind_name != "none" && kind_name != "custom", |ui| {
             if let Some(amount) = amount {
                 let label = if kind_name == "percentage" { "Amount (%)" } else { "Amount" };
-                if let Some(v) = number(ui, egui::Id::new(("chart_errbars_amount", id, series)), amount, 0.0..=1e12, label) {
+                if let Some(v) = number(ui, egui::Id::unique(("chart_errbars_amount", id, series)), amount, 0.0..=1e12, label) {
                     run_error_bars(
                         app,
                         id,
@@ -1464,7 +1467,9 @@ fn error_bars(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32, series: O
         ui.label(RichText::new(crate::widgets::tr(ui, "Custom references (a range or an array constant)")).small().color(t.text_dim));
         ui.horizontal(|ui| {
             ui.label(tr(ui, "Plus reference"));
-            if let Some(v) = crate::widgets::committed_text(ui, egui::Id::new(("chart_errbars_ref", id, series, "plus")), &plus_ref, None) {
+            if let Some(v) =
+                crate::widgets::committed_text(ui, egui::Id::unique(("chart_errbars_ref", id, series, "plus")), "Error bar plus", &plus_ref, None)
+            {
                 plus_ref = v;
                 if !plus_ref.trim().is_empty() || !minus_ref.trim().is_empty() {
                     run_error_bars(app, id, series, json!({"type": "custom", "plus": plus_ref, "minus": minus_ref}));
@@ -1473,7 +1478,9 @@ fn error_bars(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32, series: O
         });
         ui.horizontal(|ui| {
             ui.label(tr(ui, "Minus reference"));
-            if let Some(v) = crate::widgets::committed_text(ui, egui::Id::new(("chart_errbars_ref", id, series, "minus")), &minus_ref, None) {
+            if let Some(v) =
+                crate::widgets::committed_text(ui, egui::Id::unique(("chart_errbars_ref", id, series, "minus")), "Error bar minus", &minus_ref, None)
+            {
                 minus_ref = v;
                 if !plus_ref.trim().is_empty() || !minus_ref.trim().is_empty() {
                     run_error_bars(app, id, series, json!({"type": "custom", "plus": plus_ref, "minus": minus_ref}));
@@ -1539,7 +1546,7 @@ fn data_point(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32, series: O
                     ui.label(tr(ui, "Marker size"));
                     if let Some(v) = number(
                         ui,
-                        egui::Id::new(("cella.chart_point_marker_size", id, scope, index)),
+                        egui::Id::unique(("cella.chart_point_marker_size", id, scope, index)),
                         f64::from(pt.marker_size.unwrap_or(5)),
                         2.0..=72.0,
                         "",
@@ -1568,8 +1575,8 @@ fn data_point(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32, series: O
         ui.horizontal(|ui| {
             ui.label(tr(ui, "Label text"));
             let current = s.point_label(index).and_then(|l| l.text.clone()).unwrap_or_default();
-            let field = egui::Id::new(("cella.chart_label_text", id, scope, index));
-            if let Some(v) = crate::widgets::committed_text(ui, field, current.as_str(), Some(160.0)) {
+            let field = egui::Id::unique(("cella.chart_label_text", id, scope, index));
+            if let Some(v) = crate::widgets::committed_text(ui, field, "Text", current.as_str(), Some(160.0)) {
                 let mut m = Map::new();
                 m.insert("chart".into(), json!(id));
                 m.insert("series".into(), json!(scope));
@@ -1582,8 +1589,8 @@ fn data_point(app: &mut SheetApp, ui: &mut Ui, chart: &Chart, id: u32, series: O
         ui.horizontal(|ui| {
             ui.label(tr(ui, "Number format"));
             let current = s.point_label(index).and_then(|l| l.number_format.clone()).unwrap_or_default();
-            let field = egui::Id::new(("cella.chart_label_numfmt", id, scope, index));
-            if let Some(v) = crate::widgets::committed_text(ui, field, current.as_str(), Some(120.0)) {
+            let field = egui::Id::unique(("cella.chart_label_numfmt", id, scope, index));
+            if let Some(v) = crate::widgets::committed_text(ui, field, "Text", current.as_str(), Some(120.0)) {
                 let mut m = Map::new();
                 m.insert("chart".into(), json!(id));
                 m.insert("series".into(), json!(scope));
@@ -1718,7 +1725,7 @@ fn label_font_controls(
     }
     ui.horizontal(|ui| {
         ui.label(tr(ui, "Label size"));
-        let field = egui::Id::new(("cella.chart_label_font_size", id, series, point));
+        let field = egui::Id::unique(("cella.chart_label_font_size", id, series, point));
         if let Some(v) = number(ui, field, f64::from(f.size.unwrap_or(9.0)), 1.0..=400.0, "") {
             let mut m = params.clone();
             m.insert("fontSize".into(), json!(v));
@@ -1740,7 +1747,7 @@ fn label_font_controls(
     }
     ui.horizontal(|ui| {
         ui.label(tr(ui, "Label font"));
-        let field = egui::Id::new(("cella.chart_label_font_name", id, series, point));
+        let field = egui::Id::unique(("cella.chart_label_font_name", id, series, point));
         // The workbook's own faces first, then what this label already names.
         let mut names: Vec<String> = app.session.active().map(|d| d.wb.styles.iter().map(|(_, s)| s.font.name.clone()).collect()).unwrap_or_default();
         names.sort();
@@ -1751,7 +1758,7 @@ fn label_font_controls(
             names.insert(0, t.to_string());
         }
         let current = f.typeface.as_deref().unwrap_or("").to_string();
-        if let Some(v) = crate::widgets::committed_text(ui, field, current.as_str(), Some(140.0)) {
+        if let Some(v) = crate::widgets::committed_text(ui, field, "Text", current.as_str(), Some(140.0)) {
             let mut m = params.clone();
             m.insert("fontName".into(), json!(v.trim()));
             app.run_or_alert("chart.setDataLabels", Json::Object(m));
@@ -1772,7 +1779,7 @@ fn label_font_controls(
 
 /// The series a chart-level section works on, remembered per chart.
 fn chart_scope(ui: &mut Ui, chart: &Chart, id: u32) -> usize {
-    let key = egui::Id::new(("cella.chart_scope", id));
+    let key = egui::Id::unique(("cella.chart_scope", id));
     let mut scope: usize = ui.data(|d| d.get_temp(key)).unwrap_or(0);
     let n = chart.series.len();
     ui.horizontal(|ui| {
@@ -1848,7 +1855,7 @@ fn shape(app: &mut SheetApp, ui: &mut Ui, sh: &Shape) {
         ui.collapsing(tr(ui, "Text"), |ui| {
             ui.horizontal(|ui| {
                 ui.label(tr(ui, "Text size"));
-                let field = egui::Id::new(("cella.object_font_size", sh.id));
+                let field = egui::Id::unique(("cella.object_font_size", sh.id));
                 if let Some(v) = number(ui, field, f64::from(f.font_size.unwrap_or(SHAPE_TEXT_PT)), 1.0..=400.0, "") {
                     run_object(app, &params, json!({"fontSize": v}));
                 }
@@ -1864,8 +1871,8 @@ fn shape(app: &mut SheetApp, ui: &mut Ui, sh: &Shape) {
             }
             ui.horizontal(|ui| {
                 ui.label(tr(ui, "Typeface"));
-                let field = egui::Id::new(("cella.object_font", sh.id));
-                if let Some(name) = crate::widgets::committed_text(ui, field, f.font.as_deref().unwrap_or(""), Some(120.0)) {
+                let field = egui::Id::unique(("cella.object_font", sh.id));
+                if let Some(name) = crate::widgets::committed_text(ui, field, "Font", f.font.as_deref().unwrap_or(""), Some(120.0)) {
                     run_object(app, &params, json!({"font": name}));
                 }
             });
@@ -1885,7 +1892,7 @@ fn shape(app: &mut SheetApp, ui: &mut Ui, sh: &Shape) {
                 }
                 if let Some((colour, width)) = f.text_outline
                     && let Some(hex) = colour.hex(&wb_theme)
-                    && let Some(v) = number(ui, egui::Id::new(("cella.object_text_outline", sh.id)), f64::from(width), 0.0..=100.0, "")
+                    && let Some(v) = number(ui, egui::Id::unique(("cella.object_text_outline", sh.id)), f64::from(width), 0.0..=100.0, "")
                 {
                     run_object(app, &params, json!({"textOutline": {"color": hex, "width": v}}));
                 }
@@ -1945,13 +1952,13 @@ fn object_box(app: &mut SheetApp, ui: &mut Ui, kind: &str, id: u32, anchor: &Anc
     ui.collapsing(tr(ui, "Position & Size"), |ui| {
         ui.horizontal(|ui| {
             ui.label(tr(ui, "From"));
-            if let Some(at) = crate::widgets::committed_text(ui, egui::Id::new(("cella.object_at", id)), &anchor.cell.a1(), Some(70.0)) {
+            if let Some(at) = crate::widgets::committed_text(ui, egui::Id::unique(("cella.object_at", id)), "Cell", &anchor.cell.a1(), Some(70.0)) {
                 run_object(app, &params, json!({"at": at}));
             }
         });
         // Keep the value being typed or dragged between frames; reloading it from the object every
         // frame threw the edit away.
-        let draft = egui::Id::new(("cella.object_size", id));
+        let draft = egui::Id::unique(("cella.object_size", id));
         let min = crate::chartview::OBJECT_MIN_SIZE;
         let (mut w, mut h) = ui.data_mut(|d| d.get_temp::<(f32, f32)>(draft)).unwrap_or((anchor.width, anchor.height));
         let a = ui.add(egui::DragValue::new(&mut w).prefix(tr(ui, "Width ")).range(min..=4000.0));
@@ -1994,7 +2001,7 @@ fn object_alt(app: &mut SheetApp, ui: &mut Ui, kind: &str, id: u32, alt: &str) {
     ui.collapsing(tr(ui, "Alt Text"), |ui| {
         ui.horizontal(|ui| {
             ui.label(tr(ui, "Description"));
-            if let Some(text) = crate::widgets::committed_text(ui, egui::Id::new(("cella.object_alt", id)), alt, None) {
+            if let Some(text) = crate::widgets::committed_text(ui, egui::Id::unique(("cella.object_alt", id)), "Alt text", alt, None) {
                 app.run_or_alert("object.setAltText", json!({"kind": kind, "id": id, "text": text}));
             }
         });

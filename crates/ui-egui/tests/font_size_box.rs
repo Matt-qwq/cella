@@ -107,7 +107,8 @@ fn escape_cancels_the_typed_size() {
 #[test]
 fn the_arrow_opens_the_plain_list_of_sizes() {
     let mut h = harness();
-    h.get_by_label("Font Size").click();
+    // The field and its arrow share the name (one is an edit box, the other a button).
+    h.get_by_role_and_label(Role::Button, "Font Size").click();
     h.run_steps(3);
     assert!(h.query_by_label("Type to filter…").is_none(), "the size list has no filter field");
     // The grid's row headers carry the same numbers as labels: pick the list's button.
@@ -116,7 +117,8 @@ fn the_arrow_opens_the_plain_list_of_sizes() {
     assert_eq!(size(&h, "B2"), 16.0, "clicking a size applies it");
 
     let mut h = harness();
-    h.get_by_label("Font Size").click();
+    // The field and its arrow share the name (one is an edit box, the other a button).
+    h.get_by_role_and_label(Role::Button, "Font Size").click();
     h.run_steps(3);
     key(&mut h, Key::ArrowDown);
     key(&mut h, Key::Enter);

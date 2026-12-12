@@ -158,7 +158,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
         .inner_margin(egui::Margin::same(14))
         .shadow(egui::epaint::Shadow { offset: [0, 12], blur: 32, spread: 0, color: t.shadow });
     let window = egui::Window::new(egui::RichText::new(app.ui.language.tr(&d.title)).size(15.0).strong())
-        .id(egui::Id::new("dialog").with(&d.name))
+        .id(egui::Id::unique("dialog").with(&d.name))
         .frame(frame)
         // The header is drawn below, in the app's own type and surface: egui's title bar carries
         // its own grey strip, which read as a second product pasted into this one.
@@ -217,9 +217,9 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 t.text,
             );
             let close_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - 11.0, rect.center().y - 2.0), vec2(22.0, 22.0));
-            let close = ui.interact(close_rect, ui.id().with("dialog_close"), egui::Sense::click());
+            let close = ui.interact(close_rect, ui.scope_id().with("dialog_close"), egui::Sense::click());
             let close_label = crate::i18n::current(ui.ctx()).tr("Close");
-            close.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, close_label));
+            close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, close_label));
             let c = if close.hovered() { t.text } else { t.text_dim };
             if close.hovered() {
                 ui.painter().rect_filled(close_rect, 5.0, t.hover);
@@ -572,7 +572,7 @@ pub(super) fn tabs(ui: &mut egui::Ui, current: &mut String, entries: &[(&str, &s
                 let font = if active { crate::theme::ui_bold(13.0) } else { crate::theme::ui_font(13.0) };
                 ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, label, font, colour);
                 let info = label.to_string();
-                resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, info.clone()));
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, info.clone()));
                 if active {
                     // On the rule, not three pixels above it: two lines 11 px apart read as a
                     // stray border between the tabs and their content.

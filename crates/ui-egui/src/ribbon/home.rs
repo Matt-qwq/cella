@@ -605,6 +605,10 @@ fn size_box(app: &mut SheetApp, ui: &mut Ui, frame: Rect, current: &str) {
         .desired_width(text_rect.width())
         .show(&mut field_ui);
     let resp = out.response;
+    // The field is painted into the band, so egui cannot name it from a label: name it here, as the
+    // band's own fields name themselves.
+    let field_name = tr(ui, "Font Size");
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, ui.is_enabled(), field_name));
     control_keytip(app, ui, &resp, "home.fontSize");
     if invoke(app, "home.fontSize") {
         ui.memory_mut(|m| m.request_focus(field));
@@ -634,7 +638,7 @@ fn size_box(app: &mut SheetApp, ui: &mut Ui, frame: Rect, current: &str) {
         ui.painter().rect_stroke(frame, 4.0, ui.style().visuals.selection.stroke, egui::StrokeKind::Inside);
     }
     let size_label = tr(ui, "Font Size");
-    arrow.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), size_label));
+    arrow.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), size_label));
     let sizes = [8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0, 28.0, 36.0, 48.0, 72.0];
     let labels: Vec<String> = sizes.iter().map(|s| format!("{}", *s as i32)).collect();
     let items: Vec<(&str, String)> = labels.iter().map(|s| (s.as_str(), s.clone())).collect();

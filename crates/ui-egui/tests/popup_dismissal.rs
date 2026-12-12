@@ -189,7 +189,7 @@ fn open_list_of(h: &mut Harness, cell: CellRef, count: usize) -> egui::Rect {
     let arrow = grid::validation_arrow(sh, &geometry, cell).unwrap().center();
     click(h, arrow, PointerButton::Primary);
     assert!(is_open(h, Menu::Validation));
-    h.ctx.memory(|m| m.area_rect(egui::Id::new("dv_list"))).unwrap()
+    h.ctx.memory(|m| m.area_rect(egui::Id::unique("dv_list"))).unwrap()
 }
 
 #[test]

@@ -190,7 +190,7 @@ pub fn window_buttons(ui: &mut Ui, bar: Rect) -> f32 {
     // starts to the left of the buttons instead of underneath them.
     let (region, _) = ui.allocate_exact_size(vec2(BUTTONS_W, bar.height()), Sense::hover());
     for (button, rect) in button_rects(region, maximized) {
-        let resp = ui.interact(rect, ui.id().with(("window_button", button)), Sense::click());
+        let resp = ui.interact(rect, ui.scope_id().with(("window_button", button)), Sense::click());
         let close = button == WindowButton::Close;
         let held = resp.is_pointer_button_down_on();
         if held || resp.hovered() {
@@ -209,7 +209,7 @@ pub fn window_buttons(ui: &mut Ui, bar: Rect) -> f32 {
         let ink = if close && (held || resp.hovered()) { Color32::WHITE } else { t.text };
         let glyph = Rect::from_center_size(rect.center(), BUTTON_ICON);
         icons::paint(ui.painter(), glyph, button.icon(), ink);
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, lang.tr(button.label())));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, lang.tr(button.label())));
         if resp.clicked() {
             ui.ctx().send_viewport_cmd(button.command());
         }
@@ -231,7 +231,7 @@ pub fn resize_grips(ui: &Ui, maximized: bool) {
     }
     let r = ui.max_rect();
     let grab = |rect: Rect, dir: egui::ResizeDirection, cursor: egui::CursorIcon, id: &str| {
-        let resp = ui.interact(rect, ui.id().with(("resize_grip", id)), Sense::click_and_drag());
+        let resp = ui.interact(rect, ui.scope_id().with(("resize_grip", id)), Sense::click_and_drag());
         if resp.hovered() || resp.dragged() {
             ui.ctx().set_cursor_icon(cursor);
         }

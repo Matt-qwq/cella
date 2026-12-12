@@ -80,7 +80,7 @@ pub(super) fn macros(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     let mut renamed: Option<String> = None;
     ui.horizontal(|ui| {
         ui.label(lang.tr("Name"));
-        if let Some(to) = crate::widgets::committed_text(ui, egui::Id::new("macros_script_name"), &script, Some(200.0)) {
+        if let Some(to) = crate::widgets::committed_text(ui, egui::Id::unique("macros_script_name"), "Script name", &script, Some(200.0)) {
             let to = to.trim().to_string();
             if to.is_empty() || to == script {
                 return;
@@ -113,8 +113,8 @@ pub(super) fn macros(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                 ui.monospace(format!("{}. {id}", i + 1));
                 // The params are JSON text: honest, and no form generator that would have to know
                 // every command's parameters.
-                let field = egui::Id::new(("macros_step_params", script.as_str(), i));
-                if let Some(text) = crate::widgets::committed_text(ui, field, &params.to_string(), Some(250.0)) {
+                let field = egui::Id::unique(("macros_step_params", script.as_str(), i));
+                if let Some(text) = crate::widgets::committed_text(ui, field, "Params", &params.to_string(), Some(250.0)) {
                     apply = Some((i, text));
                 }
                 if ui.button("✕").on_hover_text(lang.tr("Remove step")).clicked() {

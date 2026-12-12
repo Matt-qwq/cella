@@ -21,7 +21,13 @@ fn frames(ctx: &Context, app: &mut SheetApp) {
 }
 
 fn visible(ctx: &Context, editor: &str) -> bool {
-    ctx.memory(|m| m.areas().is_visible(&LayerId::new(Order::Tooltip, Id::new(editor).with("ac"))))
+    ctx.memory(|m| m.areas().is_visible(&LayerId::new(Order::Tooltip, Id::unique(editor).with("ac"))))
+}
+
+/// Is the helper's suggestion list actually painted? The area bookkeeping can keep a tooltip
+/// "visible" for a frame after it stopped being shown, so a user-facing assertion asks the shapes.
+fn helper_painted(output: &egui::FullOutput) -> bool {
+    output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "SUM"))
 }
 
 #[test]
@@ -136,7 +142,8 @@ fn cell_editor_and_helper_stay_below_the_frozen_top_row() {
     assert!(editor.clip_rect.top() >= frozen_bottom, "editor must be clipped below the frozen row: {:?}", editor.clip_rect);
     app.view_mut().unwrap().scroll.y = scroll;
     frames(&ctx, &mut app);
-    assert!(!visible(&ctx, "cella.cell_editor"), "cell hidden under the frozen row must hide its helper");
+    let out = frame(&ctx, &mut app);
+    assert!(!helper_painted(&out), "cell hidden under the frozen row must hide its helper");
     assert_eq!(app.editor.as_ref().unwrap().text, "=SUM(");
     app.view_mut().unwrap().scroll.y = 0.0;
     frames(&ctx, &mut app);

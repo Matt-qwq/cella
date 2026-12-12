@@ -86,7 +86,7 @@ pub(crate) fn expose_grid(ui: &mut egui::Ui, wb: &Workbook, si: usize, sh: &Shee
         if !rect.intersects(geo.cells) {
             continue;
         }
-        let id = Id::new(("cella.a11y.col", si, c));
+        let id = Id::unique(("cella.a11y.col", si, c));
         let _ = grid.interact(rect, id, Sense::hover());
         let name = cella_engine::core::col_to_letters(c);
         ctx.accesskit_node_builder(id, |n| {
@@ -101,7 +101,7 @@ pub(crate) fn expose_grid(ui: &mut egui::Ui, wb: &Workbook, si: usize, sh: &Shee
         if !rect.intersects(geo.cells) {
             continue;
         }
-        let id = Id::new(("cella.a11y.row", si, r));
+        let id = Id::unique(("cella.a11y.row", si, r));
         let _ = grid.interact(rect, id, Sense::hover());
         ctx.accesskit_node_builder(id, |n| {
             n.set_role(Role::RowHeader);
@@ -122,7 +122,7 @@ pub(crate) fn expose_grid(ui: &mut egui::Ui, wb: &Workbook, si: usize, sh: &Shee
             if !rect.intersects(geo.cells) {
                 continue;
             }
-            let id = Id::new(("cella.a11y.cell", si, r, c));
+            let id = Id::unique(("cella.a11y.cell", si, r, c));
             // A hover-only response gives the cell an AccessKit node under this `Ui` (the only
             // public way to parent a node) without taking clicks from the grid's own pointer
             // handling.

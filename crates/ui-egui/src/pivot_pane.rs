@@ -171,13 +171,16 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
             if ui.button(lang.tr("Calculated Field…")).clicked() {
                 app.run_or_alert("pivot.calculatedField", json!({"pivot": name}));
             }
-            egui::ComboBox::from_id_salt("pv_layout").selected_text(lang.tr("Report Layout")).show_ui(ui, |ui| {
+            let layout = egui::ComboBox::from_id_salt("pv_layout").selected_text(lang.tr("Report Layout")).show_ui(ui, |ui| {
                 for (l, v) in [("Compact", "compact"), ("Outline", "outline"), ("Tabular", "tabular")] {
                     if ui.button(lang.tr(l)).clicked() {
                         app.run_or_alert("pivot.layout", json!({"pivot": name, "layout": v}));
                     }
                 }
             });
+            // A combo shows its value, not what it sets: name it for assistive tech.
+            let name = lang.tr("Report Layout");
+            layout.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), name));
         });
         let _: Option<Json> = None;
     });

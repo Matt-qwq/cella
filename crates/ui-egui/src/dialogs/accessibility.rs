@@ -54,7 +54,12 @@ pub(super) fn accessibility(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialo
             let mut text = d.values.get(&key).and_then(Json::as_str).unwrap_or("").to_string();
             ui.horizontal(|ui| {
                 ui.label(crate::widgets::tr(ui, "Alt text"));
-                if ui.add(egui::TextEdit::singleline(&mut text).desired_width(220.0)).changed() {
+                let field = ui.add(egui::TextEdit::singleline(&mut text).desired_width(220.0));
+                // The label beside it names the object, not the field.
+                let name = crate::widgets::tr(ui, "Alt text");
+                let enabled = ui.is_enabled();
+                field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, name));
+                if field.changed() {
                     d.values.insert(key.clone(), json!(text));
                 }
                 if ui

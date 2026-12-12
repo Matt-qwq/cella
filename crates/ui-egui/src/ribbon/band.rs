@@ -251,7 +251,7 @@ impl<'a> Band<'a> {
     /// Starts a band at the cursor. `prefix` is the armed keytip prefix ("" when none).
     pub(crate) fn new(ui: &'a mut Ui, prefix: &str) -> Self {
         let origin = pos2(ui.cursor().min.x + EDGE, ui.cursor().min.y);
-        let limit = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::new("ribbon_band_limit"))).unwrap_or(f32::INFINITY);
+        let limit = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::unique("ribbon_band_limit"))).unwrap_or(f32::INFINITY);
         Self { ui, prefix: prefix.to_string(), origin, x: origin.x, groups: 0, drawn_right: origin.x, limit }
     }
 
@@ -279,7 +279,7 @@ impl<'a> Band<'a> {
     pub(crate) fn finish(self) -> Rect {
         let w = self.x - self.origin.x + EDGE;
         let drawn = self.drawn_right;
-        self.ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("ribbon_band_end"), drawn));
+        self.ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("ribbon_band_end"), drawn));
         self.ui.allocate_space(vec2(w, BAND_H)).1
     }
 }
@@ -383,7 +383,7 @@ impl Group<'_, '_> {
         let (name, enabled) = (crate::widgets::tr(self.ui, c.hint()), self.ui.is_enabled());
         // A field opens a list or edits a value; announcing it as a button would leave assistive
         // technology (and the tests that drive the theme) with nothing to name it by.
-        let role = if c.kind == Kind::Field { egui::WidgetType::ComboBox } else { egui::WidgetType::Button };
+        let role = if c.kind == Kind::Field { egui::Role::ComboBox } else { egui::Role::Button };
         resp.widget_info(|| match c.on {
             Some(on) => egui::WidgetInfo::selected(role, enabled, on, name),
             None => egui::WidgetInfo::labeled(role, enabled, name),
@@ -484,7 +484,7 @@ impl Group<'_, '_> {
         };
         if let Some(a) = &arrow {
             let enabled = self.ui.is_enabled();
-            a.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, arrow_tip));
+            a.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, arrow_tip));
         }
         self.keytip(c, r);
         let tip = tooltip_text(self.ui, c.hint());

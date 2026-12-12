@@ -389,8 +389,17 @@ pub(super) fn compare_ranges(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dial
             if ui.add(egui::TextEdit::singleline(&mut text).desired_width(FIELD_WIDTH)).changed() {
                 d.values.insert(key.into(), json!(text));
             }
-            let btn =
-                ui.add_sized(vec2(PICK_WIDTH, ui.spacing().interact_size.y), egui::Button::new(if active { "⌖" } else { "⊞" }).selected(active));
+            // A drawn icon, not "⊞": a glyph nothing installed can draw is a tofu box at best and,
+            // since egui 0.38, a panic in tests. Maximize reads as "pick on the sheet", Restore as
+            // "stop picking".
+            let btn = ui.add_sized(vec2(PICK_WIDTH, ui.spacing().interact_size.y), egui::Button::new("").selected(active));
+            let ink = crate::theme::Tokens::get(ui.ctx()).text;
+            crate::icons::paint(
+                ui.painter(),
+                btn.rect.shrink(6.0),
+                if active { crate::icons::Icon::Restore } else { crate::icons::Icon::Maximize },
+                ink,
+            );
             if btn.on_hover_text(lang.tr("Pick the range on the sheet")).clicked() {
                 app.ui.picking = if active { None } else { Some((d.name.clone(), key.to_string())) };
             }

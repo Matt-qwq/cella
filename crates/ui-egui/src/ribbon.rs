@@ -78,7 +78,7 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
     egui::Panel::top("title_bar").exact_size(TITLE_BAR_H).show_separator_line(false).frame(egui::Frame::NONE.fill(t.window)).show(ui, |ui| {
         let rect = ui.max_rect();
         // Dragging the empty title area moves the window.
-        let bg = ui.interact(rect, ui.id().with("drag_title"), Sense::click_and_drag());
+        let bg = ui.interact(rect, ui.scope_id().with("drag_title"), Sense::click_and_drag());
         if bg.drag_started() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
@@ -183,7 +183,7 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
                 let lang = app.ui.language;
                 let theme = icon_button(ui, Icon::Appearance, t.text_dim, "Dark Mode", vec2(28.0, 26.0));
                 let dark = ui.ctx().theme() == egui::Theme::Dark;
-                theme.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, dark, lang.tr("Dark Mode")));
+                theme.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, dark, lang.tr("Dark Mode")));
                 if theme.clicked() {
                     act(app, "view.darkMode", json!({}));
                 }
@@ -326,7 +326,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
             // keeps its size, the band is clipped at the edges, and a chevron on each side that
             // has more content moves it by half a window. A `»` menu that re-laid the band out in
             // a popup made the commands jump between two layouts; a scroll keeps one.
-            let scroll_key = egui::Id::new(("ribbon_scroll", tab.as_str()));
+            let scroll_key = egui::Id::unique(("ribbon_scroll", tab.as_str()));
             let mut offset: f32 = ui.ctx().data(|d| d.get_temp(scroll_key).unwrap_or(0.0));
             let (mut content_w, mut view_w) = (0.0, 0.0);
             ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
@@ -348,7 +348,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                 view_w = out.inner_rect.width();
                 // What the wheel or the trackpad did last frame is the offset this frame starts
                 // from, so the chevrons and the wheel never fight over it.
-                offset = out.state.offset.x;
+                offset = out.state.clamped_offset().x;
             });
             let max = (content_w - view_w).max(0.0);
             offset = offset.clamp(0.0, max);
@@ -361,9 +361,9 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                         pos2(if left { area.left() + 2.0 } else { area.right() - w - 2.0 }, area.top() + 4.0),
                         vec2(w, area.height() - 8.0),
                     );
-                    let resp = ui.interact(r, egui::Id::new(("ribbon_scroll_btn", tab.as_str(), left)), egui::Sense::click());
+                    let resp = ui.interact(r, egui::Id::unique(("ribbon_scroll_btn", tab.as_str(), left)), egui::Sense::click());
                     let hint = if left { "Scroll the ribbon left" } else { "Scroll the ribbon right" };
-                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, app.ui.language.tr(hint)));
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, app.ui.language.tr(hint)));
                     let hovered = resp.hovered();
                     ui.painter().rect_filled(r, 9.0, if hovered { t.hover } else { t.window });
                     ui.painter().rect_stroke(r, 9.0, Stroke::new(1.0, t.ribbon_border), egui::StrokeKind::Inside);

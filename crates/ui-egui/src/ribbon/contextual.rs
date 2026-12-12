@@ -26,8 +26,8 @@ pub(super) fn table_design(app: &mut SheetApp, ui: &mut Ui) {
     // The table's name, and the two structural actions beside it.
     band.group(|g| {
         g.widget(0, 140.0, |ui, rect| {
-            let field = egui::Id::new("cella.table_name_band");
-            if let Some(name) = crate::widgets::committed_text(ui, field, &tname, Some(rect.width() - 8.0))
+            let field = egui::Id::unique("cella.table_name_band");
+            if let Some(name) = crate::widgets::committed_text(ui, field, "Table Name", &tname, Some(rect.width() - 8.0))
                 && name != tname
             {
                 act(app, "table.rename", json!({"table": tname, "name": name}));

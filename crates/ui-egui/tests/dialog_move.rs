@@ -22,7 +22,7 @@ fn harness() -> Harness {
 }
 
 fn dialog_rect(h: &Harness, name: &str) -> egui::Rect {
-    h.ctx.memory(|m| m.area_rect(egui::Id::new("dialog").with(name))).unwrap()
+    h.ctx.memory(|m| m.area_rect(egui::Id::unique("dialog").with(name))).unwrap()
 }
 
 fn button(h: &mut Harness, pos: egui::Pos2, pressed: bool) {

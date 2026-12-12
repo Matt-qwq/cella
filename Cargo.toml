@@ -58,10 +58,10 @@ unicode-bidi = { version = "0.3", default-features = false, features = ["std", "
 rustybuzz = { version = "0.20", default-features = false, features = ["std"] }
 
 # ui
-egui = "0.36"
-egui_extras = { version = "0.36", default-features = false }
-eframe = { version = "0.36", default-features = false }
-egui_kittest = "0.36"
+egui = { version = "0.38", features = ["default_fonts"] }
+egui_extras = { version = "0.38", default-features = false }
+eframe = { version = "0.38", default-features = false }
+egui_kittest = "0.38"
 rfd = "0.17"
 arboard = { version = "3.6", default-features = false }
 # The desktop's preferred language, for the first-run interface language (native only).
@@ -74,7 +74,7 @@ skrifa = { version = "0.44", default-features = false, features = ["std"] }
 # feature of its own in, e.g. the PNG encoder).
 vello_cpu = { version = "0.1", default-features = false, features = ["std", "u8_pipeline", "f32_pipeline"] }
 # Real font bytes for tests (Ubuntu Light, compiled into epaint).
-epaint_default_fonts = "0.36"
+epaint_default_fonts = "0.38"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -60,7 +60,9 @@ fn print_settings_are_visible_in_a_narrow_window() {
         receiver
     }));
     app.run("ui.backstage", json!({"page":"print"})).unwrap();
-    let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(800.0, 700.0)).build_ui_state(
+    // The printer and duplex combos are named with `labelled_by` (the recommend way in egui),
+    // which kittest's name check does not read: it looks for a label of the widget's own node.
+    let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(800.0, 700.0)).with_accessibility_check(false).build_ui_state(
         |ui, app: &mut SheetApp| {
             app.logic(ui.ctx());
             app.ui(ui);

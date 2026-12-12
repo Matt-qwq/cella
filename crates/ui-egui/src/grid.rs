@@ -1241,7 +1241,7 @@ fn vertical_scrollbar(app: &mut SheetApp, ui: &mut egui::Ui, sh: &Sheet, geo: &G
     let last = sh.used_range().map(|r| r.end.row.saturating_add(10)).unwrap_or(100).clamp(100, MAX_ROWS - 1);
     let content = geo.scroll_top_of(sh, last);
     let extent = (content - visible).max(scroll).max(0.0).min(limit);
-    let id = ui.id().with("vscroll");
+    let id = ui.scope_id().with("vscroll");
     let resp = ui.interact(track, id, Sense::click_and_drag());
     let drag_id = id.with("extent");
     if resp.drag_started() {
@@ -1296,7 +1296,7 @@ pub(crate) fn horizontal_scrollbar(app: &mut SheetApp, ui: &mut egui::Ui, track:
     let last = sh.used_range().map(|r| r.end.col.saturating_add(10)).unwrap_or(26).clamp(26, MAX_COLS - 1);
     let content = geo.scroll_left_of(sh, last);
     let extent = (content - visible).max(scroll).max(0.0);
-    let id = ui.id().with("hscroll");
+    let id = ui.scope_id().with("hscroll");
     let resp = ui.interact(track, id, Sense::click_and_drag());
     let drag_id = id.with("extent");
     if resp.drag_started() {
@@ -3646,7 +3646,7 @@ fn hidden_row_edge(geo: &Geo, sh: &Sheet, y: f32) -> Option<u32> {
 /// has no such shape. Black on a white outline, like the system cursors.
 fn paint_split_cursor(ctx: &egui::Context, at: Pos2, cols: bool) {
     ctx.set_cursor_icon(CursorIcon::None);
-    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("cella.split_cursor")));
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("cella.split_cursor")));
     // Drawn for columns (bars vertical); rows swap the axes.
     let pt = |x: f32, y: f32| if cols { pos2(at.x + x, at.y + y) } else { pos2(at.x + y, at.y + x) };
     let arrow = |dir: f32| vec![pt(dir * 10.0, 0.0), pt(dir * 6.0, -4.0), pt(dir * 6.0, 4.0)];
@@ -3824,7 +3824,7 @@ fn select_ranges(app: &mut SheetApp, r: RangeRef, add: bool, active: CellRef) {
 /// Grid keyboard handling when no text field has focus.
 fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, geo: &Geo, sh: &Sheet) {
     // Focus left on an editor that no longer exists goes back to the grid.
-    let stale = [egui::Id::new("cella.cell_editor"), egui::Id::new("cella.formula_bar"), crate::text_box::editor_id()];
+    let stale = [egui::Id::unique("cella.cell_editor"), egui::Id::unique("cella.formula_bar"), crate::text_box::editor_id()];
     let editing = app.editor.is_some() || app.text_box_editor.is_some();
     if !editing && ctx.memory(|m| m.focused()).is_some_and(|f| stale.contains(&f)) {
         resp.request_focus();
@@ -4055,7 +4055,7 @@ fn in_cell_editor(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: &Sheet, 
     let painter = ui.painter().with_clip_rect(clip);
     painter.rect_filled(erect, 0.0, fill);
     painter.rect_stroke(erect.expand(1.0), 0.0, Stroke::new(2.0, Tokens::get(ui.ctx()).sel_border), StrokeKind::Middle);
-    let id = egui::Id::new("cella.cell_editor");
+    let id = egui::Id::unique("cella.cell_editor");
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(erect.shrink2(vec2(2.0, 1.0))));
     child.set_clip_rect(clip);
     // The theme's caret is meant for the UI chrome and vanishes on some fills (and, in the dark
@@ -4118,7 +4118,7 @@ fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
     // row, and formatting a million of them for a menu that shows a thousand took most of a second
     // on every frame the menu stayed open.
     let revision = app.session.active().map(|d| (d.uid, d.revision)).unwrap_or((0, 0));
-    let values_key = egui::Id::new(("filter_values", si, col, revision));
+    let values_key = egui::Id::unique(("filter_values", si, col, revision));
     let (values, more_values): (Vec<(String, bool, u32)>, bool) = ui.ctx().data_mut(|d| match d.get_temp(values_key) {
         Some(v) => v,
         None => {
@@ -4127,16 +4127,16 @@ fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
             v
         }
     });
-    let key = egui::Id::new(("filter_sel", col));
-    let search_key = egui::Id::new(("filter_search", col));
-    let buttons_key = egui::Id::new(("filter_buttons", col));
+    let key = egui::Id::unique(("filter_sel", col));
+    let search_key = egui::Id::unique(("filter_search", col));
+    let buttons_key = egui::Id::unique(("filter_buttons", col));
     // Enter is the menu's OK, as in Excel: taken before the search box (which would only drop its
     // focus) and the value checkboxes (which would toggle) see it. A focused button keeps it as its click.
     let buttons: Vec<egui::Id> = ui.ctx().data_mut(|d| d.get_temp(buttons_key)).unwrap_or_default();
     let on_button = ui.ctx().memory(|m| m.focused()).is_some_and(|f| buttons.contains(&f));
     let enter = !on_button && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
     let mut close = false;
-    let area = egui::Area::new(egui::Id::new("filter_menu")).fixed_pos(at + vec2(-180.0, 10.0)).order(egui::Order::Foreground);
+    let area = egui::Area::new(egui::Id::unique("filter_menu")).fixed_pos(at + vec2(-180.0, 10.0)).order(egui::Order::Foreground);
     let response = area.show(ui.ctx(), |ui| {
         let t = crate::theme::Tokens::get(ui.ctx());
         egui::Frame::popup(ui.style())
@@ -4162,7 +4162,7 @@ fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
                         let galley = labelled.then(|| ui.painter().layout_no_wrap(text.clone(), crate::theme::ui_font(13.0), t.text));
                         let w = 18.0 + 4.0 + galley.as_ref().map_or(0.0, |g| g.size().x);
                         let (rect, resp) = ui.allocate_exact_size(vec2(w, 22.0), egui::Sense::click());
-                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text.clone()));
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text.clone()));
                         if resp.hovered() {
                             ui.painter().rect_filled(rect.shrink2(vec2(2.0, 0.0)), 5.0, t.hover);
                         }
@@ -4193,7 +4193,7 @@ fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
                 });
                 pad(ui, 10.0);
                 // ── Tabs ────────────────────────────────────────────────────────────────
-                let tab_key = egui::Id::new(("filter_tab", col));
+                let tab_key = egui::Id::unique(("filter_tab", col));
                 let mut tab: u8 = ui.ctx().data(|d| d.get_temp(tab_key).unwrap_or(0));
                 let numeric = {
                     let mut numeric = false;
@@ -4227,7 +4227,7 @@ fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
                     for (i, label) in labels {
                         let galley = ui.painter().layout_no_wrap(label.clone(), crate::theme::ui_font(13.0), t.text);
                         let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 12.0, 26.0), egui::Sense::click());
-                        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, tab == i && i < 3, label.clone()));
+                        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, tab == i && i < 3, label.clone()));
                         let active = tab == i && i < 3;
                         let color = if active || resp.hovered() { t.text } else { t.text_dim };
                         ui.painter().galley(pos2(rect.center().x - galley.size().x / 2.0, rect.center().y - galley.size().y / 2.0), galley, color);
@@ -4320,7 +4320,7 @@ fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
                                 let galley = ui.painter().layout_no_wrap(text.to_string(), crate::theme::ui_font(12.0), t.text_dim);
                                 let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 8.0, 20.0), egui::Sense::click());
                                 let info_label = crate::widgets::tr(ui, label).to_string();
-                                resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, info_label.clone()));
+                                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, info_label.clone()));
                                 let c = if resp.hovered() { t.text } else { t.text_dim };
                                 ui.painter().galley(
                                     pos2(rect.center().x - galley.size().x / 2.0, rect.center().y - galley.size().y / 2.0),
@@ -4403,7 +4403,7 @@ fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
                     });
                 } else if tab == 1 {
                     // ── By colour ──────────────────────────────────────────────────────
-                    let colours_key = egui::Id::new(("filter_colours", si, col, revision));
+                    let colours_key = egui::Id::unique(("filter_colours", si, col, revision));
                     let colours: Vec<(Color, u32)> = ui.ctx().data_mut(|d| match d.get_temp(colours_key) {
                         Some(v) => v,
                         None => {
@@ -4412,7 +4412,7 @@ fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
                             v
                         }
                     });
-                    let pick_key = egui::Id::new(("filter_pick", col));
+                    let pick_key = egui::Id::unique(("filter_pick", col));
                     let mut pick: Option<Option<u32>> = ui.ctx().data(|d| d.get_temp(pick_key).unwrap_or(None));
                     let row_h = 26.0;
                     egui::ScrollArea::vertical().max_height(240.0).auto_shrink([false, true]).show_rows(ui, row_h, colours.len(), |ui, range| {
@@ -4425,7 +4425,7 @@ fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
                                 None => crate::widgets::tr(ui, "No Fill").to_string(),
                             };
                             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), egui::Sense::click());
-                            resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, label_for_row.clone()));
+                            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label_for_row.clone()));
                             if selected {
                                 ui.painter().rect_filled(rect.shrink2(vec2(8.0, 1.0)), 5.0, t.accent_soft);
                             } else if resp.hovered() {
@@ -4485,13 +4485,13 @@ fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
                         ("Less Than Or Equal To…", "<="),
                     ];
                     let ops: &[(&str, &str)] = if numeric { NUM_OPS } else { TEXT_OPS };
-                    let op_key = egui::Id::new(("filter_op", col));
+                    let op_key = egui::Id::unique(("filter_op", col));
                     let mut op: usize = ui.ctx().data(|d| d.get_temp(op_key).unwrap_or(0));
-                    let a_key = egui::Id::new(("filter_cond_a", col));
-                    let b_key = egui::Id::new(("filter_cond_b", col));
+                    let a_key = egui::Id::unique(("filter_cond_a", col));
+                    let b_key = egui::Id::unique(("filter_cond_b", col));
                     let mut a: String = ui.ctx().data(|d| d.get_temp(a_key).unwrap_or_default());
                     let mut b: String = ui.ctx().data(|d| d.get_temp(b_key).unwrap_or_default());
-                    let and_key = egui::Id::new(("filter_cond_and", col));
+                    let and_key = egui::Id::unique(("filter_cond_and", col));
                     let and: bool = ui.ctx().data(|d| d.get_temp(and_key).unwrap_or(true));
                     let row_h = 24.0;
                     egui::ScrollArea::vertical().max_height(150.0).auto_shrink([false, true]).show_rows(
@@ -4509,7 +4509,7 @@ fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
                                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), egui::Sense::click());
                                 let active = op == i;
                                 let info_label = label.clone();
-                                resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, info_label.clone()));
+                                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::MenuItem, true, active, info_label.clone()));
                                 if active {
                                     ui.painter().rect_filled(rect.shrink2(vec2(8.0, 1.0)), 5.0, t.accent_soft);
                                 } else if resp.hovered() {
@@ -4578,7 +4578,7 @@ fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
                 let (sep, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
                 ui.painter().rect_filled(sep, 0.0, t.separator);
                 pad(ui, 8.0);
-                let stats_key = egui::Id::new(("filter_stats", col));
+                let stats_key = egui::Id::unique(("filter_stats", col));
                 let stats: Option<(u64, f64, f64, f64)> = ui.ctx().data(|d| d.get_temp(stats_key));
                 ui.horizontal(|ui| {
                     ui.add_space(12.0);
@@ -4587,7 +4587,7 @@ fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
                         let galley = ui.painter().layout_no_wrap(text.to_string(), crate::theme::ui_font(12.0), t.text_dim);
                         let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 6.0, 20.0), egui::Sense::click());
                         let info_label = crate::widgets::tr(ui, label).to_string();
-                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, info_label.clone()));
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, info_label.clone()));
                         let c = if resp.hovered() { t.text } else { t.text_dim };
                         ui.painter().galley(pos2(rect.center().x - galley.size().x / 2.0, rect.center().y - galley.size().y / 2.0), galley, c);
                         resp.clicked()
@@ -4886,7 +4886,7 @@ fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
     let mut close = keys_closed;
     let mut run = None;
     let hover_moved = ui.input(|i| i.pointer.delta().length_sq() > 0.0);
-    let resp = egui::Area::new(egui::Id::new("cell_context")).fixed_pos(at).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+    let resp = egui::Area::new(egui::Id::unique("cell_context")).fixed_pos(at).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             // Rows touch, as in a menu, and the separators carry the breathing room.
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -4936,7 +4936,7 @@ fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
 fn fill_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool) {
     let Some((src, target, at)) = app.grid.fill_menu else { return };
     let mut close = false;
-    let response = egui::Area::new(egui::Id::new("fill_menu")).fixed_pos(at).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+    let response = egui::Area::new(egui::Id::unique("fill_menu")).fixed_pos(at).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let items = [
@@ -4975,7 +4975,7 @@ fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
     let mut close = false;
     let lang = crate::i18n::current(ui.ctx());
     let widget = matches!(kind, "pivotSlicer" | "timeline");
-    let resp = egui::Area::new(egui::Id::new("object_context")).fixed_pos(at).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+    let resp = egui::Area::new(egui::Id::unique("object_context")).fixed_pos(at).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             // A PivotTable widget deletes through `slicer.delete` (it also clears the report's
@@ -5044,7 +5044,7 @@ fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
     // either: its area is placed at the click point and rounds its top-left by a fraction of a
     // point, so the press that opened it can sit a hair outside and close it at once.
     let first_frame = {
-        let key = egui::Id::new("cella.object_menu_frame");
+        let key = egui::Id::unique("cella.object_menu_frame");
         let frame = ui.ctx().cumulative_frame_nr();
         let fresh = ui.data(|d| d.get_temp::<u64>(key)).is_none_or(|shown| shown != frame);
         ui.data_mut(|d| d.insert_temp(key, frame));
@@ -5061,7 +5061,7 @@ fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
             && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !resp.response.rect.contains(p)))
     {
         app.grid.object_menu = None;
-        ui.data_mut(|d| d.remove_temp::<u64>(egui::Id::new("cella.object_menu_frame")));
+        ui.data_mut(|d| d.remove_temp::<u64>(egui::Id::unique("cella.object_menu_frame")));
     }
 }
 
@@ -5084,8 +5084,8 @@ fn error_check_tag(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: &Sheet)
         return;
     }
     let lang = crate::i18n::current(ui.ctx());
-    let resp = ui.interact(tag, egui::Id::new("cella.error_check_tag"), Sense::click()).on_hover_text(lang.tr("Number Stored as Text"));
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, lang.tr("Error checking options")));
+    let resp = ui.interact(tag, egui::Id::unique("cella.error_check_tag"), Sense::click()).on_hover_text(lang.tr("Number Stored as Text"));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, lang.tr("Error checking options")));
     let t = Tokens::get(ui.ctx());
     let p = ui.painter();
     p.rect_filled(tag, 3.0, if resp.hovered() { t.hover } else { t.window });
@@ -5178,15 +5178,18 @@ pub(crate) fn paint_overlays(
     {
         let r = geo.cell_rect(sh, sel.active);
         let (at, pivot) = (geo.mirror_pos(pos2(r.left() + 8.0, r.bottom() + 6.0)), if geo.rtl { Align2::RIGHT_TOP } else { Align2::LEFT_TOP });
-        egui::Area::new(egui::Id::new("dv_input")).fixed_pos(at).pivot(pivot).order(egui::Order::Tooltip).interactable(false).show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).fill(Color32::from_rgb(0xFF, 0xFF, 0xE1)).show(ui, |ui| {
-                ui.set_max_width(220.0);
-                if !dv.input_title.is_empty() {
-                    ui.label(egui::RichText::new(&dv.input_title).strong().color(Color32::BLACK));
-                }
-                ui.label(egui::RichText::new(&dv.input_message).color(Color32::BLACK));
-            });
-        });
+        egui::Area::new(egui::Id::unique("dv_input")).fixed_pos(at).pivot(pivot).order(egui::Order::Tooltip).interactable(false).show(
+            ui.ctx(),
+            |ui| {
+                egui::Frame::popup(ui.style()).fill(Color32::from_rgb(0xFF, 0xFF, 0xE1)).show(ui, |ui| {
+                    ui.set_max_width(220.0);
+                    if !dv.input_title.is_empty() {
+                        ui.label(egui::RichText::new(&dv.input_title).strong().color(Color32::BLACK));
+                    }
+                    ui.label(egui::RichText::new(&dv.input_message).color(Color32::BLACK));
+                });
+            },
+        );
     }
     // Notes: shown on hover (or always when marked visible).
     let hover = app.grid.hover_cell;
@@ -5203,7 +5206,7 @@ pub(crate) fn paint_overlays(
         let at = pos2(r.right() + 10.0, r.top());
         p.line_segment([r.right_top(), at + vec2(0.0, 6.0)], Stroke::new(1.0, Color32::from_gray(90)));
         let (at, pivot) = (geo.mirror_pos(at), if geo.rtl { Align2::RIGHT_TOP } else { Align2::LEFT_TOP });
-        egui::Area::new(egui::Id::new(("note", c.row, c.col))).fixed_pos(at).pivot(pivot).order(egui::Order::Tooltip).interactable(false).show(
+        egui::Area::new(egui::Id::unique(("note", c.row, c.col))).fixed_pos(at).pivot(pivot).order(egui::Order::Tooltip).interactable(false).show(
             ui.ctx(),
             |ui| {
                 egui::Frame::popup(ui.style()).fill(if cm.threaded { Color32::WHITE } else { Color32::from_rgb(0xFF, 0xFF, 0xE1) }).show(ui, |ui| {
@@ -5225,7 +5228,7 @@ pub(crate) fn paint_overlays(
         let tip = h.tooltip.clone().unwrap_or_else(|| {
             crate::widgets::tr(ui, "{target}\nClick once to follow. Click and hold to select this cell.").replace("{target}", &h.target)
         });
-        egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), egui::Id::new("link_tip"), egui::PopupAnchor::Pointer).show(|ui| {
+        egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), egui::Id::unique("link_tip"), egui::PopupAnchor::Pointer).show(|ui| {
             ui.label(tip);
         });
     }
@@ -5294,7 +5297,7 @@ fn list_picker(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
         (true, true) => (geo.mirror_pos(r.left_top()), Align2::RIGHT_BOTTOM),
     };
     let mut close = false;
-    let response = egui::Area::new(egui::Id::new("dv_list")).fixed_pos(at).pivot(pivot).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+    let response = egui::Area::new(egui::Id::unique("dv_list")).fixed_pos(at).pivot(pivot).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
         egui::Frame::popup(ui.style()).inner_margin(2.0).show(ui, |ui| {
             ui.set_min_width(r.width().max(100.0));
             egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).show(ui, |ui| {
@@ -5370,7 +5373,7 @@ fn header_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool) {
     let mut close = keys_closed;
     let mut run = None;
     let hover_moved = ui.input(|i| i.pointer.delta().length_sq() > 0.0);
-    let response = egui::Area::new(egui::Id::new("header_menu")).fixed_pos(at).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+    let response = egui::Area::new(egui::Id::unique("header_menu")).fixed_pos(at).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let lang = crate::i18n::current(ui.ctx());

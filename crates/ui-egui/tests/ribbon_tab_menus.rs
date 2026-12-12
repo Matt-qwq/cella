@@ -79,10 +79,14 @@ fn open(h: &mut Harness, label: &str, nth: usize) -> Rect {
 /// menu. The band can hold a cell of the same name — Insert's "Text Box" is both a cell and the
 /// last row of the Shapes menu — and the menu is always the lower of the two.
 fn row_rect(h: &Harness, control: Rect, label: &str) -> Rect {
-    let rows = h.query_all_by_label(label).map(|n| n.rect()).filter(|r| r.top() > control.bottom());
-    let lowest = rows.fold(Rect::ZERO, |a, b| if b.top() > a.top() { b } else { a });
-    assert!(lowest.top() > control.bottom(), "{label}: no menu row below the control");
-    lowest
+    // A label can also name something elsewhere in the window: take the row of the shared height
+    // that sits closest under the control, which is the menu's.
+    let row = h
+        .query_all_by_label(label)
+        .map(|n| n.rect())
+        .filter(|r| r.top() > control.bottom() && (r.height() - MENU_ROW_HEIGHT).abs() < 0.5)
+        .min_by(|a, b| a.top().total_cmp(&b.top()));
+    row.unwrap_or_else(|| panic!("{label}: no menu row below the control"))
 }
 
 /// Every row of the open menu, in order: `(English label, what it runs)`, with `("-", "")` for a

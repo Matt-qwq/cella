@@ -62,7 +62,7 @@ impl Cache {
             }
         }
         let decoded = source.and_then(|(format, _)| decode_format(picture, format));
-        let bytes = decoded.as_ref().map_or(0, |image| image.pixels.len() * 4);
+        let bytes = decoded.as_ref().map_or(0, |image| image.pixels().len() * 4);
         let texture = decoded.map(|image| ctx.load_texture("cell picture", image, egui::TextureOptions::LINEAR));
         self.bytes += bytes;
         self.entries.insert(key, Entry { source: Arc::downgrade(picture), texture: texture.clone(), bytes, used: frame });
@@ -122,11 +122,11 @@ pub(crate) fn paint(painter: &Painter, cell: Rect, picture: &Arc<CellPicture>) {
     }
     // Context-local handles must never leak between offscreen, native or browser
     // egui contexts, even when a workbook shares its Arc payload with another view.
-    let cache = painter.ctx().data_mut(|data| data.get_temp_mut_or_default::<Arc<Mutex<Cache>>>(egui::Id::new("cella.cell_pictures")).clone());
+    let cache = painter.ctx().data_mut(|data| data.get_temp_mut_or_default::<Arc<Mutex<Cache>>>(egui::Id::unique("cella.cell_pictures")).clone());
     let texture = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).texture(painter.ctx(), picture);
     let painter = painter.with_clip_rect(cell.intersect(painter.clip_rect()));
     if let Some(texture) = texture {
-        if let Some(rect) = fitted_rect(cell, texture.size()) {
+        if let Some(rect) = fitted_rect(cell, texture.resolution()) {
             painter.image(texture.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
     } else {
@@ -177,7 +177,7 @@ mod tests {
         assert!(cache.entries.len() <= MAX_CACHE_ITEMS);
         assert!(cache.bytes <= MAX_CACHE_BYTES);
         assert!(decode(&CellPicture { data: vec![], mime: "image/png".into(), alt: String::new() }).is_none());
-        assert_eq!(decode(&red).ok_or("decode failed")?.pixels.first(), Some(&Color32::RED));
+        assert_eq!(decode(&red).ok_or("decode failed")?.pixels().first(), Some(&Color32::RED));
         Ok(())
     }
 }

@@ -59,7 +59,7 @@ pub fn tooltip_text(ui: &Ui, tip: &str) -> String {
 pub fn icon_button(ui: &mut Ui, icon: Icon, color: Color32, tip: &str, size: egui::Vec2) -> Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let (name, enabled) = (tr(ui, tip), ui.is_enabled());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
     let t = Tokens::get(ui.ctx());
     if resp.is_pointer_button_down_on() {
         ui.painter().rect_filled(rect, 4.0, t.pressed);
@@ -76,7 +76,7 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, color: Color32, tip: &str, size: egu
 pub fn toggle_button(ui: &mut Ui, icon: Icon, on: bool, tip: &str) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 24.0), Sense::click());
     let (name, enabled) = (tr(ui, tip), ui.is_enabled());
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, on, name));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, name));
     let t = Tokens::get(ui.ctx());
     if on {
         ui.painter().rect_filled(rect, 4.0, t.pressed);
@@ -160,8 +160,8 @@ pub fn split_button(ui: &mut Ui, icon: Icon, accent: Option<Color32>, on: Option
     let (rect, _) = ui.allocate_exact_size(vec2(38.0, 24.0), Sense::hover());
     let main = Rect::from_min_size(rect.min, vec2(25.0, 24.0));
     let arrow = Rect::from_min_max(pos2(main.right(), rect.top()), rect.max);
-    let m = ui.interact(main, ui.id().with((tip, "main")), Sense::click());
-    let a = ui.interact(arrow, ui.id().with((tip, "arrow")), Sense::click());
+    let m = ui.interact(main, ui.scope_id().with((tip, "main")), Sense::click());
+    let a = ui.interact(arrow, ui.scope_id().with((tip, "arrow")), Sense::click());
     if on == Some(true) {
         // A toggle's pressed state wins over hover, as it does on the plain toggle buttons.
         ui.painter().rect_filled(rect, 4.0, t.pressed);
@@ -182,21 +182,25 @@ pub fn split_button(ui: &mut Ui, icon: Icon, accent: Option<Color32>, on: Option
     let name = tooltip_text(ui, tip);
     let enabled = ui.is_enabled();
     m.widget_info(|| match on {
-        Some(on) => egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, on, name.clone()),
-        None => egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name.clone()),
+        Some(on) => egui::WidgetInfo::selected(egui::Role::Button, enabled, on, name.clone()),
+        None => egui::WidgetInfo::labeled(egui::Role::Button, enabled, name.clone()),
     });
     // Both halves share the control's name; a query tells them apart by their rectangles.
-    a.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name.clone()));
+    a.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name.clone()));
     (m.on_hover_text(name).clicked(), a)
 }
 
 /// A one-line text field for a value stored in the workbook, which callers reload every frame. The text being typed is
 /// kept in egui memory until the field loses focus, then returned to commit (`None` when Escape cancels the edit).
-pub fn committed_text(ui: &mut Ui, id: egui::Id, current: &str, width: Option<f32>) -> Option<String> {
+pub fn committed_text(ui: &mut Ui, id: egui::Id, label: &str, current: &str, width: Option<f32>) -> Option<String> {
     let width = width.unwrap_or(ui.spacing().text_edit_width);
     let draft = id.with("draft");
     let mut text = ui.data_mut(|d| d.get_temp::<String>(draft)).unwrap_or_else(|| current.to_string());
     let r = ui.add(egui::TextEdit::singleline(&mut text).id(id).desired_width(width));
+    // A field with no name cannot be announced: name it for what it edits.
+    let label = crate::widgets::tr(ui, label);
+    let enabled = ui.is_enabled();
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, label));
     if r.lost_focus() {
         ui.data_mut(|d| d.remove::<String>(draft));
         return (!ui.input(|i| i.key_pressed(egui::Key::Escape))).then_some(text);
@@ -239,7 +243,7 @@ pub fn remember_color(recent: &mut Vec<String>, hex: &str) {
 }
 
 fn recent_colors_id() -> egui::Id {
-    egui::Id::new("cella.recent_colors")
+    egui::Id::unique("cella.recent_colors")
 }
 
 /// The More Colors… picker's state while it is open in a palette.
@@ -273,7 +277,7 @@ fn palette(ui: &mut Ui, theme_colors: &[u32; 12], none_label: &str, more_colors:
     let mut picked = None;
     const ROWS: usize = 7; // 6 tint rows + 1 standard row
     const COLS: usize = 10;
-    let pal_id = ui.id().with("__color_palette");
+    let pal_id = ui.scope_id().with("__color_palette");
     let mut cur: Option<(usize, usize)> = ui.data_mut(|d| d.get_temp(pal_id)).unwrap_or(None);
     let more_id = pal_id.with("more");
     let mut more: Option<MoreColors> = ui.data_mut(|d| d.get_temp(more_id)).unwrap_or(None);
@@ -354,7 +358,7 @@ fn palette(ui: &mut Ui, theme_colors: &[u32; 12], none_label: &str, more_colors:
     ui.label(egui::RichText::new(crate::widgets::tr(ui, "Theme Colors")).small());
     let order = [0usize, 1, 2, 3, 4, 5, 6, 7, 8, 9];
     let tints = [0.0f64, 0.8, 0.6, 0.4, -0.25, -0.5];
-    egui::Grid::new(ui.id().with("theme_grid")).spacing(vec2(2.0, 2.0)).show(ui, |ui| {
+    egui::Grid::new(ui.scope_id().with("theme_grid")).spacing(vec2(2.0, 2.0)).show(ui, |ui| {
         for (row, tint) in tints.iter().enumerate() {
             for (col, &i) in order.iter().enumerate() {
                 let base = theme_colors.get(i).copied().unwrap_or(0);
@@ -466,7 +470,7 @@ pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
     let title = app.ui.language.tr(&title).to_owned();
     let msg = app.ui.language.tr_error(&msg);
     let mut close = false;
-    egui::Modal::new(egui::Id::new("message_box")).show(ctx, |ui| {
+    egui::Modal::new(egui::Id::unique("message_box")).show(ctx, |ui| {
         ui.set_width(380.0);
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
@@ -554,16 +558,16 @@ pub fn toast(app: &mut SheetApp, ctx: &egui::Context) {
     let rise = toast_rise(age, calm);
     let msg = app.ui.language.tr_error(&msg);
     let Some(rect) = app.grid.rect else { return };
-    egui::Area::new(egui::Id::new("toast")).fixed_pos(pos2(rect.center().x - 160.0, rect.bottom() - 48.0 + rise)).order(egui::Order::Tooltip).show(
-        ctx,
-        |ui| {
+    egui::Area::new(egui::Id::unique("toast"))
+        .fixed_pos(pos2(rect.center().x - 160.0, rect.bottom() - 48.0 + rise))
+        .order(egui::Order::Tooltip)
+        .show(ctx, |ui| {
             ui.set_opacity(alpha);
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_max_width(320.0);
                 ui.label(msg);
             });
-        },
-    );
+        });
     // Animate while entering or leaving; otherwise the toast only needs to be checked for expiry.
     let animating = !(TOAST_IN_MS..=TOAST_MS - TOAST_OUT_MS).contains(&age);
     ctx.request_repaint_after(std::time::Duration::from_millis(if animating { 16 } else { 200 }));
@@ -821,7 +825,7 @@ fn menu_entry(
         let at = pos2(rect.right() - MENU_LETTER_RIGHT, rect.center().y);
         ui.painter().text(at, Align2::RIGHT_CENTER, c.to_ascii_uppercase().to_string(), crate::theme::ui_font(11.0), letter_ink);
     }
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     resp
 }
 
@@ -885,11 +889,14 @@ fn open_by_letter(ui: &mut egui::Ui, resp: &egui::Response, accel: Option<char>,
     // The pass the letter was typed in, and where the pointer was then. A flag older than the
     // last pass belongs to a menu that has closed since: it must not open this one.
     let stored = ui.ctx().data(|d| d.get_temp::<(u64, Option<egui::Pos2>)>(flag));
-    let was_open = stored.is_some_and(|(at, _)| at.saturating_add(1) >= pass);
+    // The submenu needs a couple of passes to lay itself out (its first pass measures), and the
+    // menu drops an open item that was not shown in the previous pass: the request has to outlive
+    // that, so it stands for a handful of passes rather than one.
+    let was_open = stored.is_some_and(|(at, _)| at.saturating_add(6) >= pass);
     let hit = accel.is_some() && typed == accel;
     // (Nothing that touches the context may run inside `from_ui`'s closure: it holds the context's
     // data lock.)
-    let menu_id = MenuState::from_ui(ui, |_, stack| stack.id);
+    let menu_id = MenuState::from_ui(ui, |_, stack| stack.unique_id);
     let root = ui.ctx().read_response(menu_id);
     let hover = ui.ctx().pointer_hover_pos();
     let in_menu = match (root, hover) {
@@ -905,9 +912,10 @@ fn open_by_letter(ui: &mut egui::Ui, resp: &egui::Response, accel: Option<char>,
         return;
     }
     ui.ctx().data_mut(|d| d.insert_temp(flag, (pass, hover)));
-    // The menu drops an open item that was not shown in the previous pass, so the submenu counts
-    // as shown this pass before the menu state names it.
-    MenuState::from_id(ui.ctx(), id, |_| {});
+    // Both the menu and the submenu itself have to have been "shown" for the open item to survive
+    // the next pass's clean-up.
+    MenuState::mark_shown(ui.ctx(), id);
+    MenuState::mark_shown(ui.ctx(), menu_id);
     MenuState::from_ui(ui, |state, _| state.open_item = Some(id));
 }
 
@@ -1010,6 +1018,6 @@ pub fn list_row(ui: &mut egui::Ui, label: &str, detail: Option<&str>, current: b
         let detail_ink = if enabled { t.text_dim } else { t.text_disabled };
         ui.painter().with_clip_rect(clip).text(pos2(right, rect.center().y), Align2::RIGHT_CENTER, detail, menu_font(ui), detail_ink);
     }
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     resp
 }

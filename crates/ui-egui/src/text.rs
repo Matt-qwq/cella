@@ -480,7 +480,7 @@ pub fn paint_galley_rotated(painter: &Painter, pos: Pos2, galley: &std::sync::Ar
     // The rows' quads carry atlas coordinates in texels, like every text shape epaint tessellates;
     // the final mesh needs them normalized, as the tessellator would.
     let uv_scale = painter.fonts(|f| {
-        let [w, h] = f.font_image_size();
+        let [w, h] = f.font_image_resolution();
         egui::vec2(1.0 / (w.max(1) as f32), 1.0 / (h.max(1) as f32))
     });
     painter.add(synthetic_mesh(galley, size, pos, color, synth, angle, ppp, uv_scale));
@@ -776,7 +776,7 @@ impl GridText {
             let bytes = match inner.bytes.get(&(key.clone(), source)) {
                 Some(b) => b.clone(),
                 None => {
-                    let bytes: std::sync::Arc<[u8]> = std::sync::Arc::from(fd.font.as_ref());
+                    let bytes: std::sync::Arc<[u8]> = std::sync::Arc::from((*fd.font).as_ref() as &[u8]);
                     inner.bytes.insert((key.clone(), source), bytes.clone());
                     bytes
                 }

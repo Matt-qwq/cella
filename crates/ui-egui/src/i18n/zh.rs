@@ -3,6 +3,7 @@
 pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
         "Paste" => "粘贴",
+        "Name Box" => "名称框",
         "Scroll the ribbon left" => "向左滚动功能区",
         "Scroll the ribbon right" => "向右滚动功能区",
         "Paste Values" => "粘贴值",
@@ -1098,7 +1099,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Show as No Calculation" => "不计算",
         "Show as Rank" => "按排名显示",
         "Show as Running Total" => "以累计总计显示",
-        "Show Formulas (⌃`)" => "显示公式 (⌃`)",
+        "Show Formulas (Ctrl+Backtick)" => "显示公式 (Ctrl+`)",
         "Show password" => "显示密码",
         "Shrink to fit" => "缩小字体填充",
         "Single" => "单下划线",

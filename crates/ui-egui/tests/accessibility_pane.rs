@@ -50,10 +50,8 @@ fn the_dialog_goes_to_an_object_and_takes_its_alt_text() {
     assert_eq!(h.state().selected_chart, Some(id), "the chart is selected");
 
     // The field takes a description and Set writes it; the issue list refreshes without it. The
-    // name box and the formula bar are text inputs too, so the field is found beside its label.
-    let label = h.get_by_label("Alt text").rect();
-    let field =
-        h.get_all_by_role(Role::TextInput).map(|n| n.rect()).find(|r| (r.center().y - label.center().y).abs() < 8.0).expect("the alt text field");
+    // field is a text input named for its label.
+    let field = h.get_by_role_and_label(Role::TextInput, "Alt text").rect();
     click(&mut h, field.center());
     h.input_mut().events.push(Event::Text("Sales by region".into()));
     h.run_steps(2);
