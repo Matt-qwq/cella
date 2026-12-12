@@ -38,6 +38,11 @@ fn main() {
     let mut filter_tab: Option<u8> = None;
     let mut backstage = false;
     let mut right_click: Option<(f32, f32)> = None;
+    let mut click: Option<(f32, f32)> = None;
+    let mut hover: Option<(f32, f32)> = None;
+    let mut click_labels: Vec<String> = vec![];
+    let mut hover_label: Option<String> = None;
+    let mut dump_labels = false;
     let mut fake_link: Option<String> = None;
     let mut wait_fonts = false;
     let mut lcd_strength: Option<f32> = None;
@@ -146,6 +151,30 @@ fn main() {
             }
             // An external link on the active sheet, the state a workbook with one arrives in: the
             // Edit Links dialog has something to list.
+            // A primary click at a screen point, so a dropdown or a menu can be looked at open.
+            "--click" => {
+                click = args.get(i + 1).and_then(|s| s.split_once(',')).and_then(|(x, y)| x.parse().ok().zip(y.parse().ok()));
+                i += 1;
+            }
+            // Leaves the pointer over a point long enough for a tooltip to appear.
+            "--hover" => {
+                hover = args.get(i + 1).and_then(|s| s.split_once(',')).and_then(|(x, y)| x.parse().ok().zip(y.parse().ok()));
+                i += 1;
+            }
+            // The same, by accessible name: `--click-label Bold --click-label "Font Color"`. The
+            // name is matched on a substring first, then exactly, so "Bold" finds the band button
+            // wherever the layout put it.
+            "--click-label" => {
+                if let Some(l) = args.get(i + 1) {
+                    click_labels.push(l.clone());
+                }
+                i += 1;
+            }
+            "--dump-labels" => dump_labels = true,
+            "--hover-label" => {
+                hover_label = args.get(i + 1).cloned();
+                i += 1;
+            }
             "--fake-link" => {
                 i += 1;
                 fake_link = args.get(i).cloned();
@@ -352,6 +381,74 @@ fn main() {
             });
             harness.run_steps(2);
         }
+    }
+    let dump_tree = |harness: &egui_kittest::Harness<'static, SheetApp>| {
+        use egui_kittest::kittest::NodeT as _;
+        // Every named control with its role and rect, so `--click-label` has something to aim at.
+        for node in harness.root().children_recursive() {
+            let n = node.accesskit_node();
+            if let Some(label) = n.label() {
+                // The raw box is in physical pixels; `node.rect()` panics on a node without one.
+                eprintln!("{:?} | {} | {:?}", n.role(), label, n.bounding_box());
+            }
+        }
+    };
+    if dump_labels {
+        dump_tree(&harness);
+    }
+    {
+        use egui_kittest::kittest::Queryable as _;
+        for label in &click_labels {
+            // Exact first, then a substring; the first match wins, so a split button's main half
+            // (which comes before its caret half) is the one that gets clicked. A trailing `#2`
+            // picks the second match instead (the caret half of a split button, usually).
+            let (text, nth) = match label.rsplit_once('#') {
+                Some((t, n)) if n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty() => (t, n.parse::<usize>().unwrap_or(1)),
+                _ => (label.as_str(), 1),
+            };
+            let found = harness.query_all_by_label(text).chain(harness.query_all_by_label_contains(text)).nth(nth - 1);
+            match found {
+                Some(node) => {
+                    node.click();
+                    harness.run_steps(3);
+                }
+                None => eprintln!("{label:?}: no such control"),
+            }
+        }
+        if let Some(label) = &hover_label {
+            let found = harness.query_all_by_label(label).next().or_else(|| harness.query_all_by_label_contains(label).next());
+            match found {
+                Some(node) => {
+                    node.hover();
+                    harness.run_steps(60);
+                }
+                None => eprintln!("{label:?}: no such control"),
+            }
+        }
+    }
+    if let Some((x, y)) = click {
+        let pos = egui::pos2(x, y);
+        harness.input_mut().events.push(egui::Event::PointerMoved(pos));
+        harness.run_steps(2);
+        for pressed in [true, false] {
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            harness.run_steps(2);
+        }
+    }
+    if let Some((x, y)) = hover {
+        harness.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
+        // Long enough for the tooltip delay (the harness advances a frame's worth of time per step).
+        harness.run_steps(60);
+    }
+    if dump_labels {
+        // Again, with whatever the clicks and the hover opened.
+        harness.run_steps(1);
+        dump_tree(&harness);
     }
     let img = harness.render().expect("render");
     img.save(&out).expect("save png");
