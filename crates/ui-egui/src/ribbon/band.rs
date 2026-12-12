@@ -50,7 +50,8 @@ const LABEL: f32 = 11.5;
 /// Every field-like control in the band is this tall, centred in its row: the font box, the size
 /// box and the style box used to take their row whole or shrink it by a pixel each, so the three
 /// sat at three heights in one line.
-pub(super) const CONTROL_H: f32 = 22.0;
+/// A band control is as tall as a control anywhere else: the dialog fields use the same number.
+pub(super) const CONTROL_H: f32 = crate::widgets::CONTROL_H;
 /// A field's value starts this far in from its frame, and its chevron centres this far from the
 /// right edge. The font-name box, the font-size editor and the number-format box all use these.
 pub(super) const FIELD_TEXT_INSET: f32 = 8.0;

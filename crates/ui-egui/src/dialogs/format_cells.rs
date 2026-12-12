@@ -7,30 +7,6 @@ use crate::SheetApp;
 use crate::theme;
 use egui::vec2;
 
-/// One row of a list in a dialog: the label at the left, a full-width hover and, when selected,
-/// the accent's soft fill with its dark ink. `Button::selectable` centres its text and fills the
-/// whole row in the accent, which reads as a pressed button rather than a list selection.
-fn list_row(ui: &mut egui::Ui, selected: bool, label: &str) -> bool {
-    let t = theme::Tokens::get(ui.ctx());
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), egui::Sense::click());
-    if selected {
-        ui.painter().rect_filled(rect.shrink2(vec2(0.0, 1.0)), 4.0, t.accent_soft);
-    } else if resp.hovered() {
-        ui.painter().rect_filled(rect.shrink2(vec2(0.0, 1.0)), 4.0, t.hover);
-    }
-    ui.painter().text(
-        egui::pos2(rect.left() + 8.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        theme::ui_font(13.0),
-        // The fill says "selected"; the text stays body colour, which reads on both themes.
-        t.text,
-    );
-    let info = label.to_string();
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, info.clone()));
-    resp.clicked()
-}
-
 pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool) {
     // `d.tab` stays the English name (it is what `open_dialog` and tests pass); only the drawn
     // labels are translated. The Fill tab is keyed by context: the Alignment tab's "Fill" is a
@@ -65,7 +41,8 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                     ["General", "Number", "Currency", "Accounting", "Short Date", "Long Date", "Time", "Percentage", "Fraction", "Scientific", "Text"]
                 {
                     let c = cella_engine::cmd::format::format_code_for(name).to_string();
-                    if list_row(&mut cols[0], code == c, lang.tr(name)) {
+                    let width = cols[0].available_width();
+                    if crate::widgets::list_row(&mut cols[0], lang.tr(name), None, code == c, false, width).clicked() {
                         code = c;
                     }
                 }
@@ -96,7 +73,8 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                         "[h]:mm:ss",
                         "@",
                     ] {
-                        if list_row(ui, code == c, c) {
+                        let width = ui.available_width();
+                        if crate::widgets::list_row(ui, c, None, code == c, false, width).clicked() {
                             code = c.to_string();
                         }
                     }

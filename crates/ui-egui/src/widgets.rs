@@ -52,6 +52,44 @@ pub fn tooltip_text(ui: &Ui, tip: &str) -> String {
     }
 }
 
+/// The height of a control in the app's vocabulary: a band field, a dialog field, a button.
+pub const CONTROL_H: f32 = 22.0;
+
+/// A single-line field in the app's own frame: [`CONTROL_H`] tall, a 4 px corner, the input border
+/// and a hover tint, with the accent on focus. The ribbon draws its fields this way; a dialog calls
+/// this so a field looks the same wherever it is, instead of egui's own 24 px text box.
+///
+/// `label` is the field's accessible name (the text beside it in a form is a separate node).
+pub fn text_field(ui: &mut Ui, id: egui::Id, label: &str, text: &mut String, width: f32, password: bool) -> egui::Response {
+    let t = Tokens::get(ui.ctx());
+    let enabled = ui.is_enabled();
+    let height = CONTROL_H.max(ui.spacing().interact_size.y.min(24.0));
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let mut child =
+        ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(6.0, 2.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    let resp = child.add(
+        egui::TextEdit::singleline(text)
+            .id(id)
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::ZERO)
+            .desired_width((width - 12.0).max(8.0))
+            .font(theme::ui_font(13.0))
+            .password(password),
+    );
+    // The whole box reacts to the pointer, not just the text inside it.
+    let resp = ui.interact(rect, id.with("field_box"), Sense::hover()).union(resp);
+    let hot = resp.hovered() || resp.has_focus();
+    if hot && enabled {
+        ui.painter().rect_filled(rect, 4.0, t.hover);
+    }
+    let border = if resp.has_focus() { t.accent } else { t.input_border };
+    ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.0, border), StrokeKind::Inside);
+    // The colon belongs to the label beside the field, not to the field's name.
+    let name = tr(ui, label).trim_end_matches([':', '：']).to_string();
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, name.clone()));
+    resp
+}
+
 /// A flat square icon button with hover highlight and tooltip.
 ///
 /// The tooltip's name is also the button's accessible name: the ribbon is painted from icons, so
@@ -148,6 +186,11 @@ pub fn small_button(ui: &mut Ui, icon: Icon, label: &str, tip: &str, dropdown: b
             t.text_dim,
         );
     }
+    // The button is painted, so it carries no widget info of its own: a reader meeting it would
+    // hear "button" and nothing else.
+    let name = if label.is_empty() { tooltip_text(ui, tip) } else { label.to_string() };
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name.clone()));
     resp.on_hover_text(tooltip_text(ui, tip))
 }
 

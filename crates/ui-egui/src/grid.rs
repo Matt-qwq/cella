@@ -4640,25 +4640,10 @@ fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(12.0);
-                        // OK: filled, 13px medium; Cancel: ghost.
-                        let ok = ui.add(
-                            egui::Button::new(egui::RichText::new(crate::widgets::tr(ui, "OK")).size(13.0).color(if t.dark {
-                                egui::Color32::BLACK
-                            } else {
-                                egui::Color32::WHITE
-                            }))
-                            .fill(t.accent)
-                            .stroke(egui::Stroke::NONE)
-                            .corner_radius(6.0)
-                            .min_size(vec2(64.0, 28.0)),
-                        );
-                        let cancel = ui.add(
-                            egui::Button::new(egui::RichText::new(crate::widgets::tr(ui, "Cancel")).size(13.0).color(t.text))
-                                .fill(egui::Color32::TRANSPARENT)
-                                .stroke(egui::Stroke::new(1.0, t.input_border))
-                                .corner_radius(6.0)
-                                .min_size(vec2(64.0, 28.0)),
-                        );
+                        // A dialog's row, on the sheet: the same two buttons, the same 8 px apart.
+                        let ok = crate::dialogs::show::dialog_button(ui, "OK", true, true);
+                        ui.add_space(8.0);
+                        let cancel = crate::dialogs::show::dialog_button(ui, "Cancel", false, true);
                         ui.ctx().data_mut(|d| d.insert_temp(buttons_key, vec![ok.id, cancel.id]));
                         if cancel.clicked() {
                             close = true;
@@ -5263,7 +5248,9 @@ pub(crate) fn paint_overlays(
 
 /// Rows the list-validation dropdown shows before it scrolls (Excel shows 8).
 const LIST_PICKER_MAX_ROWS: usize = 8;
-const LIST_PICKER_ROW_H: f32 = 18.0;
+/// A row of the cell's list is a menu row: the shared height, so the popup is sized for what it
+/// draws.
+const LIST_PICKER_ROW_H: f32 = crate::widgets::MENU_ROW_HEIGHT;
 /// Popup frame around the rows: 2 px inner margin and the window stroke on each side, rounded up.
 const LIST_PICKER_CHROME: f32 = 8.0;
 
@@ -5301,11 +5288,9 @@ fn list_picker(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
         egui::Frame::popup(ui.style()).inner_margin(2.0).show(ui, |ui| {
             ui.set_min_width(r.width().max(100.0));
             egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).show(ui, |ui| {
+                let width = r.width().max(100.0);
                 for it in &items {
-                    if ui
-                        .add(egui::Button::new(it.as_str()).frame_when_inactive(false).min_size(vec2(r.width().max(100.0), LIST_PICKER_ROW_H)))
-                        .clicked()
-                    {
+                    if crate::widgets::list_row(ui, it, None, false, false, width).clicked() {
                         app.run_or_alert("cell.set", json!({"cell": c.a1(), "input": it}));
                         close = true;
                     }

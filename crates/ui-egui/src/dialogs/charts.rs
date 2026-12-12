@@ -252,25 +252,12 @@ pub(super) fn move_chart(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let ok = ui.add_enabled(
-                refusal.is_none(),
-                egui::Button::new(egui::RichText::new(lang.tr("OK")).size(13.0).color(if t.dark { Color32::BLACK } else { Color32::WHITE }))
-                    .fill(t.accent)
-                    .stroke(egui::Stroke::NONE)
-                    .corner_radius(6.0)
-                    .min_size(vec2(72.0, 28.0)),
-            );
+            let ok = super::show::dialog_button(ui, "OK", true, refusal.is_none());
             if ok.clicked() || (refusal.is_none() && ui.input(|i| i.key_pressed(Key::Enter))) {
                 *confirm = true;
             }
             ui.add_space(8.0);
-            let cancel = ui.add(
-                egui::Button::new(egui::RichText::new(lang.tr("Cancel")).size(13.0).color(t.text))
-                    .fill(Color32::TRANSPARENT)
-                    .stroke(egui::Stroke::new(1.0, t.input_border))
-                    .corner_radius(6.0)
-                    .min_size(vec2(72.0, 28.0)),
-            );
+            let cancel = super::show::dialog_button(ui, "Cancel", false, true);
             if cancel.clicked() {
                 *open = false;
             }

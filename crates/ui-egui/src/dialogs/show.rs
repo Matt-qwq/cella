@@ -372,10 +372,11 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                             .color(crate::theme::Tokens::get(ui.ctx()).text_dim),
                     );
                 }
-                // The values are choices like a menu's rows: the same 20 px row, inset and hover.
+                // The values are a list, not a menu: the same row the Alt+Down list on the cell
+                // uses, so the two say the same thing the same way.
                 let width = ui.available_width();
                 for it in items {
-                    if crate::widgets::menu_row(ui, &it, None, true, false, width).clicked() {
+                    if crate::widgets::list_row(ui, &it, None, false, false, width).clicked() {
                         app.run_or_alert("cell.set", json!({"input": it}));
                         open = false;
                     }
@@ -606,12 +607,13 @@ pub(super) fn ok_cancel(ui: &mut egui::Ui, confirm: &mut bool, open: &mut bool) 
 
 /// One dialog button, in the app's vocabulary: 28 px tall, a 6 px corner, 72 px at least. The
 /// primary action is filled with the accent; every other button is a ghost with an outline. Every
-/// dialog's buttons come through here, so a row of them never mixes shapes.
+/// dialog's buttons come through here, so a row of them never mixes shapes. The filter popup on
+/// the sheet draws its row with the same two functions, which is why they are crate-visible.
 ///
 /// Unavailable, a button keeps its shape but drops the accent: a faded accent button left white
 /// text on a pale green fill at about 2:1. The muted fill and dim ink here read at better than
 /// 4.5:1 in both themes.
-pub(super) fn dialog_button(ui: &mut egui::Ui, label: &str, primary: bool, enabled: bool) -> egui::Response {
+pub(crate) fn dialog_button(ui: &mut egui::Ui, label: &str, primary: bool, enabled: bool) -> egui::Response {
     let lang = crate::i18n::current(ui.ctx());
     let t = crate::theme::Tokens::get(ui.ctx());
     let (fill, stroke, ink) = match (primary, enabled) {
@@ -642,7 +644,7 @@ pub(super) fn dialog_button(ui: &mut egui::Ui, label: &str, primary: bool, enabl
 /// the order they are given (the primary one first, so it sits furthest right). A row as tall as
 /// the buttons, because a right-to-left layout straight in the window takes all the height it is
 /// offered, which stretched every form dialog to the screen's height.
-pub(super) fn button_row(ui: &mut egui::Ui, buttons: &[(&str, bool, bool)]) -> Vec<egui::Response> {
+pub(crate) fn button_row(ui: &mut egui::Ui, buttons: &[(&str, bool, bool)]) -> Vec<egui::Response> {
     ui.add_space(BUTTON_GAP);
     let mut out = Vec::with_capacity(buttons.len());
     ui.horizontal(|ui| {
@@ -754,11 +756,13 @@ pub(super) fn form_fields(ui: &mut egui::Ui, d: &mut Dialog) {
                             .get(key)
                             .map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| if v.is_null() { String::new() } else { v.to_string() }))
                             .unwrap_or_default();
+                        // Multi-line text keeps egui's own box (a four-row field); a single line is
+                        // drawn in the app's frame, the one the ribbon's fields use.
                         let multiline = key == "text";
                         let r = if multiline {
                             ui.add(egui::TextEdit::multiline(&mut s).desired_rows(4).desired_width(320.0))
                         } else {
-                            ui.add(egui::TextEdit::singleline(&mut s).desired_width(320.0))
+                            crate::widgets::text_field(ui, ui.make_persistent_id(("form_field", key)), label, &mut s, 320.0, false)
                         };
                         take_first_focus(d, &r);
                         if r.changed() {
@@ -771,7 +775,8 @@ pub(super) fn form_fields(ui: &mut egui::Ui, d: &mut Dialog) {
                     ui.vertical(|ui| {
                         ui.label(lang.tr(label));
                         let mut s = d.values.get(key).and_then(Json::as_str).unwrap_or_default().to_string();
-                        if ui.add(egui::TextEdit::singleline(&mut s).password(!d.show_password).desired_width(320.0)).changed() {
+                        let r = crate::widgets::text_field(ui, ui.make_persistent_id(("form_password", key)), label, &mut s, 320.0, !d.show_password);
+                        if r.changed() {
                             d.values.insert(key.into(), json!(s));
                         }
                         ui.checkbox(&mut d.show_password, lang.tr("Show password"));
@@ -788,6 +793,10 @@ pub(super) fn form_fields(ui: &mut egui::Ui, d: &mut Dialog) {
                                 // Typed values count straight away: otherwise Enter or OK in the same frame
                                 // confirms the old value, because a number field only commits when it loses focus.
                                 let r = ui.add(egui::DragValue::new(&mut n).speed(0.5).update_while_editing(true));
+                                // A spin button is named for the field it sets: the label beside it is
+                                // a separate node.
+                                let name = lang.tr(label).trim_end_matches([':', '：']).to_string();
+                                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, r.enabled(), name.clone()));
                                 take_first_focus(d, &r);
                                 if r.changed() {
                                     d.values.insert(key.into(), json!(n));

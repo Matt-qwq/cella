@@ -28,7 +28,7 @@ mod insert_function;
 mod macros;
 mod names;
 mod paste;
-mod show;
+pub(crate) mod show;
 mod spelling;
 mod zoom;
 
