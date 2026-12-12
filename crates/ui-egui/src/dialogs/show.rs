@@ -373,10 +373,27 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     );
                 }
                 // The values are a list, not a menu: the same row the Alt+Down list on the cell
-                // uses, so the two say the same thing the same way.
+                // uses, so the two say the same thing the same way. Up/Down walk it, Enter takes
+                // the row with the cursor — the list is what the dialog is for, so it opens with
+                // the first value under the cursor and the keys act on it straight away.
+                let last = items.len().saturating_sub(1);
+                let mut at = d.values.get("pick").and_then(Json::as_u64).unwrap_or(0) as usize;
+                at = at.min(last);
+                if ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)) {
+                    at = (at + 1).min(last);
+                }
+                if ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
+                    at = at.saturating_sub(1);
+                }
+                d.values.insert("pick".into(), json!(at));
+                let enter = ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
                 let width = ui.available_width();
-                for it in items {
-                    if crate::widgets::list_row(ui, &it, None, false, false, width).clicked() {
+                for (i, it) in items.into_iter().enumerate() {
+                    let row = crate::widgets::list_row(ui, &it, None, false, i == at, width);
+                    if i == at {
+                        row.scroll_to_me(Some(egui::Align::Center));
+                    }
+                    if row.clicked() || (enter && i == at) {
                         app.run_or_alert("cell.set", json!({"input": it}));
                         open = false;
                     }
@@ -560,12 +577,35 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
 /// same distance below the words and no dialog shows two parallel lines.
 pub(super) fn tabs(ui: &mut egui::Ui, current: &mut String, entries: &[(&str, &str)]) {
     let t = crate::theme::Tokens::get(ui.ctx());
+    // Ctrl+Tab and Ctrl+Shift+Tab cycle the tabs. A tabbed dialog is many rows deep and a tab is not
+    // where the pointer usually is, so the cycle is the shortcut rather than a walk down the tab
+    // order; it is taken before any field is drawn, so the field's own Tab never sees it.
+    // The shift case is asked first: `consume_key` matches Ctrl+Shift against Ctrl as well, and
+    // the first branch that matches wins.
+    let step: isize = ui.ctx().input_mut(|i| {
+        if i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::Tab) {
+            -1
+        } else if i.consume_key(egui::Modifiers::CTRL, egui::Key::Tab) {
+            1
+        } else {
+            0
+        }
+    });
+    let chosen = if step == 0 {
+        None
+    } else {
+        let at = entries.iter().position(|(key, _)| key == current).unwrap_or(0) as isize;
+        let n = entries.len() as isize;
+        usize::try_from((at + step).rem_euclid(n)).ok()
+    };
     let row = ui
         .horizontal(|ui| {
             for (key, label) in entries {
                 let active = current == key;
                 let galley = ui.painter().layout_no_wrap(label.to_string(), crate::theme::ui_font(13.0), t.text);
-                let (r, resp) = ui.allocate_exact_size(vec2(galley.size().x + 16.0, 28.0), egui::Sense::click());
+                let (r, _) = ui.allocate_exact_size(vec2(galley.size().x + 16.0, 28.0), egui::Sense::hover());
+                let tab_id = egui::Id::unique(("cella.dialog_tab", *key));
+                let resp = ui.interact(r, tab_id, egui::Sense::click());
                 if resp.hovered() && !active {
                     ui.painter().rect_filled(r.shrink2(vec2(0.0, 2.0)), 5.0, t.hover);
                 }
@@ -584,12 +624,22 @@ pub(super) fn tabs(ui: &mut egui::Ui, current: &mut String, entries: &[(&str, &s
                     );
                 }
                 if resp.clicked() {
+                    // A clicked tab holds the keyboard, which is what makes the arrows work next.
+                    resp.request_focus();
                     *current = key.to_string();
                 }
             }
         })
         .response
         .rect;
+    if let Some(next) = chosen
+        && let Some((key, _)) = entries.get(next)
+    {
+        *current = (*key).to_string();
+        // Keep the keyboard on the strip, so the next Tab out of it goes on into the body.
+        ui.ctx().memory_mut(|m| m.request_focus(egui::Id::unique(("cella.dialog_tab", *key))));
+        ui.ctx().request_repaint();
+    }
     let line = egui::Rect::from_min_size(egui::pos2(ui.max_rect().left(), row.bottom() - 1.0), vec2(ui.max_rect().width(), 1.0));
     ui.painter().rect_filled(line, 0.0, t.separator);
     // Same distance from the rule to the first field in every tabbed dialog.
