@@ -17,7 +17,7 @@ use super::spelling::spelling;
 use super::zoom::zoom;
 use super::{Dialog, Field};
 
-use egui::{Color32, Key, vec2};
+use egui::{Key, vec2};
 use serde_json::{Map, Value as Json, json};
 
 use crate::SheetApp;
@@ -655,39 +655,10 @@ pub(super) fn ok_cancel(ui: &mut egui::Ui, confirm: &mut bool, open: &mut bool) 
     ok_cancel_enabled(ui, confirm, open, true);
 }
 
-/// One dialog button, in the app's vocabulary: 28 px tall, a 6 px corner, 72 px at least. The
-/// primary action is filled with the accent; every other button is a ghost with an outline. Every
-/// dialog's buttons come through here, so a row of them never mixes shapes. The filter popup on
-/// the sheet draws its row with the same two functions, which is why they are crate-visible.
-///
-/// Unavailable, a button keeps its shape but drops the accent: a faded accent button left white
-/// text on a pale green fill at about 2:1. The muted fill and dim ink here read at better than
-/// 4.5:1 in both themes.
+/// One dialog button: [`crate::widgets::text_button`], which is the same shape a pane's action
+/// uses. Every dialog's buttons come through here, so a row of them never mixes shapes.
 pub(crate) fn dialog_button(ui: &mut egui::Ui, label: &str, primary: bool, enabled: bool) -> egui::Response {
-    let lang = crate::i18n::current(ui.ctx());
-    let t = crate::theme::Tokens::get(ui.ctx());
-    let (fill, stroke, ink) = match (primary, enabled) {
-        (true, true) => (t.accent, egui::Stroke::NONE, if t.dark { Color32::BLACK } else { Color32::WHITE }),
-        (true, false) => (t.hover, egui::Stroke::new(1.0, t.input_border), t.text_dim),
-        (false, true) => (Color32::TRANSPARENT, egui::Stroke::new(1.0, t.input_border), t.text),
-        (false, false) => (Color32::TRANSPARENT, egui::Stroke::new(1.0, t.input_border), t.text_dim),
-    };
-    ui.scope(|ui| {
-        if !enabled {
-            // The disabled fade would take the muted ink down to 50 % alpha; the colour above
-            // already carries the state, so keep it at full strength.
-            ui.style_mut().visuals.disabled_alpha = 1.0;
-        }
-        ui.add_enabled(
-            enabled,
-            egui::Button::new(egui::RichText::new(lang.tr(label)).size(13.0).color(ink))
-                .fill(fill)
-                .stroke(stroke)
-                .corner_radius(6.0)
-                .min_size(vec2(72.0, 28.0)),
-        )
-    })
-    .inner
+    crate::widgets::text_button(ui, label, primary, enabled)
 }
 
 /// A dialog's button row: [`BUTTON_GAP`] under the content, the buttons against the right edge in

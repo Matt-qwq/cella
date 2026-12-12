@@ -4305,9 +4305,12 @@ fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
                     let all = matching.iter().all(|i| checks[*i].1);
                     // ── Quick row ──────────────────────────────────────────────────────
                     ui.horizontal(|ui| {
-                        ui.add_space(12.0);
-                        let mut all_new = all;
-                        if ui.checkbox(&mut all_new, crate::widgets::tr(ui, "Select All")).changed() {
+                        // Select All is a row of the same list, as wide as its own label: the value
+                        // count follows it, and the quick actions take the rest of the line.
+                        let all_label = crate::widgets::tr(ui, "Select All");
+                        let room = crate::widgets::check_row_width(ui, all_label);
+                        if crate::widgets::check_row(ui, all_label, all, None, room).clicked() {
+                            let all_new = !all;
                             for &i in &matching {
                                 checks[i].1 = all_new;
                             }
@@ -4348,7 +4351,9 @@ fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
                     });
                     pad(ui, 6.0);
                     // ── Value list ─────────────────────────────────────────────────────
-                    let row_h = 26.0;
+                    // The rows are menu rows: the scroll area must size them at that height too, or
+                    // the list drifts a gap off per row.
+                    let row_h = crate::widgets::MENU_ROW_HEIGHT;
                     let blanks_label = crate::widgets::tr(ui, FILTER_BLANKS).to_string();
                     if matching.is_empty() {
                         pad(ui, 18.0);
@@ -4363,22 +4368,14 @@ fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
                             row_h,
                             matching.len(),
                             |ui, range| {
+                                let width = ui.available_width();
                                 for &i in &matching[range] {
                                     let (v, on, n) = &mut checks[i];
                                     let label = if v == FILTER_BLANKS { blanks_label.clone() } else { v.clone() };
-                                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), egui::Sense::hover());
-                                    if resp.hovered() {
-                                        ui.painter().rect_filled(rect.shrink2(vec2(8.0, 1.0)), 5.0, t.hover);
+                                    let count = format!("{n}");
+                                    if crate::widgets::check_row(ui, &label, *on, Some(&count), width).clicked() {
+                                        *on = !*on;
                                     }
-                                    let mut child = ui.new_child(
-                                        egui::UiBuilder::new()
-                                            .max_rect(rect.shrink2(vec2(12.0, 0.0)))
-                                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                                    );
-                                    child.checkbox(on, egui::RichText::new(label).size(13.0).color(t.text));
-                                    child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        ui.label(egui::RichText::new(format!("{n}")).size(12.0).color(t.text_dim));
-                                    });
                                 }
                             },
                         );

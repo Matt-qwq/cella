@@ -94,27 +94,42 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                         // Σ Values is the pane's own pseudo-field name, not a source field's, so the
                         // button shows it in this language while the command still gets the English.
                         let shown = if is_values { lang.tr(VALUES_FIELD) } else { f.as_str() };
-                        let b = ui.add(
-                            egui::Button::new(egui::RichText::new(format!("{shown} ▾")).font(theme::ui_font(12.0)))
-                                .fill(t.ribbon)
-                                .min_size(vec2(ui.available_width(), 20.0)),
+                        // The field is a row, and its menu is the app's menu: the shared rows with
+                        // their letters, so a pivot field's menu looks like the cell's.
+                        let (rect, b) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), egui::Sense::click());
+                        if b.hovered() {
+                            ui.painter().rect_filled(rect, 4.0, t.hover);
+                        }
+                        ui.painter().text(
+                            egui::pos2(rect.left() + 8.0, rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            shown,
+                            theme::ui_font(12.5),
+                            t.text,
                         );
+                        crate::icons::paint(
+                            ui.painter(),
+                            egui::Rect::from_center_size(egui::pos2(rect.right() - 8.0, rect.center().y), vec2(9.0, 9.0)),
+                            crate::icons::Icon::Chevron,
+                            t.text_dim,
+                        );
+                        b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, shown));
                         egui::Popup::menu(&b).show(|ui| {
+                            // Every row is `(English label, what it runs)`; the label is translated
+                            // as it is drawn and its first free letter is the menu's key.
+                            let mut rows: Vec<(&str, Option<(&str, &str)>)> = Vec::new();
                             for (to, l) in [
                                 ("rows", "Move to Row Labels"),
                                 ("columns", "Move to Column Labels"),
                                 ("filters", "Move to Report Filter"),
                                 ("values", "Move to Values"),
                             ] {
-                                if to != *key && (!is_values || matches!(to, "rows" | "columns")) && ui.button(lang.tr(l)).clicked() {
-                                    app.run_or_alert("pivot.moveField", json!({"pivot": name, "field": f, "from": key, "to": to}));
+                                if to != *key && (!is_values || matches!(to, "rows" | "columns")) {
+                                    rows.push((l, Some(("move", to))));
                                 }
                             }
-                            if is_values {
-                                return;
-                            }
-                            if *key == "values" {
-                                ui.separator();
+                            if *key == "values" && !is_values {
+                                rows.push(("-", None));
                                 for (func, l) in [
                                     ("sum", "Summarize by Sum"),
                                     ("count", "Summarize by Count"),
@@ -122,9 +137,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                                     ("max", "Summarize by Max"),
                                     ("min", "Summarize by Min"),
                                 ] {
-                                    if ui.button(lang.tr(l)).clicked() {
-                                        app.run_or_alert("pivot.valueSettings", json!({"pivot": name, "field": f, "func": func}));
-                                    }
+                                    rows.push((l, Some(("func", func))));
                                 }
                                 for (sa, l) in [
                                     ("normal", "Show as No Calculation"),
@@ -132,16 +145,12 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                                     ("runningTotal", "Show as Running Total"),
                                     ("rank", "Show as Rank"),
                                 ] {
-                                    if ui.button(lang.tr(l)).clicked() {
-                                        app.run_or_alert("pivot.valueSettings", json!({"pivot": name, "field": f, "showAs": sa}));
-                                    }
+                                    rows.push((l, Some(("showAs", sa))));
                                 }
-                            } else {
-                                ui.separator();
+                            } else if !is_values {
+                                rows.push(("-", None));
                                 for (o, l) in [("asc", "Sort A to Z"), ("desc", "Sort Z to A")] {
-                                    if ui.button(lang.tr(l)).clicked() {
-                                        app.run_or_alert("pivot.sort", json!({"pivot": name, "field": f, "order": o}));
-                                    }
+                                    rows.push((l, Some(("sort", o))));
                                 }
                                 for (g, l) in [
                                     ("years", "Group by Years"),
@@ -149,14 +158,25 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                                     ("months", "Group by Months"),
                                     ("none", "Ungroup"),
                                 ] {
-                                    if ui.button(lang.tr(l)).clicked() {
-                                        app.run_or_alert("pivot.group", json!({"pivot": name, "field": f, "by": g}));
-                                    }
+                                    rows.push((l, Some(("group", g))));
                                 }
                             }
-                            ui.separator();
-                            if ui.button(lang.tr("Remove Field")).clicked() {
-                                app.run_or_alert("pivot.removeField", json!({"pivot": name, "field": f, "area": key}));
+                            rows.push(("-", None));
+                            rows.push(("Remove Field", Some(("remove", ""))));
+                            let labels: Vec<String> = rows.iter().map(|(l, _)| lang.tr(l).to_string()).collect();
+                            let menu: Vec<crate::widgets::MenuRow<'_>> =
+                                rows.iter().zip(labels.iter()).map(|((l, _), shown)| crate::widgets::MenuRow::new(shown, l)).collect();
+                            let borrows: Vec<&str> = labels.iter().map(String::as_str).collect();
+                            let width = crate::widgets::menu_width(ui, &borrows, 200.0);
+                            let Some(i) = crate::widgets::menu_list(ui, &menu, None, width) else { return };
+                            let Some((_, Some((action, arg)))) = rows.get(i) else { return };
+                            match *action {
+                                "move" => app.run_or_alert("pivot.moveField", json!({"pivot": name, "field": f, "from": key, "to": arg})),
+                                "func" => app.run_or_alert("pivot.valueSettings", json!({"pivot": name, "field": f, "func": arg})),
+                                "showAs" => app.run_or_alert("pivot.valueSettings", json!({"pivot": name, "field": f, "showAs": arg})),
+                                "sort" => app.run_or_alert("pivot.sort", json!({"pivot": name, "field": f, "order": arg})),
+                                "group" => app.run_or_alert("pivot.group", json!({"pivot": name, "field": f, "by": arg})),
+                                _ => app.run_or_alert("pivot.removeField", json!({"pivot": name, "field": f, "area": key})),
                             }
                         });
                     }

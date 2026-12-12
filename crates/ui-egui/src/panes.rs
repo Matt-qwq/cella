@@ -104,13 +104,13 @@ fn comments(app: &mut SheetApp, ui: &mut Ui) {
                 // a field sized by a guess wider than the row pushes the resizable pane wider every frame.
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button(crate::widgets::tr(ui, "Delete")).clicked() {
+                        if crate::widgets::text_button(ui, "Delete", false, true).clicked() {
                             app.run_or_alert("review.deleteComment", json!({"cell": cell}));
                         }
-                        if ui.small_button(crate::widgets::tr(ui, if c.resolved { "Reopen" } else { "Resolve" })).clicked() {
+                        if crate::widgets::text_button(ui, if c.resolved { "Reopen" } else { "Resolve" }, false, true).clicked() {
                             app.run_or_alert("review.resolveComment", json!({"cell": cell, "resolved": !c.resolved}));
                         }
-                        let send = ui.small_button(crate::widgets::tr(ui, "Send")).clicked();
+                        let send = crate::widgets::text_button(ui, "Send", false, true).clicked();
                         let r = ui.add(
                             egui::TextEdit::singleline(&mut draft).hint_text(crate::widgets::tr(ui, "Reply…")).desired_width(ui.available_width()),
                         );
@@ -127,7 +127,8 @@ fn comments(app: &mut SheetApp, ui: &mut Ui) {
 }
 
 fn watch(app: &mut SheetApp, ui: &mut Ui) {
-    if ui.button(crate::widgets::tr(ui, "Add Watch (active cell)")).clicked()
+    let t = Tokens::get(ui.ctx());
+    if crate::widgets::text_button(ui, "Add Watch (active cell)", false, true).clicked()
         && let Some(d) = app.session.active()
         && let Some(sh) = d.wb.active()
     {
@@ -146,7 +147,7 @@ fn watch(app: &mut SheetApp, ui: &mut Ui) {
             ui.label(&cell);
             ui.label(w["value"].as_str().unwrap_or(""));
             ui.label(w["formula"].as_str().unwrap_or(""));
-            if ui.small_button("✕").clicked() {
+            if crate::widgets::icon_button(ui, crate::icons::Icon::Close, t.text_dim, "Delete Watch", vec2(20.0, 20.0)).clicked() {
                 let _ = app.session.run("formulas.watchWindow", json!({"remove": cell}));
             }
             ui.end_row();
@@ -155,6 +156,7 @@ fn watch(app: &mut SheetApp, ui: &mut Ui) {
 }
 
 fn selection(app: &mut SheetApp, ui: &mut Ui) {
+    let t = Tokens::get(ui.ctx());
     let list = app.session.run("arrange.selectionPane", json!({})).unwrap_or(Json::Null);
     let items = list.as_array().cloned().unwrap_or_default();
     // PivotTable slicers and timelines live in their own sheet lists, which `arrange.selectionPane`
@@ -181,26 +183,32 @@ fn selection(app: &mut SheetApp, ui: &mut Ui) {
         let id = it["id"].as_u64().unwrap_or(0) as u32;
         ui.horizontal(|ui| {
             let sel = app.selected_chart == Some(id);
-            if ui.selectable_label(sel, it["name"].as_str().unwrap_or("")).clicked() {
+            // The row is the shared list row, as wide as what the three buttons leave it: the pane
+            // is a list of objects, and a list is not a menu.
+            let room = (ui.available_width() - 3.0 * 24.0).max(60.0);
+            let name = it["name"].as_str().unwrap_or("").to_string();
+            if crate::widgets::list_row(ui, &name, None, sel, false, room).clicked() {
                 app.selected_chart = Some(id);
             }
-            if ui.small_button("▲").on_hover_text(crate::widgets::tr(ui, "Bring Forward")).clicked() {
+            let size = vec2(22.0, 22.0);
+            if crate::widgets::icon_button(ui, crate::icons::Icon::ChevronUp, t.text, "Bring Forward", size).clicked() {
                 app.run_or_alert("arrange.bringForward", json!({"kind": kind, "id": id}));
             }
-            if ui.small_button("▼").on_hover_text(crate::widgets::tr(ui, "Send Backward")).clicked() {
+            if crate::widgets::icon_button(ui, crate::icons::Icon::Chevron, t.text, "Send Backward", size).clicked() {
                 app.run_or_alert("arrange.sendBackward", json!({"kind": kind, "id": id}));
             }
-            if ui.small_button("✕").on_hover_text(crate::widgets::tr(ui, "Delete")).clicked() {
+            if crate::widgets::icon_button(ui, crate::icons::Icon::Close, t.text_dim, "Delete", size).clicked() {
                 app.run_or_alert("object.delete", json!({"kind": kind, "id": id}));
             }
         });
     }
     for (name, id) in widgets {
         ui.horizontal(|ui| {
-            if ui.selectable_label(app.selected_chart == Some(id), name).clicked() {
+            let room = (ui.available_width() - 24.0).max(60.0);
+            if crate::widgets::list_row(ui, &name, None, app.selected_chart == Some(id), false, room).clicked() {
                 app.selected_chart = Some(id);
             }
-            if ui.small_button("✕").on_hover_text(crate::widgets::tr(ui, "Delete")).clicked() {
+            if crate::widgets::icon_button(ui, crate::icons::Icon::Close, t.text_dim, "Delete", vec2(22.0, 22.0)).clicked() {
                 app.run_or_alert("slicer.delete", json!({"slicer": id}));
                 if app.selected_chart == Some(id) {
                     app.selected_chart = None;
@@ -222,7 +230,7 @@ fn queries(app: &mut SheetApp, ui: &mut Ui) {
     let list = app.session.run("data.query.list", json!({})).unwrap_or(Json::Null);
     let queries = list.as_array().cloned().unwrap_or_default();
     ui.horizontal(|ui| {
-        if ui.button(crate::widgets::tr(ui, "Refresh All")).clicked() {
+        if crate::widgets::text_button(ui, "Refresh All", false, true).clicked() {
             match app.session.run("data.refreshAll", json!({})) {
                 Ok(v) => {
                     let n = v["queries"].as_array().map_or(0, Vec::len);
@@ -231,7 +239,7 @@ fn queries(app: &mut SheetApp, ui: &mut Ui) {
                 Err(e) => app.message = Some(("Cella".into(), crate::clean_error(&e))),
             }
         }
-        if ui.button(crate::widgets::tr(ui, "Add from file to model…")).clicked()
+        if crate::widgets::text_button(ui, "Add from file to model…", false, true).clicked()
             && let Some(path) = app.services.pick_open.as_ref().and_then(|pick| pick())
         {
             // A file the model keeps as a file: the engine reads its rows, so the table may be
@@ -244,7 +252,7 @@ fn queries(app: &mut SheetApp, ui: &mut Ui) {
                 Err(e) => app.message = Some(("Cella".into(), crate::clean_error(&e))),
             }
         }
-        if ui.button(crate::widgets::tr(ui, "New query from file…")).clicked()
+        if crate::widgets::text_button(ui, "New query from file…", false, true).clicked()
             && let Some(path) = app.services.pick_open.as_ref().and_then(|pick| pick())
         {
             // A query is a recipe over a file, so the pane asks for the file and keeps the recipe:
@@ -266,7 +274,7 @@ fn queries(app: &mut SheetApp, ui: &mut Ui) {
             let name = q["name"].as_str().unwrap_or("").to_string();
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(&name).font(theme::ui_bold(13.0)));
-                if ui.small_button(crate::widgets::tr(ui, "Refresh")).clicked() {
+                if crate::widgets::text_button(ui, "Refresh", false, true).clicked() {
                     match app.session.run("data.sqlRefresh", json!({"name": name})) {
                         Ok(_) => app.toast = Some((crate::widgets::tr(ui, "Refreshed {}").replace("{}", "1"), crate::now_ms())),
                         Err(e) => app.message = Some(("Cella".into(), crate::clean_error(&e))),
@@ -296,8 +304,9 @@ fn queries(app: &mut SheetApp, ui: &mut Ui) {
         egui::Frame::NONE.fill(if selected { t.sel_fill } else { t.ribbon }).inner_margin(8).corner_radius(5.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                let caret = if selected { "▾" } else { "▸" };
-                let r = ui.small_button(caret);
+                // A chevron that turns when the card is open, drawn from the icon set.
+                let (caret, turn) = if selected { (crate::icons::Icon::ChevronUp, "Collapse") } else { (crate::icons::Icon::Chevron, "Expand") };
+                let r = crate::widgets::icon_button(ui, caret, t.text_dim, turn, vec2(20.0, 20.0));
                 if r.clicked() {
                     app.grid.query_selected = if selected { None } else { Some(name.clone()) };
                 }
@@ -305,13 +314,13 @@ fn queries(app: &mut SheetApp, ui: &mut Ui) {
                 if ui.selectable_label(selected, title).clicked() {
                     app.grid.query_selected = if selected { None } else { Some(name.clone()) };
                 }
-                if ui.small_button(crate::widgets::tr(ui, "Refresh")).clicked() {
+                if crate::widgets::text_button(ui, "Refresh", false, true).clicked() {
                     match app.session.run("data.query.refresh", json!({"name": name})) {
                         Ok(_) => app.toast = Some((crate::widgets::tr(ui, "Refreshed {}").replace("{}", "1"), crate::now_ms())),
                         Err(e) => app.message = Some(("Cella".into(), crate::clean_error(&e))),
                     }
                 }
-                if ui.small_button(crate::widgets::tr(ui, "Delete")).clicked() {
+                if crate::widgets::text_button(ui, "Delete", false, true).clicked() {
                     match app.session.run("data.query.delete", json!({"name": name})) {
                         Ok(_) => {
                             if selected {

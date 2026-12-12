@@ -58,6 +58,12 @@ popup from `MENU_ROW_HEIGHT` and draws with `list_row`; Format Cells' category l
 format list use it; Pick From List uses it. A list is not a menu: no letter column, no check
 column.
 
+**A list that ticks several values** — the filter menu's values and its Select All — uses
+`crate::widgets::check_row(ui, label, checked, detail, width)`: the menu row with its tick column,
+plus an optional right-aligned count. `check_row_width(ui, label)` measures the row when it shares a
+line with other controls, as Select All does with its count and the quick actions. A scroll area
+that draws these rows sizes them at `MENU_ROW_HEIGHT`, not at a height of its own.
+
 **What not to do.** Do not use `egui::Button::selectable` for a list row: it centres its text and
 fills the whole row with the accent, which reads as a pressed button, not a list selection. Do not
 colour the current label; do not build a second row height.
@@ -67,10 +73,12 @@ colour the current label; do not build a second row height.
 **When to use it.** Any button in a dialog, and any row of them: the standard OK/Cancel pair, a
 primary action with a ghost secondary, and a report-only dialog's single OK.
 
-**Call.** `dialogs::show::dialog_button`, `button_row`, `ok_cancel`, `ok_only` and
-`ok_cancel_enabled`, in [`dialogs/show.rs`](../crates/ui-egui/src/dialogs/show.rs). They are
-`pub(crate)`: every dialog module under `dialogs` and the filter popup on the sheet, which draws the
-same row outside a dialog window.
+**Call.** `crate::widgets::text_button(ui, label, primary, enabled)` is the button itself;
+`dialogs::show::dialog_button`, `button_row`, `ok_cancel`, `ok_only` and `ok_cancel_enabled`
+([`dialogs/show.rs`](../crates/ui-egui/src/dialogs/show.rs)) wrap it into the dialog row, and they
+are `pub(crate)` because the filter popup on the sheet draws that row outside a dialog window. A
+task pane's action (Refresh, Delete, Add Watch) uses `text_button` directly: a ghost button, the same
+shape as a dialog's Cancel.
 `button_row` takes `(label, primary, enabled)` triples with the first at the right edge and
 right-aligns them; `ok_cancel` is the usual pair.
 
@@ -160,6 +168,27 @@ field, 10 px field to next label) is a literal in `form_fields`. A `Field::Numbe
 instead of the app's. Do not draw a field frame at another height, put a caret by eye instead of
 `field_caret`, or name a field with a label node alone — the label beside a field is a separate
 node, so the field itself carries the name (`egui_kittest` fails a test that leaves it unnamed).
+
+## Task panes
+
+**When to use it.** The right-hand panes: Comments, Watch Window, Selection, Queries & Connections,
+Format Chart, PivotTable Fields.
+
+**Call.** `panes::show` owns the panel, its title, the close button (`icon_button` with
+`Icon::Close`) and the scroll area; each pane is a `fn(app, ui)` under it. A pane's rows are
+`list_row`; its actions are `widgets::text_button`; its small icon actions (bring forward, send
+backward, delete, expand) are `widgets::icon_button` with `Icon::ChevronUp`, `Icon::Chevron` or
+`Icon::Close` — never `"▲"`, `"▼"`, `"✕"` or `"▸"`. A pane's headings are `ui.strong` or the shared
+dim note; the rule under the title is the panel's own `ui.separator`.
+
+**PivotTable Fields.** The field list is check rows (`ui.checkbox` with a sample tooltip); each area
+lists its fields as rows — the label at the left, `Icon::Chevron` at the right — whose menu is
+`widgets::menu_list`, so a pivot field's menu has the same rows, letters and separators as the
+cell's menu.
+
+**What not to do.** Do not draw a pane row with `ui.selectable_label` (it fills the accent and reads
+as a pressed button), a Unicode glyph as a button's icon, or `ui.button` for an action that belongs
+to the app's vocabulary.
 
 ## Colours and type
 

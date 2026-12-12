@@ -90,6 +90,41 @@ pub fn text_field(ui: &mut Ui, id: egui::Id, label: &str, text: &mut String, wid
     resp
 }
 
+/// A text button in the app's vocabulary: 28 px tall, a 6 px corner, 72 px at least. `primary`
+/// fills it with the accent; every other button is a ghost with an outline. Dialog rows, the filter
+/// popup on the sheet and the task panes all draw their actions through it, so no two buttons in
+/// one window are shaped differently.
+///
+/// Unavailable, a button keeps its shape but drops the accent: a faded accent button left white
+/// text on a pale green fill at about 2:1. The muted fill and dim ink here read at better than
+/// 4.5:1 in both themes.
+pub fn text_button(ui: &mut Ui, label: &str, primary: bool, enabled: bool) -> Response {
+    let t = Tokens::get(ui.ctx());
+    let (fill, stroke, ink) = match (primary, enabled) {
+        (true, true) => (t.accent, Stroke::NONE, if t.dark { Color32::BLACK } else { Color32::WHITE }),
+        (true, false) => (t.hover, Stroke::new(1.0, t.input_border), t.text_dim),
+        (false, true) => (Color32::TRANSPARENT, Stroke::new(1.0, t.input_border), t.text),
+        (false, false) => (Color32::TRANSPARENT, Stroke::new(1.0, t.input_border), t.text_dim),
+    };
+    let name = tr(ui, label);
+    ui.scope(|ui| {
+        if !enabled {
+            // The disabled fade would take the muted ink down to 50 % alpha; the colour above
+            // already carries the state, so keep it at full strength.
+            ui.style_mut().visuals.disabled_alpha = 1.0;
+        }
+        ui.add_enabled(
+            enabled,
+            egui::Button::new(egui::RichText::new(name).size(13.0).color(ink))
+                .fill(fill)
+                .stroke(stroke)
+                .corner_radius(6.0)
+                .min_size(vec2(72.0, 28.0)),
+        )
+    })
+    .inner
+}
+
 /// A flat square icon button with hover highlight and tooltip.
 ///
 /// The tooltip's name is also the button's accessible name: the ribbon is painted from icons, so
@@ -869,6 +904,28 @@ fn menu_entry(
         ui.painter().text(at, Align2::RIGHT_CENTER, c.to_ascii_uppercase().to_string(), crate::theme::ui_font(11.0), letter_ink);
     }
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    resp
+}
+
+/// The width [`check_row`] needs for `label` and nothing else: the tick column, the label, and the
+/// clip every row keeps clear of its letter column. A row in a line with other controls (Select All
+/// beside its count and the quick actions) is sized with this.
+pub fn check_row_width(ui: &egui::Ui, label: &str) -> f32 {
+    let text = ui.painter().layout_no_wrap(label.to_string(), menu_font(ui), Color32::PLACEHOLDER).size().x;
+    MENU_TEXT_INSET + MENU_CHECK_ROOM + text + MENU_LETTER_RIGHT + 12.0
+}
+
+/// A row that toggles one of several values, with an optional count at the right edge: the filter
+/// menu's value list, and its Select All. The same row as every menu's — the tick column, the hover
+/// fill, the shared height — with the tally the value's cell shows elsewhere on the sheet.
+pub fn check_row(ui: &mut egui::Ui, label: &str, checked: bool, detail: Option<&str>, width: f32) -> egui::Response {
+    // A check row keeps its tick column whether or not the tick is on, so the labels line up.
+    let resp = menu_entry(ui, label, None, Some(checked), true, true, false, width);
+    if let Some(detail) = detail {
+        let t = Tokens::get(ui.ctx());
+        let at = pos2(resp.rect.right() - MENU_TEXT_INSET, resp.rect.center().y);
+        ui.painter().text(at, Align2::RIGHT_CENTER, detail, crate::theme::ui_font(11.0), t.text_dim);
+    }
     resp
 }
 

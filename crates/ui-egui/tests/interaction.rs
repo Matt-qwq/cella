@@ -442,7 +442,9 @@ fn pivot_fields_pane_follows_the_interface_language() {
         assert!(h.query_by_label(label).is_some(), "the pane shows `{label}`");
     }
     assert!(h.query_by_label("PivotTable Fields").is_none());
-    h.get_by_label("Region ▾").click();
+    // The field row is its label (the tick box at the top of the pane has the same one); the
+    // chevron at its right edge is a drawn icon, not a glyph.
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Region").click();
     h.run_steps(2);
     for label in ["移到列标签", "按年组合", "删除字段"] {
         assert!(h.query_by_label(label).is_some(), "the field menu shows `{label}`");

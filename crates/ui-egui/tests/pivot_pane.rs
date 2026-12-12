@@ -1,4 +1,5 @@
-//! Pivot field buttons use the surface color for the active theme.
+//! A pivot field row has no fill of its own: the pane's surface shows through it, and that
+//! surface follows the active theme. The row's chevron is drawn from the icon set, not a glyph.
 
 use cella_engine::Session;
 use cella_ui_egui::{SheetApp, theme};
@@ -36,16 +37,18 @@ fn field_button_fill(shapes: &[Shape], label: &str) -> Color32 {
             Shape::Text(text) if text.galley.text() == label => Some(text),
             _ => None,
         })
-        .unwrap_or_else(|| panic!("pivot field button {label:?} was not painted"));
+        .unwrap_or_else(|| panic!("pivot field row {label:?} was not painted"));
     let text_rect = text.galley.rect.translate(text.pos.to_vec2());
     shapes
         .iter()
         .filter_map(|shape| match shape {
-            Shape::Rect(rect) if rect.rect.contains(text_rect.center()) => Some(rect),
+            // The row paints nothing of its own; the pane's surface is what shows through, so a
+            // transparent rect above it is not the background.
+            Shape::Rect(rect) if rect.rect.contains(text_rect.center()) && rect.fill != Color32::TRANSPARENT => Some(rect),
             _ => None,
         })
         .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
-        .unwrap_or_else(|| panic!("pivot field button {label:?} has no painted background"))
+        .unwrap_or_else(|| panic!("pivot field row {label:?} has no painted surface behind it"))
         .fill
 }
 
@@ -53,6 +56,6 @@ fn field_button_fill(shapes: &[Shape], label: &str) -> Color32 {
 fn pivot_field_button_surfaces_follow_the_active_theme() {
     for (dark, expected) in [(false, theme::Tokens::light().ribbon), (true, theme::Tokens::dark().ribbon)] {
         let shapes = render_pivot_field_buttons(dark);
-        assert_eq!(field_button_fill(&shapes, "Region ▾"), expected, "dark mode: {dark}");
+        assert_eq!(field_button_fill(&shapes, "Region"), expected, "dark mode: {dark}");
     }
 }
