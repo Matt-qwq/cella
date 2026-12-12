@@ -6,7 +6,7 @@ use super::controls::{ComboResult, act, active_style, control_keytip, editable_c
 use super::galleries::{cell_style_gallery, table_gallery};
 
 use cella_engine::model::{HAlign, Style, VAlign};
-use egui::{Key, Modifiers, Rect, Ui};
+use egui::{Key, Modifiers, Rect, Ui, vec2};
 use serde_json::json;
 
 use crate::SheetApp;
@@ -140,7 +140,9 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
             act(app, "home.borders", json!({"preset": app.grid.last_border.clone()}));
         }
         egui::Popup::menu(&ba).show(|ui| {
-            for (label, preset) in [
+            // The presets are a gallery of diagrams, four to a row, the way the reference lays them
+            // out: as a column they were fourteen full-width rows, a 640-point list of pictures.
+            const PRESETS: [(&str, &str); 14] = [
                 ("Bottom Border", "bottom"),
                 ("Top Border", "top"),
                 ("Left Border", "left"),
@@ -155,11 +157,18 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
                 ("Top and Thick Bottom Border", "topThickBottom"),
                 ("Top and Double Bottom Border", "topDoubleBottom"),
                 ("Inside Borders", "inside"),
-            ] {
-                if crate::border_preview::preset_button(ui, label, preset).clicked() {
-                    app.grid.last_border = preset.to_string();
-                    act(app, "home.borders", json!({"preset": preset}));
-                }
+            ];
+            for row in PRESETS.chunks(4) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                    for (label, preset) in row {
+                        if crate::border_preview::preset_cell(ui, label, preset).clicked() {
+                            app.grid.last_border = preset.to_string();
+                            act(app, "home.borders", json!({"preset": preset}));
+                        }
+                    }
+                });
+                ui.add_space(4.0);
             }
             // The presets are a gallery and keep their own rows; the command under them is a menu
             // row like every other dropdown's, as wide as the gallery above it.

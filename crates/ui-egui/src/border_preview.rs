@@ -1,28 +1,48 @@
 //! Original border diagrams, painted with the same strokes as worksheet cells.
 
 use cella_engine::model::{BorderStyle, Borders, Theme};
-use egui::{Align2, Color32, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Color32, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 use crate::grid::paint_border;
 use crate::theme::{self, Tokens};
 
-/// A labelled menu button with a two-by-two diagram to distinguish inside edges
-/// from the selection outline. Labels stay available to accessibility tools.
-pub(crate) fn preset_button(ui: &mut Ui, label: &str, preset: &str) -> Response {
-    let label = crate::widgets::tr(ui, label);
-    let response = ui.add(egui::Button::new("").frame(false).min_size(vec2(254.0, 26.0)));
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
-    let t = Tokens::get(ui.ctx());
-    let rect = Rect::from_center_size(pos2(response.rect.left() + 16.0, response.rect.center().y), vec2(20.0, 16.0));
-    let edges = [
-        [rect.left_top(), rect.right_top()],
-        [rect.left_bottom(), rect.right_bottom()],
-        [rect.left_top(), rect.left_bottom()],
-        [rect.right_top(), rect.right_bottom()],
-        [rect.left_center(), rect.right_center()],
-        [rect.center_top(), rect.center_bottom()],
-    ];
+/// A preset as a swatch in the borders gallery: the diagram alone, the way Excel and WPS lay these
+/// out — a grid of edges, not a column of one-line buttons. The name is the hover text and the
+/// accessible name, since the diagram carries no words.
+pub(crate) fn preset_cell(ui: &mut Ui, label: &str, preset: &str) -> Response {
+    let name = crate::widgets::tr(ui, label);
+    crate::widgets::gallery_cell(ui, vec2(28.0, 26.0), name, false, |ui, cell| {
+        let t = Tokens::get(ui.ctx());
+        let rect = cell.shrink2(vec2(6.0, 5.0));
+        for (points, style) in edges_of(preset) {
+            if style == BorderStyle::None {
+                ui.painter().extend(egui::Shape::dotted_line(
+                    &points.map(|p| pos2(rect.left() + p.x * rect.width(), rect.top() + p.y * rect.height())),
+                    t.text_disabled,
+                    3.0,
+                    0.45,
+                ));
+            } else {
+                let points = points.map(|p| pos2(rect.left() + p.x * rect.width(), rect.top() + p.y * rect.height()));
+                paint_border(ui.painter(), points, style, t.text);
+            }
+        }
+    })
+    .on_hover_text(name)
+}
+
+/// The six edges of a preset's diagram, in normalised coordinates of its box: top, bottom, left,
+/// right, horizontal inside, vertical inside.
+fn edges_of(preset: &str) -> [([egui::Pos2; 2], BorderStyle); 6] {
     use BorderStyle::{Double, None, Thick, Thin};
+    let unit = [
+        [pos2(0.0, 0.0), pos2(1.0, 0.0)],
+        [pos2(0.0, 1.0), pos2(1.0, 1.0)],
+        [pos2(0.0, 0.0), pos2(0.0, 1.0)],
+        [pos2(1.0, 0.0), pos2(1.0, 1.0)],
+        [pos2(0.0, 0.5), pos2(1.0, 0.5)],
+        [pos2(0.5, 0.0), pos2(0.5, 1.0)],
+    ];
     let styles = match preset {
         "bottom" => [None, Thin, None, None, None, None],
         "top" => [Thin, None, None, None, None, None],
@@ -39,15 +59,7 @@ pub(crate) fn preset_button(ui: &mut Ui, label: &str, preset: &str) -> Response 
         "inside" => [None, None, None, None, Thin, Thin],
         _ => [None; 6],
     };
-    for (points, style) in edges.into_iter().zip(styles) {
-        if style == None {
-            ui.painter().extend(egui::Shape::dotted_line(&points, t.text_disabled, 3.0, 0.45));
-        } else {
-            paint_border(ui.painter(), points, style, t.text);
-        }
-    }
-    ui.painter().text(pos2(response.rect.left() + 36.0, response.rect.center().y), Align2::LEFT_CENTER, label, theme::ui_font(12.5), t.text);
-    response
+    std::array::from_fn(|i| (unit[i], styles[i]))
 }
 
 /// Preview only reads the dialog draft. A white worksheet surface keeps automatic
