@@ -80,6 +80,8 @@ cargo run -p cella-ui-egui --example snapshot -- --sample sales out.png   # offs
 - [`docs/performance.zh-CN.md`](docs/performance.zh-CN.md) — the reference workbook, the scenarios, the gate
 - [`docs/rendering.md`](docs/rendering.md) — the GPU backends, the numbers, how to change one, what a driver crash does
 - [`docs/architecture.md`](docs/architecture.md) — layers, crates, invariants
+- [`docs/ui-controls.md`](docs/ui-controls.md) — the shared control for each part of the chrome, and
+  the gate that keeps new callers on it
 - [`docs/gaps.md`](docs/gaps.md) — every known shortfall, ranked
 - [`docs/target-app-parity.md`](docs/target-app-parity.md) — the assessment against Excel
 

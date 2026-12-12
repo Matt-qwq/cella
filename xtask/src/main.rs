@@ -8,6 +8,7 @@
 mod assets;
 #[cfg(feature = "engine")]
 mod bench;
+mod controls;
 #[cfg(feature = "engine")]
 mod corpus;
 mod docs;
@@ -33,8 +34,9 @@ usage: cargo xtask <command>
 
 commands:
   ci              fmt --check, clippy -D warnings, test, assets, layers, parity --check,
-                  keytips --check, i18n --check, docs, bench-coverage --check (stops at the first
-                  failure; the parity check runs only if docs/parity-checklist.md exists)
+                  keytips --check, i18n --check, controls --check, docs, bench-coverage --check
+                  (stops at the first failure; the parity check runs only if
+                  docs/parity-checklist.md exists)
   assets          check that every icon/image/font/sample file is attributed in ATTRIBUTION.md
   layers          enforce the crate dependency layering (AGENTS.md \"Layering\")
     docs            every relative link and anchor in docs/**, README, ROADMAP and the other root
@@ -53,6 +55,10 @@ commands:
                   list the user-visible literals in crates/ui-egui/src that skip the translation
                   lookup, with a ratchet baseline in xtask/i18n-baseline.txt (--write: refresh it,
                   --check: fail on a new literal)
+  controls [--check] [--write]
+                  list raw egui widgets drawn on the app's own surfaces where a shared control
+                  exists (ribbon, menus, tabs, dialogs), with a ratchet baseline in
+                  xtask/controls-baseline.txt (--write: refresh it, --check: fail on a new one)
   perf [--update] [--rows=N,N] [--scenario=ID,...] [--repeat=N] [--budgets=PATH] [--scale=F]
   bench-commands [--rows=N,N] [--repeat=N] [--only=ID,...] [--out PATH]
                   time every registered command once, at 100k and 1M rows, with its params near the
@@ -111,6 +117,7 @@ fn main() -> ExitCode {
         Some("oracle") => Err("`oracle` needs the engine feature (on by default)".to_string()),
         Some("keytips") => keytips::run(&root(), &rest),
         Some("i18n") => i18n::run(&root(), &rest),
+        Some("controls") => controls::run(&root(), &rest),
         Some("perf") => perf::run(&root(), &rest),
         #[cfg(feature = "engine")]
         Some("bench-commands") => bench::run_commands(&root(), &rest),
@@ -258,6 +265,7 @@ fn cmd_ci() -> Result<(), String> {
         ),
         ("keytips", Box::new(|| keytips::run(&root(), &["--check"]))),
         ("i18n", Box::new(|| i18n::run(&root(), &["--check"]))),
+        ("controls", Box::new(|| controls::run(&root(), &["--check"]))),
         ("docs", Box::new(|| docs::run(&root()))),
         (
             "bench-coverage",

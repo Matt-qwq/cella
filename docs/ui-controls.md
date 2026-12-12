@@ -1,0 +1,205 @@
+# UI controls
+
+This page catalogues the controls Cella draws in its own chrome and the shared function each one
+calls. It exists because two rounds of UI polish moved menus, dialog buttons and ribbon cells into
+hand-drawn functions, and nothing stopped the next caller from drawing a second visual family
+beside them. The numbers live in code and are cited here by constant name, so this page cannot
+silently drift from the implementation.
+
+`cargo xtask controls` is the gate: it scans `crates/ui-egui/src` for raw egui widgets on these
+surfaces, ratchets against `xtask/controls-baseline.txt`, and `cargo xtask ci` runs it with
+`--check`.
+
+## Menu rows
+
+**When to use it.** Anything that behaves like a menu row: the grid's cell, header, object and fill
+context menus, the ribbon's dropdowns, the sheet-tab menu, the status bar's figures chooser and a
+dialog's list popup. A row is a label, an optional keyboard letter at the right edge, hover and
+disabled inks, and optionally a tick column or a submenu arrow.
+
+**Call.** `crate::widgets::menu_row`, `menu_list`, `menu_list_with`, `menu_submenu` and
+`menu_separator`, all `pub` in [`widgets.rs`](../crates/ui-egui/src/widgets.rs). Rows are data:
+build `MenuRow::new(label, key)` or `MenuRow::checked(label, key, on)` and hand the slice to
+`menu_list`; a row whose label is `"-"` becomes `menu_separator`. `key` is the English label the
+mnemonic comes from, so a translated label keeps the Latin key. Use `menu_list_with` only when the
+host needs each response as it is drawn (the ribbon paints keytip badges there).
+
+**The numbers.** `MENU_ROW_HEIGHT` is every row's height, `MENU_TEXT_INSET` is where the label
+starts, `MENU_LETTER_RIGHT` is where the letter's right edge sits from the row's right edge, and
+`MENU_LETTER_ROOM` is the air `menu_width` adds after the widest label so a letter can never be
+pushed off its column. `menu_width` is the one width every row of a menu shares. `MENU_ARROW_RIGHT`
+and `MENU_CHECK_ROOM` are private to the module: a caller that needs the arrow or tick column gets
+it from `menu_submenu` or `MenuRow::checked`, not by adding an inset of its own.
+
+**What not to do.** Do not draw a row with `ui.button`, `egui::Button::new` or
+`egui::Button::selectable`. Do not size rows to their own labels, use `ui.separator()` in a menu,
+place the letter by eye, or re-derive hover/disabled inks: the shared row owns `Tokens::hover`,
+`Tokens::text`, `Tokens::text_dim` and `Tokens::text_disabled` for all of it.
+
+## Value lists (`list_row`)
+
+**When to use it.** A single-value list with no letter column: the Font, Number Format and Font
+Size dropdowns in the ribbon, and any popup that filters as you type or picks with arrows and
+Enter. The row shows the current value on `Tokens::accent_soft`, the hover/keyboard row on
+`Tokens::hover`, and an optional right-aligned `detail` preview (the number-format list's sample).
+
+**Call.** `crate::widgets::list_row(ui, label, detail, current, selected, width)`, `pub` in
+[`widgets.rs`](../crates/ui-egui/src/widgets.rs). Normally you do not call it directly: use
+`ribbon::controls::editable_combo` (Font, Number Format) or `list_combo` (Font Size), which host
+the popup and draw every row through `list_row`.
+
+**The numbers.** It shares `MENU_ROW_HEIGHT` and `MENU_TEXT_INSET` with the menu row; the detail
+column ends `MENU_TEXT_INSET` from the right edge. The current row's fill is `Tokens::accent_soft`;
+the label ink is `Tokens::text` even when current, because the fill says "current", never the
+colour of the text.
+
+**Not shared yet.** The in-cell dropdown (`grid::list_picker`, the Alt+Down list) draws its rows
+with a raw `egui::Button::new`, and the Format Cells dialog's list has its own local `list_row` in
+[`dialogs/format_cells.rs`](../crates/ui-egui/src/dialogs/format_cells.rs) with its own height and
+inset rather than the shared one. Both are rows in `xtask/controls-baseline.txt`, not calls to
+`list_row`. The **Pick From List** dialog also does not use `list_row`: its values are choices like
+a menu's rows, so it draws them with `menu_row` (no letter column, same width) in
+[`dialogs/show.rs`](../crates/ui-egui/src/dialogs/show.rs).
+
+**What not to do.** Do not use `egui::Button::selectable` for a list row: it centres its text and
+fills the whole row with the accent, which reads as a pressed button, not a list selection. Do not
+colour the current label; do not build a second row height.
+
+## Dialog buttons
+
+**When to use it.** Any button in a dialog, and any row of them: the standard OK/Cancel pair, a
+primary action with a ghost secondary, and a report-only dialog's single OK.
+
+**Call.** `dialogs::show::dialog_button`, `button_row`, `ok_cancel`, `ok_only` and
+`ok_cancel_enabled`, in [`dialogs/show.rs`](../crates/ui-egui/src/dialogs/show.rs). They are
+`pub(super)`: shared by every dialog module under `dialogs`, not by the rest of the crate.
+`button_row` takes `(label, primary, enabled)` triples with the first at the right edge and
+right-aligns them; `ok_cancel` is the usual pair.
+
+**The numbers.** `BUTTON_GAP` is the space above the row. Each button's own geometry (minimum
+width, height, corner radius) is literals inside `dialog_button`; there are no `DIALOG_BUTTON_*`
+constants yet. The primary fill is `Tokens::accent`; ghost buttons get `Tokens::input_border`. A
+disabled primary keeps its shape and drops the accent for `Tokens::hover` + `Tokens::text_dim`,
+rather than fading the whole button.
+
+**Not shared yet.** Paste Special, Move Chart and the grid's filter popup still draw their own
+OK/Cancel pair with raw `egui::Button::new` (all in `xtask/controls-baseline.txt`). The filter popup
+lives in `grid.rs`, outside `dialogs`, so it cannot call `dialog_button` without widening that
+function's visibility.
+
+**What not to do.** Do not use `ui.button` or `egui::Button::new` in a dialog. Do not make two
+primary buttons in one row, hand-place the row instead of using `button_row` (it owns the gap,
+right alignment and order), or fade a disabled button with `disabled_alpha` (the shared button
+keeps full-strength ink).
+
+## Ribbon cells
+
+**When to use it.** Every control in a ribbon band: an icon-only cell, an icon with its verb, a
+primary cell that spans both rows, a caret or split cell, and a field cell.
+
+**Call.** `Band::new(ui, prefix)`, `band.group(|g| …)`, `g.cell(Cell::new(icon, cmd))`,
+`g.pair(top, bottom)` and `band.finish()`, in
+[`ribbon/band.rs`](../crates/ui-egui/src/ribbon/band.rs). `Cell` builders add the shape: `.row(0)`
+or `.row(1)`, `.label(text)`, `.primary()`, `.caret()`, `.split()`, `.field(label, width, cmd)` and
+`.tip(text)`. A group is two rows of cells; `pair` puts one cell over another in a shared column.
+
+**The numbers.** `ROW_H` is each row's height and `BAND_H` is the whole band, derived from `PAD`,
+`ROW_H` and `GAP`. A glyph is drawn at `ICON` inside an `ICON_W` slot; a field is `CONTROL_H` tall
+with its value `FIELD_TEXT_INSET` in and its chevron `FIELD_CARET_INSET` from the right edge;
+between groups a `SEP_W` hairline has `SEP_GAP` either side; the label size is `LABEL`. `GAP`,
+`PAD`, `ICON_W`, `CARET_W`, `SPLIT_W`, `SPLIT_GAP`, the `SWATCH_*` values and `EDGE` are private to
+the module: pass `.caret()`/`.split()` and let the band size them.
+
+**What not to do.** Do not allocate and paint a ribbon control by hand, draw the group hairline
+yourself, set a field height or width that is not `Cell::field`, or skip `.row()` and rely on the
+default when the cell belongs on the bottom row. Do not put a raw button inside a ribbon menu: the
+menu rows come from `menu_list` / `menu_list_with`.
+
+## Icon-only buttons
+
+**When to use it.** A control whose content is a glyph: `icon_button` for a flat square icon
+button, `small_button` when a word sits beside the icon, and `split_button` for a main action plus
+an arrow that opens its variants.
+
+**Call.** `crate::widgets::icon_button(ui, Icon::…, color, tip, size)`, `small_button(ui, icon,
+label, tip, dropdown)` and `split_button(ui, icon, accent, on, tip)`, in
+[`widgets.rs`](../crates/ui-egui/src/widgets.rs). `icon_button` and `split_button` translate `tip`
+and publish it as the accessible name (`WidgetInfo::labeled`); `small_button` uses the tip for its
+tooltip only, so a small button with no label still has no accessible name — one more reason a
+small button should carry a word.
+
+**The numbers.** `icon_button` takes its hit size from the caller and paints its glyph box as a
+literal inside the function; `small_button` and `split_button` size themselves from literals in
+`widgets.rs` (the split's main half and arrow segment included). There are no
+`ICON_BUTTON_*`/`SPLIT_*` constants; change the function, not a copy of its numbers.
+
+**What not to do.** Do not use a Unicode glyph as an icon (`"✕"`, `"▲"`, `"▼"`): pass
+`icons::Icon`, which is the code-drawn set. Do not use `ui.button` or `ui.small_button` for an
+icon-only control, hand-paint hover/pressed (`Tokens::hover`/`Tokens::pressed` belong to the shared
+function), or forget `tip`.
+
+## Text fields
+
+**When to use it.** A ribbon field (font name, font size, number format) or a dialog form field. The
+two are separate implementations with the same look, not one function: the ribbon draws its own
+frame around a shared-height slot, and dialogs render a `Field` list through one form body.
+
+**Call.** Ribbon: `ribbon::band::field_frame(ui, rect, hot)` (with `paint_field` and `field_caret`
+inside the module) and `Cell::field(label, width, cmd)` for the cell itself. Dialogs:
+`dialogs::show::form_fields(ui, &mut Dialog)` driven by `dialogs::Field::Text`, `Password`,
+`Number`, `Choice`, `Check` or `Note`, plus `tabs` and `reserve_height` in the same file
+([`dialogs/show.rs`](../crates/ui-egui/src/dialogs/show.rs)). `Field` lives in
+[`dialogs.rs`](../crates/ui-egui/src/dialogs.rs).
+
+**The numbers.** In the ribbon, `CONTROL_H` is the one field height, `FIELD_TEXT_INSET` puts the
+value in from the frame, and `FIELD_CARET_INSET` centres the chevron from the right edge. The dialog
+form's rhythm and column widths are literals inside `form_fields`; there are no constants for them
+yet.
+
+**What not to do.** Do not draw a field frame with `egui::Frame` at another height, put a caret by
+eye instead of `field_caret`, or add a bare `egui::TextEdit` to a ribbon or a dialog body: use
+`Cell::field` in the ribbon and a `Field` in a dialog. Do not assume the two share code; they share
+the `Tokens` and the shape, and the gate does not scan `egui::TextEdit`.
+
+## Colours and type
+
+- **Colours** come from `theme::Tokens` (`Tokens::get(ctx)`), never a literal `Color32` in chrome:
+  `text`, `text_dim`, `text_disabled`, `accent`, `accent_soft`, `hover`, `pressed`, `separator`,
+  `input_border`, `window`, `menu_bg`. A literal colour in chrome is a bug, with two deliberate
+  exceptions in the shared code: the ink on an accent-filled dialog button in `dialog_button`
+  (`Color32::BLACK`/`WHITE` chosen from `Tokens::dark`, because the accent's contrast flips with
+  the theme), and `Color32::TRANSPARENT`/`PLACEHOLDER` used as a fill sentinel and a measure-only
+  layout colour.
+- **Type** is `theme::ui_font(size)` for interface text and `theme::ui_bold(size)` for a bold
+  interface face. Do not build a `FontId` by hand in chrome; the cell/document families
+  (`theme::cell_family`) are for worksheet text.
+- **Icons** are `icons::Icon`, painted with `icons::paint`; never a Unicode glyph as an icon. A
+  glyph may be content instead — the Insert ▸ Symbol palette shows the characters it inserts, which
+  is why those buttons are raw and baselined.
+- **Contrast floor.** Every chrome ink (`text`, `text_dim`, `accent`) reads at or above the
+  `GRAPHIC` floor on window, ribbon, hover, pressed, tab bar, menu, status bar and header fills, in
+  light, dark and high contrast; the header's own ink/fill pairs are measured too. The floor is
+  `GRAPHIC` (3.0:1, WCAG's graphical-object minimum) inside
+  `theme::tests::every_chrome_ink_reads_on_every_chrome_surface` in
+  [`theme.rs`](../crates/ui-egui/src/theme.rs); it is a test-local constant, not a runtime one.
+
+## Not yet covered
+
+- A dialog's full-width section rule is still a raw `ui.separator()` in several dialogs. It is not
+  a menu row and no shared function draws it, so `cargo xtask controls` deliberately leaves dialog
+  separators out; do not substitute `menu_separator` (a `MENU_ROW_HEIGHT` row with label insets).
+- Dialog text fields are drawn by `form_fields` itself (`egui::TextEdit`, `egui::DragValue`,
+  `egui::ComboBox`); there is no shared text-field widget spanning the ribbon and dialogs, and the
+  gate does not scan `egui::TextEdit::` uses.
+- `ui.selectable_label` is not scanned (only `egui::Button::selectable` is), so the Data
+  Validation combo's option rows are still raw. `ui.small_button` is not scanned either (the gate's
+  button patterns are `.button` and `egui::Button::new`), so the panes' glyph small buttons are
+  outside it even though the catalogue names `widgets::small_button` as the shared control.
+- Raw buttons outside the scanned surfaces are still raw in places: the panes, the formula bar,
+  the pivot and chart panes. The Insert ▸ Symbol palette is inside the ribbon surface and is in
+  the baseline because its glyph buttons show the characters they insert, not an icon and a label.
+  The gate names the surfaces it covers; a file outside them is not evidence that its buttons are
+  shared.
+- `egui::Popup::menu` and `egui::containers::menu::SubMenu` are the correct popup hosts and are not
+  findings; only `egui::Window::new` / `egui::Area::new` outside the three host files
+  (`dialogs/show.rs`, `grid.rs`, `widgets.rs`) are.

@@ -57,6 +57,7 @@ People trust Cella with their numbers; a crash loses their work. **This outranks
 - **Programmatic calls never open dialogs**: a command with empty params runs with defaults or returns an error; only menu-style invocation opens a dialog (`UiRequest::Dialog`).
 - **Layering** is enforced by `cargo xtask layers`: `core`/`numfmt` (L0) → `formula`/`functions` (L1) → `model`/`calc`/`xlsx`/`pdf` (L2) → `chart` (L3) → `engine` (L5) → `ui-egui`/`mcp` (L6) → `apps/*` (L7). Nothing below L6 depends on egui/eframe/winit/rfd. **The UI crate is swappable.**
 - **The UI is thin**: panels read engine state and act through `app.run(id, params)`. Colours come from `theme::Tokens`.
+- **Before adding a control, read [`docs/ui-controls.md`](docs/ui-controls.md)** and call the shared function it names instead of drawing a raw egui widget; `cargo xtask controls` fails on a new raw widget in a ribbon, menu, tab or dialog surface.
 - **Rust only** (no handwritten JS/TS).
 - **Quality gates** before every commit: `cargo xtask ci` (fmt, clippy -D warnings, tests, assets, layers, parity, keytips, i18n, docs, bench-coverage — `cargo xtask --help` lists them). One task id per commit (`M2.1: borders gallery`). **Before a release:** `cargo xtask perf` — the performance gate against `xtask/perf-budgets.txt` (release build at 100k and 1M rows, deliberately outside `ci`; [docs/performance.zh-CN.md](docs/performance.zh-CN.md)).
 
