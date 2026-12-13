@@ -923,6 +923,15 @@ pub fn check_row_width(ui: &egui::Ui, label: &str) -> f32 {
     MENU_TEXT_INSET + MENU_CHECK_ROOM + text + MENU_LETTER_RIGHT + 12.0
 }
 
+/// The width [`check_row`] needs for a label and a trailing detail together: "Select All" and the
+/// number of values it covers. Sized this way the count sits one gap column after the words and no
+/// further — a row measured for its label alone leaves the count in the menu's letter column, which
+/// reads as a hole between the two.
+pub fn check_row_width_with_detail(ui: &egui::Ui, label: &str, detail: &str) -> f32 {
+    let measure = |text: &str| ui.painter().layout_no_wrap(text.to_string(), menu_font(ui), Color32::PLACEHOLDER).size().x;
+    MENU_TEXT_INSET + MENU_CHECK_ROOM + measure(label) + 8.0 + measure(detail) + MENU_TEXT_INSET
+}
+
 /// A row that toggles one of several values, with an optional count at the right edge: the filter
 /// menu's value list, and its Select All. The same row as every menu's — the tick column, the hover
 /// fill, the shared height — with the tally the value's cell shows elsewhere on the sheet.

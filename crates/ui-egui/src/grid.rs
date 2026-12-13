@@ -4308,14 +4308,14 @@ fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
                         // Select All is a row of the same list, as wide as its own label: the value
                         // count follows it, and the quick actions take the rest of the line.
                         let all_label = crate::widgets::tr(ui, "Select All");
-                        let room = crate::widgets::check_row_width(ui, all_label);
-                        if crate::widgets::check_row(ui, all_label, all, None, room).clicked() {
+                        let count = matching.len().to_string();
+                        let room = crate::widgets::check_row_width_with_detail(ui, all_label, &count);
+                        if crate::widgets::check_row(ui, all_label, all, Some(&count), room).clicked() {
                             let all_new = !all;
                             for &i in &matching {
                                 checks[i].1 = all_new;
                             }
                         }
-                        ui.label(egui::RichText::new(format!("{}", matching.len())).size(12.0).color(t.text_dim));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.add_space(12.0);
                             let quick = |ui: &mut egui::Ui, label: &str| {
