@@ -693,7 +693,7 @@ pub fn busy_card(app: &mut SheetApp, ctx: &egui::Context) {
                 });
                 ui.add_space(4.0);
                 ui.label(
-                    egui::RichText::new(tr(ui, "Writing the file in the background; the rest of the window still works."))
+                    egui::RichText::new(tr(ui, "Working on the file in the background; the rest of the window still works."))
                         .font(theme::ui_font(11.5))
                         .color(t.text_disabled),
                 );

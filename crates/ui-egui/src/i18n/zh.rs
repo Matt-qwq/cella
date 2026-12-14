@@ -574,7 +574,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Saved {name} · {size} MB · {sec} s" => "已保存 {name} · {size} MB · {sec} 秒",
         "Saved {name} · {sec} s" => "已保存 {name} · {sec} 秒",
         "Opened {name} · {sheets} sheets · {sec} s" => "已打开 {name} · {sheets} 个工作表 · {sec} 秒",
-        "Writing the file in the background; the rest of the window still works." => "正在后台写文件，窗口其余部分照常可用。",
+        "Working on the file in the background; the rest of the window still works." => "正在后台处理文件，窗口其余部分照常可用。",
         "Stops the moving dashes on a copied range and the sliding progress block. Nothing else changes." => {
             "停止复制区域的流动虚线，以及进度条上滑动的色块。其他不变。"
         }

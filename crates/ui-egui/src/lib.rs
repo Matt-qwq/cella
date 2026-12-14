@@ -151,6 +151,15 @@ pub struct SaveTask {
     started: f64,
 }
 
+/// An open reading its file on its own thread: the parse is the slow half and touches nothing the
+/// interface draws.
+pub struct OpenTask {
+    rx: std::sync::mpsc::Receiver<Result<Option<cella_engine::cmd::file::OpenedBook>, String>>,
+    path: String,
+    force: bool,
+    started: f64,
+}
+
 /// A command that takes longer than this is shown as busy the next time it is asked for: the
 /// page paints the indicator first and runs the command on the frame after (`docs/feel.md`, F5).
 pub const SLOW_COMMAND_MS: f64 = 100.0;
@@ -395,6 +404,8 @@ pub struct SheetApp {
     pending_slow: Option<(String, Json)>,
     /// A save writing on a worker thread; polled by `logic` every frame.
     save_task: Option<SaveTask>,
+    /// An open reading on a worker thread; polled by the same frame.
+    open_task: Option<OpenTask>,
     /// How long each command took the last time it ran, for the commands that ran long enough to
     /// matter (under 100 ms is forgotten again).
     slow_commands: std::collections::HashMap<String, f64>,
@@ -520,6 +531,7 @@ impl SheetApp {
             text_bold: false,
             pending_slow: None,
             save_task: None,
+            open_task: None,
             slow_commands: seeded_slow_commands(),
             services,
             printing: Default::default(),
@@ -1343,8 +1355,13 @@ impl SheetApp {
         // a card that appears and vanishes inside one frame is a flicker, not feedback.
         const ANNOUNCE_FROM: u64 = 2 * 1024 * 1024;
         let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-        if size >= ANNOUNCE_FROM && self.pending_slow.is_none() && self.busy.is_none() {
+        if size >= ANNOUNCE_FROM && self.pending_slow.is_none() && self.busy.is_none() && self.open_task.is_none() {
             let name = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path).to_string();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let worker = path.to_string();
+            std::thread::spawn(move || {
+                let _ = tx.send(cella_engine::cmd::file::read_opened(&worker, None, true).map_err(|e| e.to_string()));
+            });
             self.busy = Some(Busy {
                 label: self.ui.language.tr("Opening").to_string(),
                 fraction: None,
@@ -1352,7 +1369,7 @@ impl SheetApp {
                 detail: format!("{name} · {:.1} MB", size as f64 / (1024.0 * 1024.0)),
                 modal: true,
             });
-            self.pending_slow = Some(("file.open".to_string(), json!({"path": path, "force": true})));
+            self.open_task = Some(OpenTask { rx, path: path.to_string(), force: true, started: now_ms() });
             return;
         }
         self.open_blocking(path);
@@ -1813,6 +1830,44 @@ impl SheetApp {
         }
         // The command the last frame put a busy indicator up for: run it now, before anything else
         // in this frame, and take the indicator down when it has.
+        if let Some(task) = self.open_task.take() {
+            match task.rx.try_recv() {
+                Ok(Ok(Some(book))) => {
+                    self.busy = None;
+                    let path = book.path.clone();
+                    match book.install(&mut self.session) {
+                        Ok(r) => {
+                            let sheets = r.get("sheets").and_then(Json::as_array).map(|a| a.len() as u64).unwrap_or(0);
+                            self.after_open(Some(&path), &r);
+                            self.after_engine();
+                            self.toast = Some((self.opened_toast(&path, sheets, now_ms() - task.started), now_ms()));
+                        }
+                        Err(e) => self.alert(e.to_string()),
+                    }
+                }
+                // Not a package (a CSV or another single-file format): the ordinary path reads it.
+                Ok(Ok(None)) => {
+                    self.busy = None;
+                    self.open_blocking(&task.path);
+                }
+                Ok(Err(e)) if e.contains(cella_engine::io::PASSWORD_REQUIRED) => {
+                    self.busy = None;
+                    self.open_dialog("openPassword", json!({"path": task.path, "force": task.force}));
+                }
+                Ok(Err(e)) => {
+                    self.busy = None;
+                    self.alert(e);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                    self.open_task = Some(task);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.busy = None;
+                    self.alert("the open stopped without telling us why".to_string());
+                }
+            }
+        }
         if let Some(task) = self.save_task.take() {
             match task.rx.try_recv() {
                 Ok(Ok(bytes)) => {
