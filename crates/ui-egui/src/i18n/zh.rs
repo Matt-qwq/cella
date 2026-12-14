@@ -569,6 +569,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Saving" => "正在保存",
         "Recalculating {} cells" => "正在计算 {} 个单元格",
         "Saved" => "已保存",
+        "Opening" => "正在打开",
+        "{} cells" => "{} 个单元格",
+        "Saved {name} · {size} MB · {sec} s" => "已保存 {name} · {size} MB · {sec} 秒",
+        "Saved {name} · {sec} s" => "已保存 {name} · {sec} 秒",
+        "Opened {name} · {sheets} sheets · {sec} s" => "已打开 {name} · {sheets} 个工作表 · {sec} 秒",
+        "This window is busy until it finishes." => "窗口正在等它完成，期间不响应操作。",
         "Stops the moving dashes on a copied range and the sliding progress block. Nothing else changes." => {
             "停止复制区域的流动虚线，以及进度条上滑动的色块。其他不变。"
         }

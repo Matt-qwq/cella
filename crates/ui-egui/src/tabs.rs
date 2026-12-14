@@ -499,7 +499,9 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                 // A command that has proven slow: the status bar says what is happening while it
                 // runs, instead of a window that looks frozen (the frame that put this up is the
                 // one the screen shows until the command returns).
-                if let Some(busy) = app.busy.clone() {
+                // A modal busy state has its own card over the sheet; the status bar repeating it
+                // would be two spinners saying one thing.
+                if let Some(busy) = app.busy.clone().filter(|b| !b.modal) {
                     ui.add_space(12.0);
                     ui.add(egui::Spinner::new().size(12.0));
                     ui.label(egui::RichText::new(&busy.label).font(theme::ui_font(12.5)).color(t.text_dim));

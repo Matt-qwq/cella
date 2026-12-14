@@ -41,6 +41,11 @@ fn main() {
     let mut click: Option<(f32, f32)> = None;
     let mut hover: Option<(f32, f32)> = None;
     let mut click_labels: Vec<String> = vec![];
+    // The busy card a save or an open puts over the sheet, held still for a look at it: the work it
+    // stands for would block the frame this render happens on.
+    let mut saving: Option<(String, String)> = None;
+    // A toast the app would show a moment after a command finished, held for the same reason.
+    let mut toast_text: Option<String> = None;
     let mut hover_label: Option<String> = None;
     let mut dump_labels = false;
     let mut fake_link: Option<String> = None;
@@ -164,6 +169,16 @@ fn main() {
             // The same, by accessible name: `--click-label Bold --click-label "Font Color"`. The
             // name is matched on a substring first, then exactly, so "Bold" finds the band button
             // wherever the layout put it.
+            "--toast" => {
+                toast_text = args.get(i + 1).cloned();
+                i += 1;
+            }
+            "--saving" => {
+                let spec = args.get(i + 1).cloned().unwrap_or_default();
+                let (label, detail) = spec.split_once('|').unwrap_or((spec.as_str(), ""));
+                saving = Some((label.to_string(), detail.to_string()));
+                i += 1;
+            }
             "--click-label" => {
                 if let Some(l) = args.get(i + 1) {
                     click_labels.push(l.clone());
@@ -255,6 +270,12 @@ fn main() {
             },
             {
                 let mut app = SheetApp::new(session, Default::default());
+                if let Some(text) = toast_text.clone() {
+                    app.toast = Some((text, cella_ui_egui::now_ms()));
+                }
+                if let Some((label, detail)) = saving.clone() {
+                    app.busy = Some(cella_ui_egui::Busy { label, fraction: None, started: cella_ui_egui::now_ms(), detail, modal: true });
+                }
                 app.ui.dark = dark;
                 app.ui.high_contrast = high_contrast;
                 app.ui.subpixel_text = subpixel;

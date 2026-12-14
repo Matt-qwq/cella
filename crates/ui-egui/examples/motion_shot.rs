@@ -44,7 +44,13 @@ fn main() {
     // The save progress: the status bar draws this for as long as it is set. `--fill` walks the
     // track across the frames, which is what a real save does as its stages complete.
 
-    app.busy = Some(Busy { label: "Saving".into(), fraction: Some(0.35), started: cella_ui_egui::now_ms() });
+    app.busy = Some(Busy {
+        label: "Saving".into(),
+        fraction: Some(0.35),
+        started: cella_ui_egui::now_ms(),
+        detail: "book.xlsx · 120,000 cells".into(),
+        modal: false,
+    });
     let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(1500.0, 860.0)).with_max_steps(8).wgpu().build_ui_state(
         move |ui, app: &mut SheetApp| {
             let ctx = ui.ctx().clone();

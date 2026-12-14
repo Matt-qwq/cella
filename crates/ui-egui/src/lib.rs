@@ -135,6 +135,12 @@ pub struct Busy {
     pub fraction: Option<f32>,
     /// `now_ms()` when it started: the elapsed count and the minimum display time.
     pub started: f64,
+    /// The file the work is about, under the label: "book.xlsx · 12,400 rows". Empty when the
+    /// command has no file to name.
+    pub detail: String,
+    /// Cover the window with a card instead of a line in the status bar. A save or an open holds
+    /// the frame for seconds, and a label at the bottom of a frozen window reads as a crash.
+    pub modal: bool,
 }
 
 /// A command that takes longer than this is shown as busy the next time it is asked for: the
@@ -827,12 +833,23 @@ impl SheetApp {
         if id == "chart.move" && params.get("sheet").and_then(Json::as_str).is_none_or(str::is_empty) {
             return self.open_dialog("moveChart", json!({}));
         }
-        // A save that will block — measured slow last time, or a workbook big enough that it
-        // cannot be quick — is announced with a progress bar before it runs, and confirmed with a
-        // toast when the bytes are on disk.
+        // A save or an open that will hold the frame — measured slow last time, a workbook big
+        // enough that it cannot be quick, or a file whose size says the read will take a while —
+        // is announced with a card over the sheet before it runs, and confirmed with a toast when
+        // it is done. The card is painted by *this* frame and the command runs at the top of the
+        // next one (`logic` drains the queue), so the window says "saving" while it is saving
+        // instead of looking dead.
         let saving = matches!(id, "file.save" | "file.saveAs") && self.pending_slow.is_none() && self.busy.is_none();
         if saving && (self.command_is_slow(id) || self.save_is_likely_slow()) {
-            self.busy = Some(Busy { label: self.ui.language.tr("Saving").to_string(), fraction: Some(0.0), started: now_ms() });
+            let name = self.save_target_name(&params);
+            let detail = self.save_detail();
+            self.busy = Some(Busy {
+                label: self.ui.language.tr("Saving").to_string(),
+                fraction: Some(0.0),
+                started: now_ms(),
+                detail: format!("{name} · {detail}"),
+                modal: true,
+            });
             self.pending_slow = Some((id.to_string(), params));
             return;
         }
@@ -841,13 +858,31 @@ impl SheetApp {
         // the next one runs it (`logic` drains the queue).
         if self.command_is_slow(id) && self.pending_slow.is_none() && self.busy.is_none() {
             let label = self.busy_label(id);
-            self.busy = Some(Busy { label, fraction: None, started: now_ms() });
+            self.busy = Some(Busy { label, fraction: None, started: now_ms(), detail: String::new(), modal: false });
             self.pending_slow = Some((id.to_string(), params));
             return;
         }
         if let Err(e) = self.run(id, params) {
             self.alert(e);
         }
+    }
+
+    /// "Saved book.xlsx · 0.7 MB · 0.4 s": the sentence that answers "did it actually save".
+    fn saved_toast(&self, name: &str, bytes: u64, ms: f64) -> String {
+        let lang = self.ui.language;
+        let template = if bytes > 0 { lang.tr("Saved {name} · {size} MB · {sec} s") } else { lang.tr("Saved {name} · {sec} s") };
+        template
+            .replace("{name}", name)
+            .replace("{size}", &format!("{:.1}", bytes as f64 / (1024.0 * 1024.0)))
+            .replace("{sec}", &format!("{:.1}", ms / 1000.0))
+    }
+
+    /// "Opened big.xlsx · 12 sheets · 2.1 s".
+    fn opened_toast(&self, path: &str, sheets: u64, ms: f64) -> String {
+        let lang = self.ui.language;
+        let name = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path);
+        let template = lang.tr("Opened {name} · {sheets} sheets · {sec} s");
+        template.replace("{name}", name).replace("{sheets}", &crate::widgets::grouped(sheets)).replace("{sec}", &format!("{:.1}", ms / 1000.0))
     }
 
     /// What the status bar says while the frame is held. A recalculation is the one command whose
@@ -892,7 +927,38 @@ impl SheetApp {
     /// count.
     pub fn save_is_likely_slow(&self) -> bool {
         const BIG_ENOUGH_TO_BLOCK: u64 = 150_000;
-        self.session.active().is_some_and(|d| d.wb.sheets.iter().map(|s| s.cells.len() as u64).sum::<u64>() > BIG_ENOUGH_TO_BLOCK)
+        // An existing file that is already megabytes means megabytes to write back, whatever the
+        // cell count says (a sheet of long strings is small in cells and big on disk).
+        const FILE_BIG_ENOUGH: u64 = 4 * 1024 * 1024;
+        let Some(d) = self.session.active() else { return false };
+        let cells: u64 = d.wb.sheets.iter().map(|s| s.cells.len() as u64).sum();
+        if cells > BIG_ENOUGH_TO_BLOCK {
+            return true;
+        }
+        d.path.as_deref().and_then(|p| std::fs::metadata(p).ok()).is_some_and(|m| m.len() > FILE_BIG_ENOUGH)
+    }
+
+    /// The file a save is about to write, as a name: the path it was given, the document's own
+    /// file, or the title it would save under.
+    fn save_target_name(&self, params: &Json) -> String {
+        let path = params
+            .get("path")
+            .and_then(Json::as_str)
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .or_else(|| self.session.active().and_then(|d| d.path.clone()));
+        match path {
+            Some(p) => std::path::Path::new(&p).file_name().and_then(|n| n.to_str()).unwrap_or(&p).to_string(),
+            None => self.session.active().map(|d| d.display_title()).unwrap_or_default(),
+        }
+    }
+
+    /// What the save card says under the file name: the bytes it is about to write, or the cells it
+    /// has to serialise.
+    fn save_detail(&self) -> String {
+        let cells: u64 = self.session.active().map(|d| d.wb.sheets.iter().map(|s| s.cells.len() as u64).sum()).unwrap_or(0);
+        let template = self.ui.language.tr("{} cells");
+        template.replacen("{}", &crate::widgets::grouped(cells), 1)
     }
 
     /// Whether the last run of `id` took long enough to be worth an indicator.
@@ -1243,14 +1309,35 @@ impl SheetApp {
     }
 
     pub fn open_path(&mut self, path: &str) {
+        // A file big enough that reading it will hold the frame is announced first: the card goes
+        // up on this frame and the read runs at the top of the next one, so a multi-second open
+        // says what it is doing instead of leaving a dead window. Small files open straight away —
+        // a card that appears and vanishes inside one frame is a flicker, not feedback.
+        const ANNOUNCE_FROM: u64 = 2 * 1024 * 1024;
+        let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        if size >= ANNOUNCE_FROM && self.pending_slow.is_none() && self.busy.is_none() {
+            let name = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path).to_string();
+            self.busy = Some(Busy {
+                label: self.ui.language.tr("Opening").to_string(),
+                fraction: None,
+                started: now_ms(),
+                detail: format!("{name} · {:.1} MB", size as f64 / (1024.0 * 1024.0)),
+                modal: true,
+            });
+            self.pending_slow = Some(("file.open".to_string(), json!({"path": path, "force": true})));
+            return;
+        }
+        self.open_blocking(path);
+    }
+
+    /// The read itself: it blocks the frame (a 112 MB workbook takes 2–3 s, a 219 MB one 6–20 s),
+    /// and the log lines either side are how a report of "the window kept flashing" gets measured
+    /// rather than guessed at.
+    fn open_blocking(&mut self, path: &str) {
         // `force`: the person picked this file, so it gets the room its own parts declare even when
         // that is past the usual size limits — a 300 MB archival workbook unpacks to gigabytes and
         // refusing it would be refusing real work (#73). The limits still guard every open no
         // interface asked for, and the reader still refuses a package that claims a bomb's size.
-        //
-        // The read blocks this pass (a 112 MB workbook takes 2–3 s, a 219 MB one 6–20 s), and the
-        // log line that brackets it is how a report of "the window kept flashing" gets measured
-        // rather than guessed at.
         let started = now_ms();
         log::info!("opening {path}");
         match self.run("file.open", json!({"path": path, "force": true})) {
@@ -1702,14 +1789,29 @@ impl SheetApp {
             // A save fills its track as it goes: nothing is written yet, then the bytes exist and
             // the file does. The bar is read on the *next* frame, when the work has finished.
             let saving = matches!(id.as_str(), "file.save" | "file.saveAs");
+            let opening = id == "file.open";
             if saving && let Some(busy) = self.busy.as_mut() {
                 busy.fraction = Some(0.35);
             }
-            let result = self.run(&id, params);
+            let started = now_ms();
+            let result = self.run(&id, params.clone());
+            let took = now_ms() - started;
             self.busy = None;
             match result {
-                Ok(_) if saving => {
-                    self.toast = Some((self.ui.language.tr("Saved").to_string(), now_ms()));
+                // The toast names the file and what it cost: "已保存 book.xlsx · 0.7 MB · 0.4 秒".
+                Ok(r) if saving => {
+                    let bytes = r.get("bytes").and_then(Json::as_u64).unwrap_or(0);
+                    let name = r
+                        .get("path")
+                        .and_then(Json::as_str)
+                        .map(|p| std::path::Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or(p).to_string());
+                    self.toast = Some((self.saved_toast(name.as_deref().unwrap_or(""), bytes, took), now_ms()));
+                }
+                Ok(r) if opening => {
+                    let path = params.get("path").and_then(Json::as_str).unwrap_or("").to_string();
+                    self.after_open(Some(&path), &r);
+                    let sheets = r.get("sheets").and_then(Json::as_u64).unwrap_or(0);
+                    self.toast = Some((self.opened_toast(&path, sheets, took), now_ms()));
                 }
                 Ok(_) => {}
                 Err(e) => self.alert(e),
@@ -2017,6 +2119,7 @@ impl SheetApp {
             return;
         }
         dialogs::show(self, &ctx);
+        widgets::busy_card(self, &ctx);
         widgets::message_box(self, &ctx);
         widgets::toast(self, &ctx);
         control::issue_screenshots(self, &ctx);

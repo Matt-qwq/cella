@@ -632,6 +632,61 @@ pub fn smoothstep(t: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// The card a save or an open puts over the sheet while it holds the frame.
+///
+/// The command runs at the top of the frame after this one is painted, so the window shows this
+/// card for as long as the work takes: a label, the file it is about, a spinner and an
+/// indeterminate track. It is the one thing the app can say while its own thread is busy, and it
+/// is deliberately not dismissible — the work under it cannot be stopped.
+pub fn busy_card(app: &mut SheetApp, ctx: &egui::Context) {
+    let Some(busy) = app.busy.clone().filter(|b| b.modal) else { return };
+    let t = Tokens::get(ctx);
+    // The whole window goes a shade darker so the card reads as "nothing else is happening": the
+    // sheet is still visible underneath, which is what separates a wait from a crash.
+    let screen = ctx.content_rect();
+    egui::Area::new(egui::Id::unique("busy_dim")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+        ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(if t.dark { 96 } else { 64 }));
+    });
+    let width = 340.0;
+    egui::Area::new(egui::Id::unique("busy_card")).order(egui::Order::Tooltip).fixed_pos(screen.center() - vec2(width / 2.0, 62.0)).show(ctx, |ui| {
+        egui::Frame::NONE
+            .fill(t.menu_bg)
+            .stroke(Stroke::new(1.0, t.separator))
+            .corner_radius(10.0)
+            .shadow(egui::epaint::Shadow { offset: [0, 12], blur: 32, spread: 0, color: t.shadow })
+            .inner_margin(16)
+            .show(ui, |ui| {
+                ui.set_width(width - 32.0);
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(18.0).color(t.accent));
+                    ui.add_space(2.0);
+                    ui.label(egui::RichText::new(&busy.label).font(theme::ui_bold(15.0)).color(t.text));
+                });
+                if !busy.detail.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new(&busy.detail).font(theme::ui_font(12.5)).color(t.text_dim));
+                }
+                ui.add_space(10.0);
+                let (track, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), egui::Sense::hover());
+                ui.painter().rect_filled(track, 3.0, t.hover);
+                let fill = match busy.fraction {
+                    Some(f) => egui::Rect::from_min_size(track.min, vec2(track.width() * f.clamp(0.0, 1.0), track.height())),
+                    None => {
+                        // No length known: a block slides along the track. It is still while
+                        // the thread is held, which is the honest picture of the work.
+                        let phase = ((crate::now_ms() - busy.started) / 700.0).rem_euclid(1.0) as f32;
+                        let w = track.width() * 0.3;
+                        egui::Rect::from_min_size(track.min + vec2((track.width() - w) * phase, 0.0), vec2(w, track.height()))
+                    }
+                };
+                ui.painter().rect_filled(fill, 3.0, t.accent);
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new(tr(ui, "This window is busy until it finishes.")).font(theme::ui_font(11.5)).color(t.text_disabled));
+            });
+    });
+    ctx.request_repaint_after(std::time::Duration::from_millis(16));
+}
+
 pub fn toast(app: &mut SheetApp, ctx: &egui::Context) {
     let Some((msg, at)) = app.toast.clone() else { return };
     let age = crate::now_ms() - at;
