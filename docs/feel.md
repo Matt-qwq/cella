@@ -4,7 +4,8 @@
 > closing Excel gaps to what a user feels on every keystroke: typing latency, IME composition, caret and
 > selection semantics, font rendering, and the feedback a slow operation gives.
 > 12-14: the 100 % text curve moved from raw coverage to **0.90** (+5.8 % ink, measured on a four-step
-> ladder of the contact sheet); the Arabic fallback gained Fedora's package folder, where it found no face
+> ladder of the contact sheet) and became a **0–100 weight setting** in File ▸ Options ▸ Editing
+> (`options.textWeight`); the Arabic fallback gained Fedora's package folder, where it found no face
 > at all.
 
 Performance is no longer the risk (numbers below); **feel is**. Everything here is measured before it is
@@ -175,10 +176,11 @@ every run — re-rendering a variant reproduces its PNG byte for byte):
 | **0.90 (now)** | **+5.8 %** | solid stems, edges still clean |
 | 0.86 | +8.3 % | letterforms start to look bold |
 
-`TEXT_GAMMA_1X` is 0.90. The 2× curve (1.2), the smooth option (raw coverage) and Heavier text
-(0.82) are unchanged, so the four modes still differ; a half-covered edge gains 4 % alpha instead
-of losing it. Test `light_text_is_darker_where_the_pixels_are_dense` pins the constant and the
-direction.
+`TEXT_GAMMA_1X` is 0.90, which is weight 50 — the default stop of the Options ▸ Editing slider
+(0 = raw coverage, 100 = 0.80). The 2× curve (1.2) and the smooth option (raw coverage) are
+unchanged; the old Heavier text switch is weight 90. A half-covered edge gains 4 % alpha instead of
+losing it, and test `light_text_is_darker_where_the_pixels_are_dense` pins the constant, the ends and
+the direction.
 
 The fallback faces — CJK, Hangul, Thai, Hebrew, Arabic, Devanagari, symbols — are now **rasterized
 without hinting** at every density. A hinted CJK stroke at 12 pt is a one-pixel line with its curves
@@ -209,11 +211,14 @@ of 8–20 pt below the face rows):
 | 14–20 pt | nearly identical | nearly identical |
 | 200 % display | nearly identical | nearly identical |
 
-**Heavier text** (`options.boldText`) is the second switch, and it composes with the first: the
-coverage curve takes an exponent of **0.82**, so every antialiased edge gains a fraction of a pixel
-and the stroke reads fatter without a synthetic bold face. It is for the 100 % case where even the
-sharp curve reads thin; the two settings give four modes — standard, smooth, heavy, smooth + heavy —
-and the contact sheet renders all four (`--soft`, `--bold`).
+**Text weight** (`options.textWeight`, 0–100, default 50) is the second control, and it is a number
+rather than a switch (12-14): the coverage curve runs from the raw antialiased coverage at 0 to 0.80
+at 100, and 50 is the 0.90 the 1× curve settled on. It composes with the smooth switch — at 100 % the
+smooth switch changes the hinting, not the curve, so the weight still decides the stroke; at 2× and
+above the weight does not apply. File ▸ Options ▸ Editing draws the slider with a sample line in the
+sheet's own face, and the page's own text redraws while it moves. "Heavier text" was the one-click
+version of this (exponent 0.82 = weight 90): `options.boldText` still answers, setting 90 on and 50
+off, and the contact sheet renders any stop (`--weight N`, `--soft`).
 
 That last row is the honest limit: at 2× the rasterizer has enough pixels for the difference to
 disappear. The switch is for 100 % displays, where it is the whole difference.

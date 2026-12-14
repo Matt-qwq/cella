@@ -1099,40 +1099,59 @@ pub fn symbol_face_installed() -> bool {
     symbols().iter().chain(symbols_more().iter()).any(|(p, _)| std::path::Path::new(p).exists())
 }
 
-/// How much glyph coverage is gamma-corrected at about one pixel per point (a 100 % display):
-/// a slight darkening, 0.90. Raw coverage still reads lighter than a hinted native application:
-/// at this density a stem is one pixel wide, so an antialiased edge sits at 60–75 % alpha, where
-/// Excel and WPS land near black. 0.90 keeps the stems solid without the edges turning chunky —
-/// at 0.86 the letterforms start to look bold — and 1.4, the curve before this one, removed 10 %
-/// of the ink and read washed out. `font_sheet --gamma` renders the ladder for comparison.
+/// The default text weight on the 0–100 scale File ▸ Options ▸ Editing shows (see
+/// [`gamma_from_weight`]).
+pub const TEXT_WEIGHT_DEFAULT: f32 = 50.0;
+
+/// The coverage exponent the default weight gives at about one pixel per point (a 100 % display):
+/// 0.90. Raw coverage (1.00) still reads lighter than a hinted native application: at this density
+/// a stem is one pixel wide, so an antialiased edge sits at 60–75 % alpha, where Excel and WPS land
+/// near black. 0.90 keeps the stems solid without the edges turning chunky; the weight setting takes
+/// it from there.
 pub const TEXT_GAMMA_1X: f32 = 0.90;
+
+/// The two ends of the weight scale: raw coverage, and 0.80 — heavier than the 0.82 the old
+/// "Heavier text" switch applied, which is weight 90 now.
+pub const TEXT_GAMMA_LIGHTEST: f32 = 1.00;
+pub const TEXT_GAMMA_HEAVIEST: f32 = 0.80;
+
 /// The same at two or more pixels per point (a Retina display, or 200 % zoom): the stems are wide
 /// enough that a little lightening keeps them from looking bold. Measured: at 2× the difference
-/// between 1.0 and 1.4 is barely visible, at 1× it is the whole character of the text.
+/// between 1.0 and 1.4 is barely visible, at 1× it is the whole character of the text. The weight
+/// does not move this one — the setting is about the 100 % case, where a stem is one pixel wide.
 pub const TEXT_GAMMA_2X: f32 = 1.2;
 
-/// The gamma of the heavier setting (File ▸ Options ▸ Editing): below one, so the antialiased
-/// edges of every glyph gain weight and the stroke reads fatter without a synthetic bold face.
-pub const TEXT_GAMMA_BOLD: f32 = 0.82;
-
-/// The coverage-to-alpha gamma for text rasterized at `pixels_per_point`: the 100 % curve up to
-/// 1.5, the denser one above (where a stem is at least two pixels wide).
-pub fn text_gamma(pixels_per_point: f32) -> f32 {
-    if pixels_per_point < 1.5 { TEXT_GAMMA_1X } else { TEXT_GAMMA_2X }
+/// The coverage exponent a weight names: 0 is the raw antialiased coverage (the lightest text),
+/// 100 the heaviest, and [`TEXT_WEIGHT_DEFAULT`] gives [`TEXT_GAMMA_1X`]. Linear between the ends
+/// because that is what dragging a slider should feel like; a value outside 0–100 — a hand-edited
+/// preference, a control-channel call — is clamped, and a non-finite one falls back to the default,
+/// so no request can ask for an exponent that eats the letterforms.
+pub fn gamma_from_weight(weight: f32) -> f32 {
+    let w = if weight.is_finite() { weight.clamp(0.0, 100.0) } else { TEXT_WEIGHT_DEFAULT };
+    // In f64 so the ends and the round stops (0, 50, 90, 100) land on the exact f32 values a doc or
+    // a test writes down: 0.90, 0.82 and 0.80, not their nearest neighbours.
+    let t = f64::from(w) / 100.0;
+    let gamma = f64::from(TEXT_GAMMA_LIGHTEST) + (f64::from(TEXT_GAMMA_HEAVIEST) - f64::from(TEXT_GAMMA_LIGHTEST)) * t;
+    gamma as f32
 }
 
-/// Sets the text curves for `pixels_per_point` and the user's smoothing preference on every style.
-/// `apply` calls it; the app calls it again when the interface scale or the preference changes.
+/// The coverage-to-alpha gamma for text rasterized at `pixels_per_point` with `weight`: the weighted
+/// 100 % curve up to 1.5, the denser one above (where a stem is at least two pixels wide).
+pub fn text_gamma(pixels_per_point: f32, weight: f32) -> f32 {
+    if pixels_per_point < 1.5 { gamma_from_weight(weight) } else { TEXT_GAMMA_2X }
+}
+
+/// Sets the text curves for `pixels_per_point`, the user's weight and the smoothing preference on
+/// every style. `apply` calls it; the app calls it again when the display, the interface scale or a
+/// preference changes.
 ///
-/// `soft` asks for the outlines with no hinting — the way macOS and Linux draw the same fonts — and
-/// for the raw coverage (no edge lightening). Off, epaint hints the glyphs to the pixel grid and the
-/// light curve follows the density ([`text_gamma`]). Epaint rebuilds its glyph atlas when either
-/// option changes, so the switch takes effect on the next pass.
-pub fn apply_text_transfer(ctx: &egui::Context, pixels_per_point: f32, soft: bool, bold: bool) {
-    let gamma = if soft { 1.0 } else { text_gamma(pixels_per_point) };
-    // Heavier: an exponent below one lifts partial coverage, so an antialiased edge becomes more
-    // opaque and the stroke reads a fraction of a pixel wider without touching the outline.
-    let gamma = if bold { TEXT_GAMMA_BOLD } else { gamma };
+/// `soft` asks for the outlines with no hinting — the way macOS and Linux draw the same fonts. At
+/// 100 % it changes the hinting, not the curve (the weight still decides the weight of the stroke);
+/// at 2× and above it also takes the light curve down to the raw coverage, which is what the
+/// unhinted outlines need there. Epaint rebuilds its glyph atlas when either option changes, so both
+/// take effect on the next pass.
+pub fn apply_text_transfer(ctx: &egui::Context, pixels_per_point: f32, soft: bool, weight: f32) {
+    let gamma = if soft && pixels_per_point >= 1.5 { TEXT_GAMMA_LIGHTEST } else { text_gamma(pixels_per_point, weight) };
     ctx.all_styles_mut(|st| {
         st.visuals.text_options.font_hinting = !soft;
         st.visuals.text_options.color_transfer_function = if st.visuals.dark_mode {
@@ -1169,7 +1188,7 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
     // Text: the coverage curve follows the rasterization density ([`text_gamma`]) — a slight
     // darkening at one pixel per point, where a hinted native application lands near black and the
     // raw coverage reads pale.
-    apply_text_transfer(ctx, ctx.pixels_per_point(), false, false);
+    apply_text_transfer(ctx, ctx.pixels_per_point(), false, TEXT_WEIGHT_DEFAULT);
     ctx.options_mut(|o| o.fallback_theme = egui::Theme::Light);
     ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
     ctx.all_styles_mut(|s| {
@@ -1263,13 +1282,21 @@ mod tests {
         apply(&ctx, false);
         assert_eq!(ctx.style_of(egui::Theme::Light).visuals.text_options.color_transfer_function, F::Gamma(0.90));
         ctx.set_pixels_per_point(2.0);
-        apply_text_transfer(&ctx, 2.0, false, false);
+        apply_text_transfer(&ctx, 2.0, false, TEXT_WEIGHT_DEFAULT);
         assert_eq!(ctx.style_of(egui::Theme::Light).visuals.text_options.color_transfer_function, F::Gamma(1.2));
         apply(&ctx, true);
         assert_eq!(ctx.style_of(egui::Theme::Dark).visuals.text_options.color_transfer_function, F::DARK_MODE_DEFAULT);
-        // The curve at 1× is heavier than the 2× one: a half-covered edge gains alpha instead of
-        // losing it.
-        assert!(text_gamma(1.0) < text_gamma(2.0));
+        // The weight moves only the 100 % curve, and it moves it down: a half-covered edge gains
+        // alpha instead of losing it.
+        assert_eq!(text_gamma(1.0, TEXT_WEIGHT_DEFAULT), 0.90);
+        assert!(text_gamma(1.0, 100.0) < text_gamma(1.0, 0.0));
+        assert_eq!(text_gamma(2.0, 100.0), TEXT_GAMMA_2X, "the slider is a 100 % setting");
+        assert_eq!(gamma_from_weight(TEXT_WEIGHT_DEFAULT), TEXT_GAMMA_1X);
+        assert_eq!(gamma_from_weight(0.0), 1.0);
+        assert_eq!(gamma_from_weight(100.0), 0.80);
+        assert_eq!(gamma_from_weight(90.0), 0.82, "the old Heavier text switch is weight 90");
+        assert_eq!(gamma_from_weight(-20.0), 1.0, "a hand-edited value is clamped");
+        assert_eq!(gamma_from_weight(f32::NAN), TEXT_GAMMA_1X, "and a broken one falls back");
         assert!(F::Gamma(0.90).alpha_from_coverage(0.5) > 0.5, "a half-covered edge gains 4 % alpha");
         assert!(F::Gamma(1.4).alpha_from_coverage(0.5) < 0.4, "the old curve washed half-covered edges out");
     }

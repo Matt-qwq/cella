@@ -41,7 +41,8 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut scale = 1.0f32;
     let mut soft = false;
-    let mut bold = false;
+    // The Options ▸ Editing weight, 0–100; `--bold` is the 90 that used to be the heavier switch.
+    let mut weight = cella_ui_egui::theme::TEXT_WEIGHT_DEFAULT;
     let mut subpixel = true;
     // An explicit coverage gamma, for A/B-ing one against the other without a rebuild per value.
     let mut gamma: Option<f32> = None;
@@ -58,7 +59,11 @@ fn main() {
             }
             "--soft" => soft = true,
             "--no-subpixel" => subpixel = false,
-            "--bold" => bold = true,
+            "--bold" => weight = 90.0,
+            "--weight" => {
+                i += 1;
+                weight = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(weight);
+            }
             "--gamma" => {
                 i += 1;
                 gamma = args.get(i).and_then(|s| s.parse().ok());
@@ -123,9 +128,9 @@ fn main() {
     // The app applies the preference from `ui.soft_text` on its first logic pass; setting the flag
     // and the context option together keeps the very first frame consistent.
     harness.state_mut().ui.soft_text = soft;
-    harness.state_mut().ui.bold_text = bold;
+    harness.state_mut().ui.text_weight = weight;
     harness.state_mut().ui.subpixel_text = subpixel;
-    cella_ui_egui::theme::apply_text_transfer(&harness.ctx, scale, soft, bold);
+    cella_ui_egui::theme::apply_text_transfer(&harness.ctx, scale, soft, weight);
     if let Some(gamma) = gamma {
         use egui::epaint::image::FontColorTransferFunction as Transfer;
         harness.ctx.all_styles_mut(|st| {

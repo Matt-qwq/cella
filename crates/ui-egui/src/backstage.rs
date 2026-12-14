@@ -996,12 +996,27 @@ fn options(app: &mut SheetApp, ui: &mut Ui) {
     }
     dim(ui, lang.tr("Draws text from its outlines, as macOS and Linux do: rounder at 100 %, softer at 200 %. Takes effect immediately."));
     ui.add_space(6.0);
-    // Heavier strokes: the same outlines with the coverage curve lifting every partial pixel.
-    let mut bold = app.ui.bold_text;
-    if ui.checkbox(&mut bold, lang.tr("Heavier text")).changed() {
-        app.run_or_alert("options.boldText", json!({"on": bold}));
+    // How heavy a stroke reads at 100 %: a slider, because the right value is a taste, not a fact.
+    // Wider than egui's 100 px default: this one is dragged to compare, and the page's own text
+    // redraws at the new weight while it moves.
+    ui.spacing_mut().slider_width = 160.0;
+    let mut weight = app.ui.text_weight.round() as i32;
+    if ui.add(egui::Slider::new(&mut weight, 0..=100).text(lang.tr("Text weight at 100 %"))).changed() {
+        app.run_or_alert("options.textWeight", json!({"value": weight}));
     }
-    dim(ui, lang.tr("Thickens the strokes by a fraction of a pixel, for text that reads thin at 100 %. Takes effect immediately."));
+    dim(ui, lang.tr("How heavy a stroke reads at 100 %: 0 is the raw antialiased coverage, 100 the heaviest. 50 is the default and matches how Excel and WPS look; 200 % displays barely change, so it is a 100 % setting. Takes effect immediately."));
+    // A sample in the sheet's own face and size: the grid is behind this page, and the weight
+    // applies to every style at once, so this line redraws while the slider moves.
+    let tokens = crate::theme::Tokens::get(ui.ctx());
+    let face = crate::theme::cell_family("", false, false);
+    egui::Frame::new().fill(tokens.grid_bg).stroke(egui::Stroke::new(1.0, tokens.gridline)).inner_margin(egui::Margin::symmetric(10, 6)).show(
+        ui,
+        |ui| {
+            for line in ["The quick brown fox 0123 · €1,234.50", "简体中文 输入法与字体 · 123"] {
+                ui.label(egui::RichText::new(line).font(egui::FontId::new(11.0, face.clone())).color(tokens.cell_text));
+            }
+        },
+    );
     // Subpixel colour: how much of the ClearType colour an edge keeps, under the switch below.
     let mut strength = app.ui.lcd_strength;
     if ui.add(egui::Slider::new(&mut strength, 0.0..=1.0).text(lang.tr("Subpixel text colour"))).changed() {

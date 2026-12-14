@@ -37,6 +37,8 @@ fn main() {
     let mut filter_menu: Option<(usize, u32)> = None;
     let mut filter_tab: Option<u8> = None;
     let mut backstage = false;
+    // A named File page (`--page options`), for the screenshots of a pane the sheet hides.
+    let mut backstage_page: Option<String> = None;
     let mut right_click: Option<(f32, f32)> = None;
     let mut click: Option<(f32, f32)> = None;
     let mut hover: Option<(f32, f32)> = None;
@@ -53,6 +55,8 @@ fn main() {
     let mut fake_link: Option<String> = None;
     let mut wait_fonts = false;
     let mut lcd_strength: Option<f32> = None;
+    // The Options ▸ Editing text weight (0–100), so a render can show any stop of the slider.
+    let mut text_weight: Option<f32> = None;
     let mut subpixel = true;
     let mut out = "snapshot.png".to_string();
     let mut i = 0;
@@ -93,6 +97,10 @@ fn main() {
             "--keytips" => {
                 i += 1;
                 keytips = args.get(i).cloned().unwrap_or_default();
+            }
+            "--weight" => {
+                i += 1;
+                text_weight = args.get(i).and_then(|s| s.parse().ok());
             }
             "--lcd-strength" => {
                 i += 1;
@@ -138,6 +146,10 @@ fn main() {
             }
             "--backstage" => {
                 backstage = true;
+            }
+            "--page" => {
+                i += 1;
+                backstage_page = args.get(i).cloned();
             }
             "--filter-tab" => {
                 filter_tab = args.get(i + 1).and_then(|v| v.parse().ok());
@@ -295,6 +307,9 @@ fn main() {
                 app.ui.dark = dark;
                 app.ui.high_contrast = high_contrast;
                 app.ui.subpixel_text = subpixel;
+                if let Some(w) = text_weight {
+                    app.ui.text_weight = w;
+                }
                 if let Some(l) = language {
                     app.ui.language = l;
                 }
@@ -304,6 +319,9 @@ fn main() {
                 app.grid.pane = pane;
                 if backstage {
                     app.open_backstage(cella_ui_egui::backstage::Page::Home);
+                }
+                if let Some(page) = backstage_page.as_deref().and_then(cella_ui_egui::backstage::Page::parse) {
+                    app.open_backstage(page);
                 }
                 if let Some((col, row)) = filter_menu {
                     app.grid.filter_menu = Some((u32::try_from(col).unwrap_or(0), row, egui::pos2(260.0, 120.0)));

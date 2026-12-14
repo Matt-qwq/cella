@@ -564,6 +564,10 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "How much colour a subpixel edge keeps: 1 is ClearType's full fringe, 0 is the grayscale coverage. Weight does not change." => {
             "次像素边缘保留多少颜色：1 是 ClearType 的完整色边，0 是灰度覆盖率。笔画粗细不变。"
         }
+        "Text weight at 100 %" => "文字粗细（100% 显示）",
+        "How heavy a stroke reads at 100 %: 0 is the raw antialiased coverage, 100 the heaviest. 50 is the default and matches how Excel and WPS look; 200 % displays barely change, so it is a 100 % setting. Takes effect immediately." => {
+            "100% 显示下笔画有多粗：0 是原始抗锯齿覆盖率，100 最粗。50 是默认值，接近 Excel 和 WPS 的观感；200% 显示下几乎看不出差别，所以这是 100% 的设定。拖动立即生效。"
+        }
         "Heavier text" => "更粗的文字",
         "Reduce motion" => "减少动态效果",
         "Saving" => "正在保存",

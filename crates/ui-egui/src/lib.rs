@@ -84,10 +84,12 @@ pub struct UiState {
     /// Editing): rounder and softer at 100 %, where a hinted stem is one pixel wide. Off is
     /// epaint's hinting — the crisper setting, and the default.
     pub soft_text: bool,
-    /// A heavier stroke (File ▸ Options ▸ Editing): the coverage curve lifts partial pixels, so
-    /// stems read a fraction of a pixel fatter — for people who find the default text thin on a
-    /// 100 % display. Off by default.
-    pub bold_text: bool,
+    /// How heavy a stroke reads at a 100 % display (File ▸ Options ▸ Editing): 0 is the raw
+    /// antialiased coverage, 100 the heaviest, and 50 — the default — is what Excel and WPS look
+    /// like. It is a curve over glyph coverage, not a bold face, so the glyphs keep their outlines
+    /// (`theme::gamma_from_weight`). A value outside 0–100 is clamped when the curve is computed.
+    #[serde(default = "default_text_weight")]
+    pub text_weight: f32,
     /// Subpixel (LCD / ClearType) cell text: each glyph rasterized on a subpixel grid -- three
     /// samples per device pixel column, one per colour channel -- and blended per channel over the
     /// cell's own fill, so a stem lands on whole pixels and a diagonal keeps the fringe ClearType
@@ -208,7 +210,7 @@ impl Default for UiState {
             autosave: false,
             reduce_motion: false,
             soft_text: false,
-            bold_text: false,
+            text_weight: theme::TEXT_WEIGHT_DEFAULT,
             subpixel_text: true,
             lcd_strength: lcd::DEFAULT_STRENGTH,
             picking: None,
@@ -228,6 +230,11 @@ fn on_by_default() -> bool {
 /// The default subpixel colour strength, from the module that owns the number.
 fn default_lcd_strength() -> f32 {
     lcd::DEFAULT_STRENGTH
+}
+
+/// The default text weight, from the module that owns the number.
+fn default_text_weight() -> f32 {
+    theme::TEXT_WEIGHT_DEFAULT
 }
 
 impl UiState {
@@ -395,7 +402,7 @@ pub struct SheetApp {
     /// interface-scale change or the smooth-text switch re-applies them ([`theme::text_gamma`]).
     text_ppp: f32,
     text_soft: bool,
-    text_bold: bool,
+    text_weight: f32,
     /// What the status bar says while work the window cannot paint through is running, so a slow
     /// operation is not a frozen window with no explanation (a command, or a save being written).
     pub busy: Option<Busy>,
@@ -530,7 +537,7 @@ impl SheetApp {
             flash_note: None,
             text_ppp: f32::NAN,
             text_soft: false,
-            text_bold: false,
+            text_weight: f32::NAN,
             pending_slow: None,
             save_task: None,
             open_task: None,
@@ -1122,10 +1129,17 @@ impl SheetApp {
                 self.ui.reduce_motion = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.reduce_motion);
                 Ok(json!({"on": self.ui.reduce_motion}))
             }
-            // A heavier stroke: the same outlines, a coverage curve that fattens the edges.
+            // How heavy a stroke reads at 100 %: 0 is the raw antialiased coverage, 100 the heaviest.
+            "options.textWeight" => {
+                let value = p.get("value").and_then(Json::as_f64).map(|v| (v as f32).clamp(0.0, 100.0)).unwrap_or(theme::TEXT_WEIGHT_DEFAULT);
+                self.ui.text_weight = value;
+                Ok(json!({"value": value}))
+            }
+            // The switch this replaced: on is weight 90, the 0.82 curve it used to apply.
             "options.boldText" => {
-                self.ui.bold_text = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.bold_text);
-                Ok(json!({"on": self.ui.bold_text}))
+                let on = p.get("on").and_then(Json::as_bool).unwrap_or(self.ui.text_weight < 90.0);
+                self.ui.text_weight = if on { 90.0 } else { theme::TEXT_WEIGHT_DEFAULT };
+                Ok(json!({"on": on}))
             }
             // Subpixel cell text: three-phase coverage per channel instead of one grayscale alpha.
             "options.subpixelText" => {
@@ -1830,11 +1844,13 @@ impl SheetApp {
         // the coverage curve follows it; the smooth-text switch changes hinting and the curve
         // outright. Either re-applies the text options, and egui rebuilds its atlas for them.
         let ppp = ctx.pixels_per_point();
-        if (ppp - self.text_ppp).abs() > 0.01 || self.text_soft != self.ui.soft_text || self.text_bold != self.ui.bold_text {
+        // The cached weight starts at NaN, which never compares equal to anything, so the first pass
+        // always applies; that is also why this compares with `!=` rather than a tolerance.
+        if (ppp - self.text_ppp).abs() > 0.01 || self.text_soft != self.ui.soft_text || self.text_weight != self.ui.text_weight {
             self.text_ppp = ppp;
             self.text_soft = self.ui.soft_text;
-            self.text_bold = self.ui.bold_text;
-            theme::apply_text_transfer(ctx, ppp, self.ui.soft_text, self.ui.bold_text);
+            self.text_weight = self.ui.text_weight;
+            theme::apply_text_transfer(ctx, ppp, self.ui.soft_text, self.ui.text_weight);
         }
         // The command the last frame put a busy indicator up for: run it now, before anything else
         // in this frame, and take the indicator down when it has.
