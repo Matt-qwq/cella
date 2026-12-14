@@ -801,6 +801,12 @@ fn arabic() -> Vec<(String, u32)> {
     }
     v.push(("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf".into(), 0));
     v.push(("/usr/share/fonts/freefont/FreeSerif.ttf".into(), 0));
+    // Fedora keeps each font family in its own package folder, so the variable face lives in
+    // `google-noto-vf/` and none of the layouts above matches. Without this entry the chain ends
+    // with no Arabic face at all, and those cells draw tofu. (Found by the contact sheet, whose
+    // harness refuses tofu: egui_kittest selects the Panic missing-glyph policy.) Last, so
+    // wherever an earlier candidate matched nothing changes.
+    v.push(("/usr/share/fonts/google-noto-vf/NotoSansArabic[wght].ttf".into(), 0));
     v
 }
 
@@ -1608,7 +1614,7 @@ mod tests {
         // after the existing Linux folders for the same font, so wherever one of those matched,
         // nothing changes.
         let paths = |cands: Vec<(String, u32)>| cands.into_iter().map(|(p, _)| p).collect::<Vec<_>>();
-        let cases: [(&str, Vec<String>, &str, &str); 9] = [
+        let cases: [(&str, Vec<String>, &str, &str); 10] = [
             (CELL, paths(candidates(CELL)), "google-carlito-fonts/Carlito-Regular.ttf", "/carlito/Carlito-Regular.ttf"),
             (CELL_BOLD, paths(candidates(CELL_BOLD)), "google-carlito-fonts/Carlito-Bold.ttf", "/carlito/Carlito-Bold.ttf"),
             (CELL_ITALIC, paths(candidates(CELL_ITALIC)), "google-carlito-fonts/Carlito-Italic.ttf", "/carlito/Carlito-Italic.ttf"),
@@ -1618,6 +1624,7 @@ mod tests {
             (MONO, paths(candidates(MONO)), "liberation-mono-fonts/LiberationMono-Regular.ttf", "/dejavu/DejaVuSansMono.ttf"),
             ("thai", paths(thai()), "google-noto-vf/NotoSansThai[wght].ttf", "/NotoSansThai-Regular.ttf"),
             ("hebrew", paths(hebrew()), "google-noto-vf/NotoSansHebrew[wght].ttf", "/NotoSansHebrew-Regular.ttf"),
+            ("arabic", paths(arabic()), "google-noto-vf/NotoSansArabic[wght].ttf", "/NotoSansArabic-Regular.ttf"),
         ];
         for (role, list, fedora_file, earlier) in &cases {
             let at = list.iter().position(|p| *p == format!("/usr/share/fonts/{fedora_file}"));
