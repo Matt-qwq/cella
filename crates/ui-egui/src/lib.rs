@@ -143,6 +143,14 @@ pub struct Busy {
     pub modal: bool,
 }
 
+/// A save running on its own thread. The interface keeps drawing — the card over the sheet sweeps
+/// and counts — and `logic` takes the result and brings the document up to date with the file.
+pub struct SaveTask {
+    rx: std::sync::mpsc::Receiver<Result<usize, String>>,
+    plan: cella_engine::cmd::file::SavePlan,
+    started: f64,
+}
+
 /// A command that takes longer than this is shown as busy the next time it is asked for: the
 /// page paints the indicator first and runs the command on the frame after (`docs/feel.md`, F5).
 pub const SLOW_COMMAND_MS: f64 = 100.0;
@@ -385,6 +393,8 @@ pub struct SheetApp {
     pub flash_note: Option<(String, f64)>,
     /// A command waiting for the frame after the one that put [`busy`](Self::busy) on screen.
     pending_slow: Option<(String, Json)>,
+    /// A save writing on a worker thread; polled by `logic` every frame.
+    save_task: Option<SaveTask>,
     /// How long each command took the last time it ran, for the commands that ran long enough to
     /// matter (under 100 ms is forgotten again).
     slow_commands: std::collections::HashMap<String, f64>,
@@ -509,6 +519,7 @@ impl SheetApp {
             text_soft: false,
             text_bold: false,
             pending_slow: None,
+            save_task: None,
             slow_commands: seeded_slow_commands(),
             services,
             printing: Default::default(),
@@ -839,19 +850,36 @@ impl SheetApp {
         // it is done. The card is painted by *this* frame and the command runs at the top of the
         // next one (`logic` drains the queue), so the window says "saving" while it is saving
         // instead of looking dead.
-        let saving = matches!(id, "file.save" | "file.saveAs") && self.pending_slow.is_none() && self.busy.is_none();
+        let saving = matches!(id, "file.save" | "file.saveAs") && self.pending_slow.is_none() && self.busy.is_none() && self.save_task.is_none();
         if saving && (self.command_is_slow(id) || self.save_is_likely_slow()) {
-            let name = self.save_target_name(&params);
-            let detail = self.save_detail();
-            self.busy = Some(Busy {
-                label: self.ui.language.tr("Saving").to_string(),
-                fraction: Some(0.0),
-                started: now_ms(),
-                detail: format!("{name} · {detail}"),
-                modal: true,
-            });
-            self.pending_slow = Some((id.to_string(), params));
-            return;
+            // The workbook is serialised and written on a worker thread: the card over the sheet
+            // keeps sweeping and counting while the bytes are made, which a save on this thread
+            // could never do. A plan with no path means Save As still has to ask where.
+            match cella_engine::cmd::file::plan_save(&self.session, &params) {
+                Ok(Some(plan)) => {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let worker = plan.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(worker.write().map_err(|e| e.to_string()));
+                    });
+                    let name = self.save_target_name(&params);
+                    let detail = self.save_detail();
+                    self.busy = Some(Busy {
+                        label: self.ui.language.tr("Saving").to_string(),
+                        fraction: None,
+                        started: now_ms(),
+                        detail: format!("{name} · {detail}"),
+                        modal: true,
+                    });
+                    self.save_task = Some(SaveTask { rx, plan, started: now_ms() });
+                    return;
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    self.alert(e.to_string());
+                    return;
+                }
+            }
         }
         // A command that took over 100 ms last time gets its indicator on screen *before* it
         // blocks again: this frame ends with the status bar saying what is about to happen, and
@@ -1785,6 +1813,36 @@ impl SheetApp {
         }
         // The command the last frame put a busy indicator up for: run it now, before anything else
         // in this frame, and take the indicator down when it has.
+        if let Some(task) = self.save_task.take() {
+            match task.rx.try_recv() {
+                Ok(Ok(bytes)) => {
+                    self.busy = None;
+                    match task.plan.commit(&mut self.session) {
+                        Ok(_) => {
+                            let name =
+                                std::path::Path::new(&task.plan.path).file_name().and_then(|n| n.to_str()).unwrap_or(&task.plan.path).to_string();
+                            let took = now_ms() - task.started;
+                            self.toast = Some((self.saved_toast(&name, bytes as u64, took), now_ms()));
+                        }
+                        Err(e) => self.alert(e.to_string()),
+                    }
+                }
+                Ok(Err(e)) => {
+                    self.busy = None;
+                    self.alert(e);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    // Still writing: put the task back and keep the frames coming, so the card's
+                    // sweep and its count move while the worker does.
+                    ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                    self.save_task = Some(task);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.busy = None;
+                    self.alert("the save stopped without telling us why".to_string());
+                }
+            }
+        }
         if let Some((id, params)) = self.pending_slow.take() {
             // A save fills its track as it goes: nothing is written yet, then the bytes exist and
             // the file does. The bar is read on the *next* frame, when the work has finished.

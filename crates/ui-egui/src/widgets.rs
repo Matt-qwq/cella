@@ -680,8 +680,23 @@ pub fn busy_card(app: &mut SheetApp, ctx: &egui::Context) {
                     }
                 };
                 ui.painter().rect_filled(fill, 3.0, t.accent);
-                ui.add_space(8.0);
-                ui.label(egui::RichText::new(tr(ui, "This window is busy until it finishes.")).font(theme::ui_font(11.5)).color(t.text_disabled));
+                // How long it has been. The work runs on a worker thread and the frames keep
+                // coming, so this is a live count rather than the time the card went up.
+                ui.add_space(5.0);
+                let elapsed = ((crate::now_ms() - busy.started) / 1000.0).max(0.0);
+                // In a horizontal row: a right-to-left layout straight in a vertical one takes all
+                // the height it is offered, which would stretch the card to the window.
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(egui::RichText::new(format!("{elapsed:.1} s")).font(theme::ui_font(11.5)).color(t.text_dim));
+                    });
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(tr(ui, "Writing the file in the background; the rest of the window still works."))
+                        .font(theme::ui_font(11.5))
+                        .color(t.text_disabled),
+                );
             });
     });
     ctx.request_repaint_after(std::time::Duration::from_millis(16));

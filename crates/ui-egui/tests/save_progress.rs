@@ -54,8 +54,14 @@ fn a_slow_save_says_it_is_saving_before_it_blocks() {
     assert_eq!(busy.label, "Saving");
     assert!(busy.detail.contains("cells"), "the card names what it is writing: {:?}", busy.detail);
 
-    // The next frame runs it and takes the card down with a sentence about the result.
-    h.run_steps(2);
+    // The worker writes; the frames keep coming while it does, and the card carries the count.
+    let mut frames = 0;
+    while h.state().toast.is_none() && frames < 400 {
+        h.run_steps(1);
+        frames += 1;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(frames > 0 && frames < 400, "the save never finished ({frames} frames)");
     assert!(h.state().busy.is_none(), "the card goes when the bytes are on disk");
     let (text, _) = h.state().toast.clone().expect("a save says what it did");
     assert!(text.starts_with("Saved "), "unexpected toast {text:?}");

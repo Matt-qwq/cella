@@ -274,7 +274,8 @@ fn main() {
                     app.toast = Some((text, cella_ui_egui::now_ms()));
                 }
                 if let Some((label, detail)) = saving.clone() {
-                    app.busy = Some(cella_ui_egui::Busy { label, fraction: None, started: cella_ui_egui::now_ms(), detail, modal: true });
+                    // Backdated so the card's live count reads as a save in progress, not one that just began.
+                    app.busy = Some(cella_ui_egui::Busy { label, fraction: None, started: cella_ui_egui::now_ms() - 1300.0, detail, modal: true });
                 }
                 app.ui.dark = dark;
                 app.ui.high_contrast = high_contrast;

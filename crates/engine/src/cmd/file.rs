@@ -168,58 +168,102 @@ fn scheme_param(cmd: &str, p: &Json, d: &DocState) -> Result<cella_xlsx::Encrypt
     }
 }
 
-fn save(s: &mut Session, p: &Json) -> Result<Json> {
-    let path = match str_param(p, "path").map(str::to_string).or_else(|| s.active().and_then(|d| d.path.clone())) {
-        Some(p) => p,
-        None => {
-            s.ui_requests.push(crate::UiRequest::Dialog("saveAs".into(), json!({})));
-            return ok();
+/// A save, worked out on the interface's thread and carried out where it can take its time.
+///
+/// The plan borrows nothing from the session: it holds the `Arc` of the workbook to serialise, so
+/// a worker thread can build the bytes and write the file while the interface keeps drawing. The
+/// workbook a save started from is the one written — an edit made during the write goes to the
+/// next save, as it does in Excel.
+#[derive(Clone, Debug)]
+pub struct SavePlan {
+    pub path: String,
+    pub kind: Option<crate::io::FileKind>,
+    pub password: Option<String>,
+    pub scheme: cella_xlsx::EncryptionScheme,
+    pub wb: std::sync::Arc<Workbook>,
+}
+
+impl SavePlan {
+    /// Make the bytes and put them on disk. Safe to run on any thread: it reads the workbook it
+    /// was planned from and touches nothing in the session.
+    pub fn write(&self) -> Result<usize> {
+        let rebased = crate::io::source_dir(&self.path).and_then(|f| cella_xlsx::rebase_links(&self.wb, &f));
+        let wb = rebased.as_ref().unwrap_or(&self.wb);
+        let bytes = match self.kind {
+            Some(kind) => crate::io::save_bytes_as_with(wb, &self.path, kind, self.password.as_deref(), self.scheme)?,
+            None => crate::io::save_bytes_with(wb, &self.path, self.password.as_deref(), self.scheme)?,
+        };
+        crate::io::write_file(&self.path, &bytes)?;
+        Ok(bytes.len())
+    }
+
+    /// The document catches up with the file: only a full-fidelity format clears the dirty flag and
+    /// becomes the document's own file.
+    pub fn commit(&self, s: &mut Session) -> Result<Json> {
+        let d = s.doc_mut()?;
+        // The file holds the workbook as it was when the save was planned. An edit made while the
+        // bytes were being written is not in it, so the document stays dirty and the next save
+        // writes the newer version — the alternative marks unsaved work as saved.
+        let unchanged = std::sync::Arc::ptr_eq(&self.wb, &d.wb);
+        if !unchanged {
+            if matches!(self.kind, Some(crate::io::FileKind::Xlsx | crate::io::FileKind::Json)) {
+                d.path = Some(self.path.clone());
+                d.password = self.password.clone();
+                d.encryption = self.scheme;
+            }
+            return Ok(json!({"path": self.path, "bytes": 0, "raced": true}));
         }
+        if matches!(self.kind, Some(crate::io::FileKind::Xlsx | crate::io::FileKind::Json)) {
+            let file = crate::io::source_path(&self.path);
+            if d.wb.source_path != file {
+                std::sync::Arc::make_mut(&mut d.wb).source_path = file;
+            }
+            super::inspect::compact_document(d, None);
+            d.saved = d.wb.clone();
+            d.path = Some(self.path.clone());
+            d.password = self.password.clone();
+            d.encryption = self.scheme;
+        }
+        Ok(json!({"path": self.path, "bytes": 0}))
+    }
+}
+
+/// What a save would do, without doing it: the path (asking for one when there is none), the
+/// format, the password to write and the workbook to serialise. `None` means the interface has a
+/// dialog to open first, and the save is not happening yet.
+pub fn plan_save(s: &Session, p: &Json) -> Result<Option<SavePlan>> {
+    let path = str_param(p, "path").map(str::to_string).or_else(|| s.active().and_then(|d| d.path.clone()));
+    let Some(path) = path else { return Ok(None) };
+    let d = s.doc()?;
+    // The password the file keeps: a `password` param changes it (`""` removes the protection),
+    // and without one the document is saved with the password it was opened with.
+    let asked = str_param(p, "password").map(|pw| if pw.is_empty() { None } else { Some(pw.to_string()) });
+    let password = asked.unwrap_or_else(|| d.password.clone());
+    let scheme = scheme_param("file.save", p, d)?;
+    // The document's own file keeps the format its content had when opened; any other path goes
+    // by its extension.
+    let kind = crate::io::FileKind::from_path(&path).or(d.content_kind.filter(|_| d.path.as_deref() == Some(path.as_str())));
+    Ok(Some(SavePlan { path, kind, password, scheme, wb: d.wb.clone() }))
+}
+
+fn save(s: &mut Session, p: &Json) -> Result<Json> {
+    let asking = s.active().is_none_or(|d| d.path.is_none()) && str_param(p, "path").is_none();
+    let Some(plan) = plan_save(s, p)? else {
+        if asking {
+            s.ui_requests.push(crate::UiRequest::Dialog("saveAs".into(), json!({})));
+        }
+        return ok();
     };
+    let path = plan.path.clone();
     // A PDF is a print of the sheet (Page Setup applies), not a copy of the workbook: the
     // document keeps its file and its unsaved changes.
     if std::path::Path::new(&path).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
         return super::print::export_pdf(s, &json!({"path": path}));
     }
-    let d = s.doc_mut()?;
-    // The password the file keeps: a `password` param changes it (`""` removes the protection),
-    // and without one the document is saved with the password it was opened with.
-    let asked = str_param(p, "password").map(|pw| if pw.is_empty() { None } else { Some(pw.to_string()) });
-    let password = asked.clone().unwrap_or_else(|| d.password.clone());
-    let scheme = scheme_param("file.save", p, d)?;
-    // The document's own file keeps the format its content had when opened; any other path
-    // goes by its extension. Relative paths to linked workbooks are rewritten for the new folder.
-    let kind = crate::io::FileKind::from_path(&path).or(d.content_kind.filter(|_| d.path.as_deref() == Some(path.as_str())));
-    let rebased = crate::io::source_dir(&path).and_then(|f| cella_xlsx::rebase_links(&d.wb, &f));
-    let wb = rebased.as_ref().unwrap_or(&d.wb);
-    let bytes = match kind {
-        Some(kind) => crate::io::save_bytes_as_with(wb, &path, kind, password.as_deref(), scheme)?,
-        None => crate::io::save_bytes_with(wb, &path, password.as_deref(), scheme)?,
-    };
-    crate::io::write_file(&path, &bytes)?;
-    // Only a full-fidelity format clears the dirty flag and becomes the document's file.
-    if matches!(kind, Some(crate::io::FileKind::Xlsx | crate::io::FileKind::Json)) {
-        // The new file is the workbook's own now, so `CELL("filename")` reports it (#1489). Set
-        // before the `saved` snapshot, or the workbook would read as dirty the moment it was
-        // saved; and only when it changes, so an ordinary Save does not clone the workbook.
-        let file = crate::io::source_path(&path);
-        if d.wb.source_path != file {
-            std::sync::Arc::make_mut(&mut d.wb).source_path = file;
-        }
-        // Fold away cells no logical row or column can reach before this file becomes the
-        // document's baseline. Compaction never changes what a cell holds, so the bytes just
-        // written still describe the workbook; the baseline then starts out compacted.
-        super::inspect::compact_document(d, None);
-        d.saved = d.wb.clone();
-        d.path = Some(path.clone());
-        d.password = password;
-        // The document remembers the scheme it was just written with, so the next ordinary Save
-        // does not change the file's form behind the caller's back.
-        d.encryption = scheme;
-    }
-    Ok(json!({"path": path, "bytes": bytes.len()}))
+    let bytes = plan.write()?;
+    let out = plan.commit(s)?;
+    Ok(json!({"path": out["path"], "bytes": bytes}))
 }
-
 fn save_as(s: &mut Session, p: &Json) -> Result<Json> {
     if str_param(p, "path").is_none() {
         s.ui_requests.push(crate::UiRequest::Dialog("saveAs".into(), json!({})));
