@@ -37,12 +37,90 @@ pub use show::show;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Field {
-    Text { key: &'static str, label: &'static str },
-    Password { key: &'static str, label: &'static str },
-    Number { key: &'static str, label: &'static str },
-    Choice { key: &'static str, label: &'static str, options: Vec<(&'static str, &'static str)> },
-    Check { key: &'static str, label: &'static str },
+    Text {
+        key: &'static str,
+        label: &'static str,
+    },
+    Password {
+        key: &'static str,
+        label: &'static str,
+    },
+    Number {
+        key: &'static str,
+        label: &'static str,
+    },
+    Choice {
+        key: &'static str,
+        label: &'static str,
+        options: Vec<(&'static str, &'static str)>,
+    },
+    Check {
+        key: &'static str,
+        label: &'static str,
+    },
+    /// A check whose text is data, not a literal: one per column of Remove Duplicates, labelled
+    /// with that column's header cell. Its key is the column letter, which is what the command
+    /// takes back.
+    ColumnCheck {
+        key: String,
+        label: String,
+    },
     Note(String),
+}
+
+/// The Remove Duplicates form for an area: the range, the header switch, then one tick per column
+/// of that area, labelled with its header cell. Excel lists the columns; a box to type letters in
+/// left every user comparing all of them, which makes any data with a unique column undeletable.
+pub(crate) fn remove_duplicates_fields(app: &SheetApp, range: &str, header: bool) -> Vec<Field> {
+    let mut fields = vec![Field::Text { key: "range", label: "Range:" }, Field::Check { key: "header", label: "My data has headers" }];
+    fields.extend(remove_duplicates_columns(app, range, header));
+    fields
+}
+
+/// The form's starting values: the area, the header flag, every column ticked (comparing the whole
+/// row), and the range the ticks were built for — the form rebuilds its list when that changes.
+pub(crate) fn remove_duplicates_values(fields: &[Field], range: &str, header: bool) -> Json {
+    let mut v = json!({"range": range, "header": header, "__columnsFor": columns_key(range, header)});
+    if let Some(m) = v.as_object_mut() {
+        for f in fields {
+            if let Field::ColumnCheck { key, .. } = f {
+                m.insert(key.clone(), json!(true));
+            }
+        }
+    }
+    v
+}
+
+/// What the ticks belong to: a form whose range or header flag changed rebuilds its column list,
+/// and the key says whether the list on screen is the one for the current values.
+pub(crate) fn columns_key(range: &str, header: bool) -> String {
+    format!("{range}|{header}")
+}
+
+/// One [`Field::ColumnCheck`] per column of the area, at most the first 32 — a whole-column range is
+/// not a form with a million rows. The label is the column's header cell, or its letter when the
+/// block has no headers.
+fn remove_duplicates_columns(app: &SheetApp, range: &str, header: bool) -> Vec<Field> {
+    use cella_engine::core::{CellRef, RangeRef, col_to_letters, split_sheet};
+    let (sheet_name, body) = split_sheet(range);
+    let Some(r) = RangeRef::parse(body) else { return Vec::new() };
+    let Some(d) = app.session.active() else { return Vec::new() };
+    let Some(sh) = (match &sheet_name {
+        Some(name) => d.wb.sheet_index(name).and_then(|i| d.wb.sheet(i)),
+        None => d.wb.active(),
+    }) else {
+        return Vec::new();
+    };
+    let last = r.start.col.saturating_add(31).min(r.end.col);
+    (r.start.col..=last)
+        .map(|col| {
+            let letter = col_to_letters(col);
+            let title = if header { sh.value(CellRef::new(r.start.row, col)).display() } else { String::new() };
+            let title = title.trim();
+            let label = if title.is_empty() { letter.clone() } else { format!("{letter}   {title}") };
+            Field::ColumnCheck { key: format!("col_{letter}"), label }
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug)]
@@ -516,17 +594,12 @@ impl Dialog {
                 ],
                 json!({"tab": true, "comma": true, "destination": active}),
             ),
-            "removeDuplicates" => Dialog::form(
-                "removeDuplicates",
-                "Remove Duplicates",
-                "data.removeDuplicates",
-                vec![
-                    Text { key: "range", label: "Range:" },
-                    Check { key: "header", label: "My data has headers" },
-                    Text { key: "columnsText", label: "Columns (blank = all, e.g. A,C):" },
-                ],
-                json!({"range": remove_duplicates_range(app, &sel), "header": true}),
-            ),
+            "removeDuplicates" => {
+                let range = remove_duplicates_range(app, &sel);
+                let fields = remove_duplicates_fields(app, &range, true);
+                let values = remove_duplicates_values(&fields, &range, true);
+                Dialog::form("removeDuplicates", "Remove Duplicates", "data.removeDuplicates", fields, values)
+            }
             "advancedFilter" => {
                 let list = app
                     .session

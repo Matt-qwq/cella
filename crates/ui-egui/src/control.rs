@@ -338,6 +338,12 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, mut p: Json
                 Some(cmd) => {
                     let params = crate::dialogs::build_params(&d);
                     let r = app.run(cmd, params);
+                    if let Ok(v) = &r
+                        && matches!(cmd, "data.removeDuplicates" | "table.removeDuplicates")
+                    {
+                        // A dialog's OK says what it did, whichever surface pressed it.
+                        app.toast = Some((crate::dialogs::show::duplicates_toast(ctx, v), crate::now_ms()));
+                    }
                     if r.is_err() {
                         app.dialog = Some(d);
                     }

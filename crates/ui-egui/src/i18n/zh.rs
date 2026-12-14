@@ -953,6 +953,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Moving Average" => "移动平均",
         "Multiply" => "乘",
         "My data has headers" => "数据包含标题",
+        "No duplicate rows found" => "没有找到重复行",
+        "Removed {removed} duplicate rows, kept {kept}" => "已删除 {removed} 行重复项，保留 {kept} 行",
         "My list has headers" => "列表包含标题",
         "Name" => "名称",
         "Name Manager" => "名称管理器",

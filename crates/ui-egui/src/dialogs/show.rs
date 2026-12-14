@@ -65,7 +65,37 @@ pub(crate) fn build_params(d: &Dialog) -> Json {
             }
             v["delimiters"] = Json::Array(delims);
         }
-        "removeDuplicates" | "subtotal" => {
+        "removeDuplicates" => {
+            // The ticks are the columns; unticking every one is refused (the command needs at
+            // least one), and ticking them all means the whole row is compared, which is what
+            // leaving `columns` out says.
+            let mut total = 0;
+            let mut ticked = Vec::new();
+            for (key, value) in &d.values {
+                if let Some(letter) = key.strip_prefix("col_") {
+                    total += 1;
+                    if value.as_bool() == Some(true) {
+                        ticked.push(json!(letter));
+                    }
+                }
+            }
+            if ticked.len() < total {
+                // A range edited while the form was open leaves ticks outside it: those would name
+                // columns the command refuses, so they are dropped here rather than failing the OK.
+                if let Some(r) =
+                    v.get("range").and_then(Json::as_str).map(|r| cella_engine::core::split_sheet(r).1).and_then(cella_engine::core::RangeRef::parse)
+                {
+                    ticked.retain(|c| {
+                        c.as_str().and_then(cella_engine::core::letters_to_col).is_some_and(|col| (r.start.col..=r.end.col).contains(&col))
+                    });
+                }
+                v["columns"] = Json::Array(ticked);
+            }
+            if let Some(m) = v.as_object_mut() {
+                m.retain(|k, _| !k.starts_with("col_") && !k.starts_with("__") && k != "columnsText");
+            }
+        }
+        "subtotal" => {
             if let Some(t) = d.values.get("columnsText").and_then(Json::as_str).filter(|t| !t.trim().is_empty()) {
                 v["columns"] = Json::Array(t.split(',').map(|c| json!(c.trim().to_ascii_uppercase())).collect());
             }
@@ -234,6 +264,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
         }
         match d.name.as_str() {
             "formatCells" => format_cells(app, ui, &mut d, &mut confirm),
+            "removeDuplicates" => remove_duplicates_form(app, ui, &mut d, &mut confirm, &mut open),
             "dataValidation" => data_validation_form(ui, &mut d, &mut confirm, &mut open),
             "advancedFilter" => advanced_filter_form(ui, &mut d, &mut confirm, &mut open),
             "insertFunction" => insert_function(app, ui, &mut d, &mut confirm),
@@ -529,6 +560,11 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
         match app.run(cmd, params) {
             Ok(r) => {
                 open = false;
+                // Removing duplicates is silent in the sheet: the rows are simply gone. Say how many,
+                // because "nothing happened" and "nothing to remove" look the same without it.
+                if matches!(cmd, "data.removeDuplicates" | "table.removeDuplicates") {
+                    app.toast = Some((duplicates_toast(ctx, &r), crate::now_ms()));
+                }
                 if d.name == "solver" {
                     app.open_dialog("solverResults", r);
                 } else if d.name == "openPassword" {
@@ -856,6 +892,13 @@ pub(super) fn form_fields(ui: &mut egui::Ui, d: &mut Dialog) {
                         d.values.insert(key.into(), json!(b));
                     }
                 }
+                Field::ColumnCheck { key, label } => {
+                    // The label is the column's own header text, so it is shown, not translated.
+                    let mut b = d.values.get(key.as_str()).and_then(Json::as_bool).unwrap_or(true);
+                    if ui.checkbox(&mut b, label.clone()).changed() {
+                        d.values.insert(key.clone(), json!(b));
+                    }
+                }
                 Field::Note(t) => {
                     // A note can carry user data (a URL, a file or sheet name); `tr` reads a `|` as a
                     // context separator, so such a note is shown as it is.
@@ -866,4 +909,44 @@ pub(super) fn form_fields(ui: &mut egui::Ui, d: &mut Dialog) {
             ui.end_row();
         }
     });
+}
+
+/// The Remove Duplicates body: the form, with its column list rebuilt whenever the area or the
+/// header switch changes. The ticks carry over by column letter, so widening or narrowing the range
+/// keeps what the user already picked.
+fn remove_duplicates_form(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
+    let range = d.values.get("range").and_then(Json::as_str).unwrap_or("").trim().to_string();
+    let header = d.values.get("header").and_then(Json::as_bool).unwrap_or(true);
+    let key = crate::dialogs::columns_key(&range, header);
+    if d.values.get("__columnsFor").and_then(Json::as_str) != Some(key.as_str()) {
+        let before: std::collections::HashMap<String, bool> = d
+            .values
+            .iter()
+            .filter_map(|(k, v)| k.strip_prefix("col_").map(|letter| (format!("col_{letter}"), v.as_bool().unwrap_or(true))))
+            .collect();
+        d.fields = crate::dialogs::remove_duplicates_fields(app, &range, header);
+        d.values.retain(|k, _| !k.starts_with("col_"));
+        for f in &d.fields {
+            if let crate::dialogs::Field::ColumnCheck { key, .. } = f {
+                let ticked = before.get(key).copied().unwrap_or(true);
+                d.values.insert(key.clone(), json!(ticked));
+            }
+        }
+        d.values.insert("__columnsFor".into(), json!(key));
+    }
+    form_fields(ui, d);
+    // The command compares at least one column: with every tick gone there is nothing to press.
+    let any = d.values.iter().any(|(k, v)| k.starts_with("col_") && v.as_bool() == Some(true));
+    ok_cancel_enabled(ui, confirm, open, any);
+}
+
+/// "Removed 4 duplicate rows, kept 5" — the sentence a sheet with no message cannot say.
+pub(crate) fn duplicates_toast(ctx: &egui::Context, r: &Json) -> String {
+    let lang = crate::i18n::current(ctx);
+    let removed = r["removed"].as_u64().unwrap_or(0);
+    let kept = r["remaining"].as_u64().unwrap_or(0);
+    if removed == 0 {
+        return lang.tr("No duplicate rows found").to_string();
+    }
+    lang.tr("Removed {removed} duplicate rows, kept {kept}").replace("{removed}", &removed.to_string()).replace("{kept}", &kept.to_string())
 }
