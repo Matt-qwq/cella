@@ -1,8 +1,11 @@
 # The feel round
 
-> **Last reviewed:** 2026-12-01 · **Last updated:** 2026-12-01 · **Change:** created — the focus moves from
+> **Last reviewed:** 2026-12-01 · **Last updated:** 2026-12-14 · **Change:** created — the focus moves from
 > closing Excel gaps to what a user feels on every keystroke: typing latency, IME composition, caret and
 > selection semantics, font rendering, and the feedback a slow operation gives.
+> 12-14: the 100 % text curve moved from raw coverage to **0.90** (+5.8 % ink, measured on a four-step
+> ladder of the contact sheet); the Arabic fallback gained Fedora's package folder, where it found no face
+> at all.
 
 Performance is no longer the risk (numbers below); **feel is**. Everything here is measured before it is
 changed, and every slice lands with the test that pins it. The ranked gap list is on hold — see the
@@ -154,9 +157,28 @@ the raw coverage (solid pixels −12 %, soft edge pixels the same), and a magnif
 next to a native Windows application. At 200 % the two are indistinguishable — the stems are two or
 three pixels wide, so only a thin edge is affected.
 
-The curve now follows the rasterization density (`theme::text_gamma`): **raw coverage at 1×**, 1.2
-at 2× and above, and the app re-applies it when the display or the interface scale changes
-(`logic` watches `pixels_per_point`; egui rebuilds the glyph atlas when the option changes).
+The curve now follows the rasterization density (`theme::text_gamma`): **0.90 at 1×** (settled on
+12-14, below), 1.2 at 2× and above, and the app re-applies it when the display or the interface
+scale changes (`logic` watches `pixels_per_point`; egui rebuilds the glyph atlas when the option
+changes).
+
+### The 1× curve, settled at 0.90 (12-14)
+
+Raw coverage was still lighter than what the reference draws. Measured on the contact sheet at
+100 %, cropped to one 11 pt line and magnified 3× (`font_sheet --gamma N` renders the same pixels
+every run — re-rendering a variant reproduces its PNG byte for byte):
+
+| curve | ink over the same cell region | reads as |
+| --- | --- | --- |
+| 1.00 (the old 1×) | baseline | stems at 60–75 % alpha, pale next to WPS |
+| 0.94 | +3.4 % | closer; the soft edges still thin |
+| **0.90 (now)** | **+5.8 %** | solid stems, edges still clean |
+| 0.86 | +8.3 % | letterforms start to look bold |
+
+`TEXT_GAMMA_1X` is 0.90. The 2× curve (1.2), the smooth option (raw coverage) and Heavier text
+(0.82) are unchanged, so the four modes still differ; a half-covered edge gains 4 % alpha instead
+of losing it. Test `light_text_is_darker_where_the_pixels_are_dense` pins the constant and the
+direction.
 
 The fallback faces — CJK, Hangul, Thai, Hebrew, Arabic, Devanagari, symbols — are now **rasterized
 without hinting** at every density. A hinted CJK stroke at 12 pt is a one-pixel line with its curves

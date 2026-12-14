@@ -1100,11 +1100,12 @@ pub fn symbol_face_installed() -> bool {
 }
 
 /// How much glyph coverage is gamma-corrected at about one pixel per point (a 100 % display):
-/// none. At this density a stem is one pixel wide, so lightening the antialiased edges — which is
-/// what `2 × coverage − coverage²` and a gamma above 1 both do — washes the text out; the raw
-/// coverage is what egui itself recommends for black on white, and it is what reads like the
-/// text of a native Windows application.
-pub const TEXT_GAMMA_1X: f32 = 1.0;
+/// a slight darkening, 0.90. Raw coverage still reads lighter than a hinted native application:
+/// at this density a stem is one pixel wide, so an antialiased edge sits at 60–75 % alpha, where
+/// Excel and WPS land near black. 0.90 keeps the stems solid without the edges turning chunky —
+/// at 0.86 the letterforms start to look bold — and 1.4, the curve before this one, removed 10 %
+/// of the ink and read washed out. `font_sheet --gamma` renders the ladder for comparison.
+pub const TEXT_GAMMA_1X: f32 = 0.90;
 /// The same at two or more pixels per point (a Retina display, or 200 % zoom): the stems are wide
 /// enough that a little lightening keeps them from looking bold. Measured: at 2× the difference
 /// between 1.0 and 1.4 is barely visible, at 1× it is the whole character of the text.
@@ -1165,9 +1166,9 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
         v.popup_shadow = egui::epaint::Shadow { offset: [0, 4], blur: 16, spread: 0, color: t.shadow };
         ctx.set_visuals_of(theme, v);
     }
-    // Text: the coverage curve follows the rasterization density ([`text_gamma`]) — at one pixel
-    // per point a lightened antialiased edge is what made cell text read as washed out next to a
-    // native Windows application.
+    // Text: the coverage curve follows the rasterization density ([`text_gamma`]) — a slight
+    // darkening at one pixel per point, where a hinted native application lands near black and the
+    // raw coverage reads pale.
     apply_text_transfer(ctx, ctx.pixels_per_point(), false, false);
     ctx.options_mut(|o| o.fallback_theme = egui::Theme::Light);
     ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
@@ -1250,24 +1251,26 @@ mod tests {
     use super::*;
     use crate::i18n::Language;
 
-    /// Glyph coverage follows the density: the raw coverage at one pixel per point (a 100 %
-    /// display, where lightening the edges washes the text out) and a light bend at 2× (where the
-    /// stems are wide enough to keep from looking bold). Dark text keeps egui's light-on-dark curve.
+    /// Glyph coverage follows the density: a slight darkening at one pixel per point (a 100 %
+    /// display, where raw coverage reads pale next to a hinted native application) and a lighter
+    /// bend at 2× (where the stems are wide enough to keep from looking bold). Dark text keeps
+    /// egui's light-on-dark curve.
     #[test]
     fn light_text_is_darker_where_the_pixels_are_dense() {
         use egui::epaint::image::FontColorTransferFunction as F;
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(1.0);
         apply(&ctx, false);
-        assert_eq!(ctx.style_of(egui::Theme::Light).visuals.text_options.color_transfer_function, F::Gamma(1.0));
+        assert_eq!(ctx.style_of(egui::Theme::Light).visuals.text_options.color_transfer_function, F::Gamma(0.90));
         ctx.set_pixels_per_point(2.0);
         apply_text_transfer(&ctx, 2.0, false, false);
         assert_eq!(ctx.style_of(egui::Theme::Light).visuals.text_options.color_transfer_function, F::Gamma(1.2));
         apply(&ctx, true);
         assert_eq!(ctx.style_of(egui::Theme::Dark).visuals.text_options.color_transfer_function, F::DARK_MODE_DEFAULT);
-        // The curve at 1× is the raw coverage: darker than any lightening one.
+        // The curve at 1× is heavier than the 2× one: a half-covered edge gains alpha instead of
+        // losing it.
         assert!(text_gamma(1.0) < text_gamma(2.0));
-        assert_eq!(F::Gamma(1.0).alpha_from_coverage(0.5), 0.5);
+        assert!(F::Gamma(0.90).alpha_from_coverage(0.5) > 0.5, "a half-covered edge gains 4 % alpha");
         assert!(F::Gamma(1.4).alpha_from_coverage(0.5) < 0.4, "the old curve washed half-covered edges out");
     }
 
