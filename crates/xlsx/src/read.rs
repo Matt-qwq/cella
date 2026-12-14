@@ -179,12 +179,28 @@ pub fn read_xlsx_file_paged(path: &std::path::Path, paging: bool) -> Result<(Wor
 /// beside the document rather than into the system temp directory (which may be a tmpfs, where
 /// paging would silently land in RAM).
 pub fn read_xlsx_file_with(path: &std::path::Path, options: ReadOptions) -> Result<(Workbook, ReadReport), IoError> {
+    read_xlsx_file_with_progress(path, options, None)
+}
+
+/// [`read_xlsx_file_with`] counting its rows off `progress`: the same unit the writer counts in, so
+/// one card fills a track for either end of the file.
+pub fn read_xlsx_file_with_progress(
+    path: &std::path::Path,
+    options: ReadOptions,
+    progress: Option<&crate::progress::Progress>,
+) -> Result<(Workbook, ReadReport), IoError> {
     let plan = ReadPlan::from_options(options);
     let file = std::fs::File::open(path).map_err(|e| IoError::Format(format!("{}: {e}", path.display())))?;
-    read_package(Package::open_file_with(file, plan.limits)?, plan)
+    read_package_progress(Package::open_file_with(file, plan.limits)?, plan, progress)
 }
 
 fn read_package(pkg: Package<'_>, plan: ReadPlan) -> Result<(Workbook, ReadReport), IoError> {
+    read_package_progress(pkg, plan, None)
+}
+
+/// [`read_package`] reporting how far it has got, in rows: the same unit the writer counts in, so
+/// one card can show either end of the file.
+fn read_package_progress(pkg: Package<'_>, plan: ReadPlan, progress: Option<&crate::progress::Progress>) -> Result<(Workbook, ReadReport), IoError> {
     let mut cx = Ctx {
         pkg,
         report: ReadReport::default(),
@@ -362,6 +378,20 @@ fn read_package(pkg: Package<'_>, plan: ReadPlan) -> Result<(Workbook, ReadRepor
     let mut legacy_formulas: Vec<(usize, Vec<cella_core::CellRef>)> = vec![];
     let mut pivot_caches = crate::pivot::CachesIn::new(&wb_xml, &wb_rels);
     let sheet_els: Vec<El> = wb_xml.child("sheets").map(|s| s.kids("sheet").cloned().collect()).unwrap_or_default();
+    if let Some(p) = progress {
+        // A worksheet says how many rows it holds in its `<dimension>`; peeking the first few
+        // kilobytes of each part is cheap and gives the bar a real length before the first row is
+        // decoded. A part without one gets a row for its header, and the read's `finish` covers
+        // whatever the estimate missed.
+        for se in &sheet_els {
+            let Some(rel) = se.attr("id").and_then(|id| wb_rels.iter().find(|r| r.id == id)) else { continue };
+            if rel.kind != "worksheet" {
+                continue;
+            }
+            let rows = cx.pkg.peek(&rel.target, 8192).as_deref().and_then(dimension_rows).unwrap_or(1);
+            p.add_total(rows);
+        }
+    }
     for (i, se) in sheet_els.iter().enumerate() {
         let name = se.attr("name").unwrap_or("").to_string();
         let rel = se.attr("id").and_then(|id| wb_rels.iter().find(|r| r.id == id)).cloned();
@@ -406,7 +436,7 @@ fn read_package(pkg: Package<'_>, plan: ReadPlan) -> Result<(Workbook, ReadRepor
         }
         let name = unique_name(&wb, &name, i);
         cx.sheet_ext = false;
-        let (mut sheet, legacy) = match crate::sheet_read::read_sheet_with(&mut cx, &rel.target, &name, &plan) {
+        let (mut sheet, legacy) = match crate::sheet_read::read_sheet_with_progress(&mut cx, &rel.target, &name, &plan, progress) {
             Ok(s) => s,
             Err(IoError::TooLarge(m)) => return Err(IoError::TooLarge(m)),
             Err(e) => {
@@ -555,6 +585,9 @@ fn read_package(pkg: Package<'_>, plan: ReadPlan) -> Result<(Workbook, ReadRepor
     crate::array_formula::apply_legacy(&mut wb, legacy_formulas);
     wb.styles = cx.styles;
     wb.phonetics = cx.phonetics;
+    if let Some(p) = progress {
+        p.finish();
+    }
     Ok((wb, cx.report))
 }
 
@@ -711,4 +744,16 @@ fn heal_sheet_filter_hidden(wb: &mut Workbook, si: usize) {
     rows.extend(moved);
     let saved = sheet.filter_hidden.take_saved();
     sheet.filter_hidden = cella_model::FilterHidden::build(rows, saved);
+}
+
+/// The rows a worksheet part's `<dimension ref="A1:X1048576"/>` says it holds, from the part's
+/// first bytes. `None` when the header has no dimension or it cannot be read.
+fn dimension_rows(head: &[u8]) -> Option<u64> {
+    let text = String::from_utf8_lossy(head);
+    let at = text.find("<dimension")?;
+    let tag = &text[at..];
+    let ref_at = tag.find("ref=\"")? + 5;
+    let end = tag[ref_at..].find('"')? + ref_at;
+    let r = cella_core::RangeRef::parse(&tag[ref_at..end])?;
+    Some(u64::from(r.end.row) + 1)
 }

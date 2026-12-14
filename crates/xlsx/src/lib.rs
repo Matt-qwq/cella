@@ -168,6 +168,17 @@ pub fn read_xlsx_file_with(path: &std::path::Path, options: ReadOptions) -> Resu
     read::read_xlsx_file_with(path, options)
 }
 
+/// [`read_xlsx_file_with`] reporting how far it has got, in rows, through `progress`. The reader
+/// takes the length from each worksheet's `<dimension>` before the first row is decoded, then counts
+/// rows off as it parses them, so an open card fills a track instead of sweeping one.
+pub fn read_xlsx_file_with_progress(
+    path: &std::path::Path,
+    options: ReadOptions,
+    progress: &progress::Progress,
+) -> Result<(Workbook, ReadReport), IoError> {
+    read::read_xlsx_file_with_progress(path, options, Some(progress))
+}
+
 /// [`read_xlsx`] straight from a file: the zip directory is read and parts are decompressed as they
 /// are wanted, so a workbook whose sheets are small relative to its size does not arrive as one
 /// resident buffer. A 1.3 GB report of 26,000 cells reads 49 MB of parts.
@@ -330,4 +341,31 @@ pub fn sniff(bytes: &[u8]) -> Format {
         return Format::Unknown;
     }
     Format::Csv
+}
+
+#[cfg(test)]
+mod progress_read_tests {
+    use super::*;
+
+    /// A read counts the rows it parses off the counter and ends at 100 %: the open card's track
+    /// is the same one the writer fills, so both ends of a file report in the same unit.
+    #[test]
+    fn a_read_reports_its_rows_and_finishes() {
+        let mut wb = Workbook::new();
+        if let Some(sh) = wb.sheet_mut(0) {
+            for r in 0..200u32 {
+                for c in 0..5u32 {
+                    sh.set_value(cella_core::CellRef::new(r, c), cella_core::Value::Text(format!("r{r}c{c}").into()));
+                }
+            }
+        }
+        let bytes = write_xlsx(&wb).expect("write");
+        let path = std::env::temp_dir().join(format!("cella-read-progress-{}.xlsx", std::process::id()));
+        std::fs::write(&path, &bytes).expect("write file");
+        let progress = progress::Progress::new();
+        let (read, _) = read_xlsx_file_with_progress(&path, ReadOptions::default(), &progress).expect("read");
+        assert_eq!(read.sheets.len(), 1);
+        assert_eq!(progress.fraction(), Some(1.0), "the bar ends full");
+        let _ = std::fs::remove_file(&path);
+    }
 }

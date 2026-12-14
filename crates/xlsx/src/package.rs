@@ -161,6 +161,26 @@ impl<'a> Package<'a> {
         Ok(Package { zip, names, total: 0, max_part, max_total })
     }
 
+    /// The first `n` bytes of a part, for reading a header — a worksheet's `<dimension>` — without
+    /// unpacking the whole thing. `None` when the part is missing or the read fails: a header is a
+    /// hint, and an open that cannot read one still opens.
+    pub fn peek(&mut self, part: &str, n: usize) -> Option<Vec<u8>> {
+        use std::io::Read as _;
+        let idx = *self.names.get(&normalize(part))?;
+        let mut f = self.zip.by_index(idx).ok()?;
+        let mut out = vec![0u8; n];
+        let mut got = 0usize;
+        while got < n {
+            match f.read(&mut out[got..]) {
+                Ok(0) => break,
+                Ok(k) => got += k,
+                Err(_) => break,
+            }
+        }
+        out.truncate(got);
+        Some(out)
+    }
+
     pub fn has(&self, part: &str) -> bool {
         self.names.contains_key(&normalize(part))
     }

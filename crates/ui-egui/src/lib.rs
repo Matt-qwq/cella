@@ -158,6 +158,8 @@ pub struct OpenTask {
     path: String,
     force: bool,
     started: f64,
+    /// The rows the reader has parsed, for the card's track.
+    progress: std::sync::Arc<cella_engine::progress::Progress>,
 }
 
 /// A command that takes longer than this is shown as busy the next time it is asked for: the
@@ -1361,19 +1363,21 @@ impl SheetApp {
         let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
         if size >= ANNOUNCE_FROM && self.pending_slow.is_none() && self.busy.is_none() && self.open_task.is_none() {
             let name = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path).to_string();
+            let progress = std::sync::Arc::new(cella_engine::progress::Progress::new());
             let (tx, rx) = std::sync::mpsc::channel();
             let worker = path.to_string();
+            let counter = progress.clone();
             std::thread::spawn(move || {
-                let _ = tx.send(cella_engine::cmd::file::read_opened(&worker, None, true).map_err(|e| e.to_string()));
+                let _ = tx.send(cella_engine::cmd::file::read_opened(&worker, None, true, Some(&counter)).map_err(|e| e.to_string()));
             });
             self.busy = Some(Busy {
                 label: self.ui.language.tr("Opening").to_string(),
-                fraction: None,
+                fraction: progress.fraction(),
                 started: now_ms(),
                 detail: format!("{name} · {:.1} MB", size as f64 / (1024.0 * 1024.0)),
                 modal: true,
             });
-            self.open_task = Some(OpenTask { rx, path: path.to_string(), force: true, started: now_ms() });
+            self.open_task = Some(OpenTask { rx, path: path.to_string(), force: true, started: now_ms(), progress });
             return;
         }
         self.open_blocking(path);
@@ -1863,6 +1867,9 @@ impl SheetApp {
                     self.alert(e);
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    if let Some(busy) = self.busy.as_mut() {
+                        busy.fraction = task.progress.fraction();
+                    }
                     ctx.request_repaint_after(std::time::Duration::from_millis(16));
                     self.open_task = Some(task);
                 }

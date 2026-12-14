@@ -147,7 +147,15 @@ fn no_spill_warning(dir: Option<&std::path::Path>) -> String {
             .to_string(),
     }
 }
-pub(crate) fn read_sheet_with(cx: &mut Ctx<'_>, part: &str, name: &str, plan: &ReadPlan) -> Result<(Sheet, Vec<CellRef>), IoError> {
+/// A worksheet read, counting the rows it decodes off a shared counter so the open card can
+/// fill a track the way the save card does.
+pub(crate) fn read_sheet_with_progress(
+    cx: &mut Ctx<'_>,
+    part: &str,
+    name: &str,
+    plan: &ReadPlan,
+    progress: Option<&crate::progress::Progress>,
+) -> Result<(Sheet, Vec<CellRef>), IoError> {
     let rels = cx.pkg.rels(part)?;
     let mut sheet = Sheet::new(name);
     if plan.paging {
@@ -169,7 +177,7 @@ pub(crate) fn read_sheet_with(cx: &mut Ctx<'_>, part: &str, name: &str, plan: &R
     // A big worksheet is decompressed and decoded window by window; a small one is read whole,
     // which the chunked row decode then splits on its own.
     let streamed = if cx.pkg.declared_size(part).is_some_and(|size| size >= plan.stream_min) {
-        stream_rows(cx, part, &mut sheet, default_height, plan)?
+        stream_rows(cx, part, &mut sheet, default_height, plan, progress)?
     } else {
         Streamed::Whole(cx.pkg.read(part)?.ok_or_else(|| IoError::Format(format!("missing part {part}")))?)
     };
@@ -178,7 +186,7 @@ pub(crate) fn read_sheet_with(cx: &mut Ctx<'_>, part: &str, name: &str, plan: &R
         Streamed::Whole(bytes) => {
             let dc =
                 DecodeCtx { sst: &cx.sst, xf_map: &cx.xf_map, pictures: &cx.cell_pictures, date_system: cx.date_system, known: plan.known_function };
-            read_rows(&bytes, &dc, &mut sheet, default_height, name, plan)
+            read_rows(&bytes, &dc, &mut sheet, default_height, name, plan, progress)
         }
     };
     for w in warn {
@@ -554,6 +562,7 @@ fn read_rows(
     default_height: f32,
     name: &str,
     plan: &ReadPlan,
+    progress: Option<&crate::progress::Progress>,
 ) -> (El, Vec<String>, u64, u64, Vec<CellRef>) {
     let mut warn = Vec::new();
     let Some((open_start, open_end, self_closing)) = sheet_data_span(bytes) else {
@@ -581,7 +590,7 @@ fn read_rows(
     let mut rows_read = 0u64;
     let mut dropped = 0u64;
     let mut legacy = Vec::new();
-    decode_rows(rows, dc, sheet, default_height, &mut st, &mut parallel, &mut warn, &mut rows_read, &mut dropped, &mut legacy, plan);
+    decode_rows(rows, dc, sheet, default_height, &mut st, &mut parallel, &mut warn, &mut rows_read, &mut dropped, &mut legacy, plan, progress);
     let tail = worksheet_part(suffix, Part::Tail, &mut warn);
     root.children.extend(tail.children);
     (root, warn, rows_read, dropped, legacy)
@@ -636,6 +645,7 @@ fn decode_rows(
     dropped: &mut u64,
     legacy: &mut Vec<CellRef>,
     plan: &ReadPlan,
+    progress: Option<&crate::progress::Progress>,
 ) {
     if bytes.is_empty() {
         return;
@@ -652,6 +662,12 @@ fn decode_rows(
                     let handles: Vec<_> = wave.iter().map(|&(a, b)| scope.spawn(move || decode_chunk(&bytes[a..b], dc, default_height))).collect();
                     handles.into_iter().map(|h| h.join()).filter_map(Result::ok).collect()
                 });
+                if let Some(p) = progress {
+                    let rows: u64 = decoded.iter().map(|c| c.rows_read).sum();
+                    if rows > 0 {
+                        p.step(rows);
+                    }
+                }
                 for mut chunk in decoded {
                     *rows_read += chunk.rows_read;
                     *dropped += chunk.dropped;
@@ -666,7 +682,17 @@ fn decode_rows(
     }
     let rows_before = st.rows;
     let dropped_before = st.dropped;
+    // Rows are counted off the counter as they are parsed, a thousand at a time, so the open card
+    // moves through one big sheet instead of waiting for it to finish.
+    let mut reported = 0u64;
     let parsed = crate::rows::parse(bytes, &mut |item| {
+        if let (Some(p), crate::rows::Item::RowStart(_)) = (progress, &item) {
+            let seen = st.rows.saturating_sub(rows_before).saturating_add(1);
+            if seen.saturating_sub(reported) >= 1000 {
+                p.step(seen - reported);
+                reported = seen;
+            }
+        }
         match item {
             crate::rows::Item::RowStart(a) => row_start(dc, sheet, st, default_height, &a),
             crate::rows::Item::Cell(c) => cell(dc, sheet, st, &c, warn),
@@ -871,7 +897,14 @@ const READ_CHUNK: usize = 1024 * 1024;
 /// Reads a worksheet part as it decompresses: rows are decoded window by window, so a sheet that
 /// unpacks to a gigabyte costs a window instead of a gigabyte. Everything outside `<sheetData>` is
 /// small and still goes through the `El` tree, exactly as the whole-buffer read does it.
-fn stream_rows(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet, default_height: f32, plan: &ReadPlan) -> Result<Streamed, IoError> {
+fn stream_rows(
+    cx: &mut Ctx<'_>,
+    part: &str,
+    sheet: &mut Sheet,
+    default_height: f32,
+    plan: &ReadPlan,
+    progress: Option<&crate::progress::Progress>,
+) -> Result<Streamed, IoError> {
     // The reader borrows the package; the decode context borrows the shared strings and the
     // formats. Two disjoint halves of `cx`, which is what lets the inflating thread take the first
     // and this thread keep the second.
@@ -886,7 +919,7 @@ fn stream_rows(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet, default_height: 
     let (tx, rx) = std::sync::mpsc::sync_channel::<Inflated>(2);
     std::thread::scope(|scope| {
         scope.spawn(move || inflate_windows(reader, plan.window, tx));
-        consume_windows(rx, &dc, sheet, part, default_height, plan)
+        consume_windows(rx, &dc, sheet, part, default_height, plan, progress)
     })
 }
 /// One window of a part, decompressed: the bytes, whether more may follow, and whether the part
@@ -943,6 +976,7 @@ fn consume_windows(
     part: &str,
     default_height: f32,
     plan: &ReadPlan,
+    progress: Option<&crate::progress::Progress>,
 ) -> Result<Streamed, IoError> {
     let mut warn = Vec::new();
     let mut cut_at_limit = false;
@@ -1020,6 +1054,7 @@ fn consume_windows(
                     &mut dropped,
                     &mut legacy,
                     plan,
+                    progress,
                 );
                 suffix = buf.split_off(past);
                 while !eof {
@@ -1029,7 +1064,20 @@ fn consume_windows(
             }
             if eof {
                 // A part that never closes `<sheetData>`: decode what came and stop.
-                decode_rows(&buf, dc, sheet, default_height, &mut st, &mut parallel, &mut warn, &mut rows_read, &mut dropped, &mut legacy, plan);
+                decode_rows(
+                    &buf,
+                    dc,
+                    sheet,
+                    default_height,
+                    &mut st,
+                    &mut parallel,
+                    &mut warn,
+                    &mut rows_read,
+                    &mut dropped,
+                    &mut legacy,
+                    plan,
+                    progress,
+                );
                 break;
             }
             if buf.len() >= plan.window
@@ -1047,6 +1095,7 @@ fn consume_windows(
                     &mut dropped,
                     &mut legacy,
                     plan,
+                    progress,
                 );
                 buf.drain(..cut);
                 continue;

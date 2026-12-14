@@ -238,6 +238,17 @@ fn known_functions() -> cella_xlsx::KnownFunctions {
 /// [`should_page`] and [`spill_place`]); a workbook opened from bytes has no folder, so its pages
 /// go to the temp directory.
 pub fn open_from_path(name: &str, path: &str, password: Option<&str>, force: bool) -> Result<Option<(Workbook, Vec<String>)>> {
+    open_from_path_progress(name, path, password, force, None)
+}
+
+/// [`open_from_path`] counting the rows it parses off `progress`, for the card over the sheet.
+pub fn open_from_path_progress(
+    name: &str,
+    path: &str,
+    password: Option<&str>,
+    force: bool,
+    progress: Option<&cella_xlsx::progress::Progress>,
+) -> Result<Option<(Workbook, Vec<String>)>> {
     // A JSON workbook is read into memory whole, so one over the read cap is refused from its size
     // rather than after the read (a malicious 8 GB `.json` must not cost 8 GB of memory first).
     if password.is_none() && matches!(FileKind::from_path(name), Some(FileKind::Json)) {
@@ -278,7 +289,11 @@ pub fn open_from_path(name: &str, path: &str, password: Option<&str>, force: boo
         max_part: Some(limits.0),
         max_total: Some(limits.1),
     };
-    let (mut wb, report) = match cella_xlsx::read_xlsx_file_with(std::path::Path::new(path), options) {
+    let read = match progress {
+        Some(p) => cella_xlsx::read_xlsx_file_with_progress(std::path::Path::new(path), options, p),
+        None => cella_xlsx::read_xlsx_file_with(std::path::Path::new(path), options),
+    };
+    let (mut wb, report) = match read {
         Ok(read) => read,
         // A size complaint is the answer, not a reason to load the file to hear it again.
         Err(cella_xlsx::IoError::TooLarge(detail)) => {

@@ -121,8 +121,8 @@ impl OpenedBook {
 
 /// Read a workbook for `open` on the calling thread. `Ok(None)` means the file is not a package
 /// (a CSV or another single-file format): the caller reads it the ordinary way.
-pub fn read_opened(path: &str, password: Option<&str>, force: bool) -> Result<Option<OpenedBook>> {
-    match crate::io::open_from_path(path, path, password, force)? {
+pub fn read_opened(path: &str, password: Option<&str>, force: bool, progress: Option<&cella_xlsx::progress::Progress>) -> Result<Option<OpenedBook>> {
+    match crate::io::open_from_path_progress(path, path, password, force, progress)? {
         Some((wb, warnings)) => Ok(Some(OpenedBook { path: path.to_string(), wb, warnings, password: password.map(str::to_string) })),
         None => Ok(None),
     }

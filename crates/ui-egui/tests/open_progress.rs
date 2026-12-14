@@ -43,11 +43,14 @@ fn a_big_open_reads_in_the_background_and_says_when_it_is_done() {
     assert!(busy.detail.contains("MB"), "the card names the file and its size: {:?}", busy.detail);
 
     let mut frames = 0;
+    let mut saw_fraction = false;
     while h.state().toast.is_none() && frames < 800 {
         h.run_steps(1);
         frames += 1;
+        saw_fraction |= h.state().busy.as_ref().is_some_and(|b| b.fraction.is_some());
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    assert!(saw_fraction, "the reader reported no progress at all");
     assert!(frames < 800, "the open never finished ({frames} frames)");
     assert!(h.state().busy.is_none(), "the card goes once the workbook is on screen");
     let (text, _) = h.state().toast.clone().expect("an open says what it opened");
