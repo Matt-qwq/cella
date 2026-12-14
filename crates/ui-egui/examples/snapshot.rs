@@ -45,6 +45,7 @@ fn main() {
     // stands for would block the frame this render happens on.
     let mut saving: Option<(String, String)> = None;
     let mut saved_ms: Option<f64> = None;
+    let mut saved_fraction: Option<f32> = None;
     // A toast the app would show a moment after a command finished, held for the same reason.
     let mut toast_text: Option<String> = None;
     let mut hover_label: Option<String> = None;
@@ -174,14 +175,16 @@ fn main() {
                 toast_text = args.get(i + 1).cloned();
                 i += 1;
             }
-            // `--saving label|detail|ms`: how far into the work the held card is, so a run of
-            // renders can be strung together into the motion the card really has.
+            // `--saving label|detail|ms|fraction`: how far into the work the held card is, so a run
+            // of renders can be strung together into the motion the card really has. A fraction
+            // draws the track as a filled bar, which is what a save reports now.
             "--saving" => {
                 let spec = args.get(i + 1).cloned().unwrap_or_default();
-                let mut parts = spec.splitn(3, '|');
+                let mut parts = spec.splitn(4, '|');
                 let label = parts.next().unwrap_or("").to_string();
                 let detail = parts.next().unwrap_or("").to_string();
                 saved_ms = parts.next().and_then(|m| m.parse::<f64>().ok());
+                saved_fraction = parts.next().and_then(|f| f.parse::<f32>().ok());
                 saving = Some((label, detail));
                 i += 1;
             }
@@ -283,7 +286,7 @@ fn main() {
                     // Backdated so the card's live count reads as a save in progress, not one that just began.
                     app.busy = Some(cella_ui_egui::Busy {
                         label,
-                        fraction: None,
+                        fraction: saved_fraction,
                         started: cella_ui_egui::now_ms() - saved_ms.unwrap_or(1300.0),
                         detail,
                         modal: true,

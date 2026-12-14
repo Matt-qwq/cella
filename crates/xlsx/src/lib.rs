@@ -29,6 +29,7 @@ mod ods;
 mod package;
 mod passthrough;
 mod pivot;
+pub mod progress;
 mod queries;
 mod read;
 mod richdata;
@@ -245,6 +246,13 @@ pub fn write_xlsx(wb: &Workbook) -> Result<Vec<u8>, IoError> {
 /// Writes a workbook as the given member of the `.xlsx` family.
 pub fn write_xlsx_as(wb: &Workbook, kind: XlsxKind) -> Result<Vec<u8>, IoError> {
     write::write_xlsx(wb, kind)
+}
+
+/// [`write_xlsx_named`] reporting how far it has got, in rows, through `progress`. The counter is
+/// what a save card fills its track from: the writer adds the rows it is about to build and counts
+/// them off window by window, on whichever thread is building that window.
+pub fn write_xlsx_with_progress(wb: &Workbook, kind: XlsxKind, book_name: Option<&str>, progress: &progress::Progress) -> Result<Vec<u8>, IoError> {
+    write::write_xlsx_impl_progress(wb, kind, book_name, true, crate::sheet_write::default_workers(), Some(progress))
 }
 
 /// Writes a workbook as the given member of the `.xlsx` family for the file `book_name` (a bare

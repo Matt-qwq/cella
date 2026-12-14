@@ -868,7 +868,11 @@ impl SheetApp {
             // keeps sweeping and counting while the bytes are made, which a save on this thread
             // could never do. A plan with no path means Save As still has to ask where.
             match cella_engine::cmd::file::plan_save(&self.session, &params) {
-                Ok(Some(plan)) => {
+                Ok(Some(mut plan)) => {
+                    // The writer counts its rows off this, so the card fills a track instead of
+                    // sweeping one.
+                    let progress = std::sync::Arc::new(cella_engine::progress::Progress::new());
+                    plan.progress = Some(progress.clone());
                     let (tx, rx) = std::sync::mpsc::channel();
                     let worker = plan.clone();
                     std::thread::spawn(move || {
@@ -878,7 +882,7 @@ impl SheetApp {
                     let detail = self.save_detail();
                     self.busy = Some(Busy {
                         label: self.ui.language.tr("Saving").to_string(),
-                        fraction: None,
+                        fraction: progress.fraction(),
                         started: now_ms(),
                         detail: format!("{name} · {detail}"),
                         modal: true,
@@ -1888,7 +1892,10 @@ impl SheetApp {
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     // Still writing: put the task back and keep the frames coming, so the card's
-                    // sweep and its count move while the worker does.
+                    // track, its sweep and its count move while the worker does.
+                    if let (Some(busy), Some(progress)) = (self.busy.as_mut(), task.plan.progress.as_ref()) {
+                        busy.fraction = progress.fraction();
+                    }
                     ctx.request_repaint_after(std::time::Duration::from_millis(16));
                     self.save_task = Some(task);
                 }

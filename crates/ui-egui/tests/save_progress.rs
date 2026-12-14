@@ -56,11 +56,14 @@ fn a_slow_save_says_it_is_saving_before_it_blocks() {
 
     // The worker writes; the frames keep coming while it does, and the card carries the count.
     let mut frames = 0;
+    let mut saw_fraction = false;
     while h.state().toast.is_none() && frames < 400 {
         h.run_steps(1);
         frames += 1;
+        saw_fraction |= h.state().busy.as_ref().is_some_and(|b| b.fraction.is_some());
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    assert!(saw_fraction, "the writer reported no progress at all");
     assert!(frames > 0 && frames < 400, "the save never finished ({frames} frames)");
     assert!(h.state().busy.is_none(), "the card goes when the bytes are on disk");
     let (text, _) = h.state().toast.clone().expect("a save says what it did");

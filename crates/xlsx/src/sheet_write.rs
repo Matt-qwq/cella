@@ -193,7 +193,10 @@ pub fn write_chart_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out
 /// tail handed back to the caller to register the part with), or buffered into the returned
 /// `String` — the whole XML — for a caller that wants the part raw. Either way the bytes are the
 /// ones one buffer holds, in the same order.
-pub fn write_sheet(
+/// A sheet's part: its XML and the relationships it needs. `progress` counts the rows built, for a
+/// card that fills a track.
+#[allow(clippy::too_many_arguments)]
+pub fn write_sheet_progress(
     wb: &Workbook,
     si: usize,
     selected: bool,
@@ -202,6 +205,7 @@ pub fn write_sheet(
     workers: usize,
     name: &str,
     stream: bool,
+    progress: Option<&crate::progress::Progress>,
 ) -> Result<(String, Rels), IoError> {
     let mut rels = Rels::default();
     let Some(sheet) = wb.sheet(si) else { return Ok((String::new(), rels)) };
@@ -478,7 +482,7 @@ pub fn write_sheet(
         eprintln!("sheet {name}: strings {:?}", t0.elapsed());
     }
     out.sst.extend(strings.refs, &strings.strings);
-    let (row_windows, flags) = build_rows(wb, si, sheet, &additions, &out.sst, styles, &windows)?;
+    let (row_windows, flags) = build_rows(wb, si, sheet, &additions, &out.sst, styles, &windows, progress)?;
     if let Some(t0) = profile {
         eprintln!("sheet {name}: rows {:?}", t0.elapsed());
     }
@@ -927,7 +931,13 @@ trait RowVisitor {
 }
 
 /// Walks the rows of `window` (whole rows, ascending) and hands each row and cell to `v`.
-fn walk_rows<V: RowVisitor>(sheet: &Sheet, window: RangeRef, additions: &BTreeMap<u32, Vec<(u32, Additions<'_>)>>, v: &mut V) -> Result<(), IoError> {
+fn walk_rows<V: RowVisitor>(
+    sheet: &Sheet,
+    window: RangeRef,
+    additions: &BTreeMap<u32, Vec<(u32, Additions<'_>)>>,
+    v: &mut V,
+    progress: Option<&crate::progress::Progress>,
+) -> Result<(), IoError> {
     // A save walks every cell once, so it scans without filling the page cache: the viewport's
     // working set stays where it was, and the sheet's tail is not left resident.
     let mut store = sheet.cells.iter_scan(window).peekable();
@@ -941,6 +951,10 @@ fn walk_rows<V: RowVisitor>(sheet: &Sheet, window: RangeRef, additions: &BTreeMa
     // back where the file allows — the filter's bitmap when the criteria still hide it, the line
     // map otherwise — and either way the row is hidden with the attributes it carried.
     let mut filter_rows = sheet.filter_hidden.rows().skip_while(|r| *r < window.start.row).take_while(|r| *r <= window.end.row).peekable();
+    // The window's span is what the progress planned for it: rows are counted in blocks of 1000 as
+    // the walk passes them, and whatever the last block left is added when the window ends, so a
+    // sheet with gaps still contributes its whole span.
+    let mut reported = window.start.row;
     loop {
         let next_store = store.peek().map(|(at, _)| at.row);
         let next_sparse = sparse.peek().map(|(r, _)| **r);
@@ -948,6 +962,13 @@ fn walk_rows<V: RowVisitor>(sheet: &Sheet, window: RangeRef, additions: &BTreeMa
         let next_filter = filter_rows.peek().copied();
         let next_band = band_rows.peek().copied();
         let Some(row) = [next_store, next_sparse, next_info, next_filter, next_band].into_iter().flatten().min() else { break };
+        if let Some(p) = progress {
+            let covered = row.saturating_add(1);
+            if covered.saturating_sub(reported) >= 1000 {
+                p.step(u64::from(covered - reported));
+                reported = covered;
+            }
+        }
         let has_band = next_band == Some(row);
         if has_band {
             band_rows.next();
@@ -1021,6 +1042,12 @@ fn walk_rows<V: RowVisitor>(sheet: &Sheet, window: RangeRef, additions: &BTreeMa
             v.cell(CellRef::new(row, col), cell.as_ref(), &a)?;
         }
         v.row_close();
+    }
+    if let Some(p) = progress {
+        let end = window.end.row.saturating_add(1);
+        if end > reported {
+            p.step(u64::from(end - reported));
+        }
     }
     Ok(())
 }
@@ -1108,7 +1135,7 @@ impl RowVisitor for SstBatch {
 /// and the reference the parity test runs against the packed one.
 fn collect_window_cells(sheet: &Sheet, additions: &BTreeMap<u32, Vec<(u32, Additions<'_>)>>, rows: (u32, u32)) -> Result<SstBatch, IoError> {
     let mut batch = SstBatch::default();
-    walk_rows(sheet, RangeRef::rows(rows.0, rows.1), additions, &mut batch)?;
+    walk_rows(sheet, RangeRef::rows(rows.0, rows.1), additions, &mut batch, None)?;
     Ok(batch)
 }
 
@@ -1524,9 +1551,10 @@ fn build_window(
     sst: &Sst,
     styles: StyleIds,
     rows: (u32, u32),
+    progress: Option<&crate::progress::Progress>,
 ) -> Result<(String, RowFlags), IoError> {
     let mut builder = RowBuilder::new(wb, si, styles, sst);
-    walk_rows(sheet, RangeRef::rows(rows.0, rows.1), additions, &mut builder)?;
+    walk_rows(sheet, RangeRef::rows(rows.0, rows.1), additions, &mut builder, progress)?;
     Ok((builder.xml, builder.flags))
 }
 
@@ -1542,13 +1570,14 @@ fn build_rows(
     sst: &Sst,
     styles: StyleIds,
     windows: &[(u32, u32)],
+    progress: Option<&crate::progress::Progress>,
 ) -> Result<(Vec<String>, RowFlags), IoError> {
     if windows.len() < 2 {
         let (xml, flags) =
-            build_window(wb, si, sheet, additions, sst, styles, windows.first().copied().unwrap_or_else(|| sole_window(sheet, additions)))?;
+            build_window(wb, si, sheet, additions, sst, styles, windows.first().copied().unwrap_or_else(|| sole_window(sheet, additions)), progress)?;
         return Ok((vec![xml], flags));
     }
-    let built = in_windows(windows, "row builder", |rows| build_window(wb, si, sheet, additions, sst, styles, rows));
+    let built = in_windows(windows, "row builder", |rows| build_window(wb, si, sheet, additions, sst, styles, rows, progress));
     let mut xml = Vec::with_capacity(built.len());
     let mut flags = RowFlags::default();
     for window in built {
@@ -1989,9 +2018,18 @@ mod perf {
         for (i, sheet) in wb.sheets.iter().enumerate() {
             let t = std::time::Instant::now();
             let name = format!("xl/worksheets/sheet{}.xml", i + 1);
-            let (xml, _) =
-                write_sheet(&wb, i, i == wb.active_sheet, &mut out, &crate::slicer::SlicerWriter::default(), default_workers(), &name, false)
-                    .expect("sheet");
+            let (xml, _) = write_sheet_progress(
+                &wb,
+                i,
+                i == wb.active_sheet,
+                &mut out,
+                &crate::slicer::SlicerWriter::default(),
+                default_workers(),
+                &name,
+                false,
+                None,
+            )
+            .expect("sheet");
             build += t.elapsed();
             xml_bytes += xml.len();
             println!(
@@ -2022,7 +2060,7 @@ mod perf {
         }
         if let Some(sheet) = wb.sheets.iter().max_by_key(|s| s.cells.len()) {
             let mut out = crate::write::Out::default();
-            let (xml, _) = write_sheet(
+            let (xml, _) = write_sheet_progress(
                 &wb,
                 wb.sheets.iter().position(|s| std::ptr::eq(&**s, &**sheet)).unwrap_or(0),
                 false,
@@ -2031,6 +2069,7 @@ mod perf {
                 default_workers(),
                 "xl/worksheets/sheet.xml",
                 false,
+                None,
             )
             .expect("sheet");
             let data = xml.as_bytes();

@@ -524,6 +524,33 @@ pub fn save_bytes_as_with(wb: &Workbook, path: &str, kind: FileKind, password: O
     cella_xlsx::encrypt_workbook_as(&bytes, password, scheme).map_err(|e| EngineError::Other(format!("We can't password-protect this workbook: {e}")))
 }
 
+/// [`save_bytes_as_with`] with a progress counter: the `.xlsx` writer counts its rows off it, so a
+/// save card can fill a track. Every other format is written whole and reports nothing.
+pub fn save_bytes_as_with_progress(
+    wb: &Workbook,
+    path: &str,
+    kind: FileKind,
+    password: Option<&str>,
+    scheme: EncryptionScheme,
+    progress: Option<&cella_xlsx::progress::Progress>,
+) -> Result<Vec<u8>> {
+    let bytes = match (kind, progress) {
+        (FileKind::Xlsx, Some(p)) => {
+            let book = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            cella_xlsx::write_xlsx_with_progress(wb, cella_xlsx::XlsxKind::from_path(path), Some(book), p)
+                .map_err(|e| EngineError::Other(e.to_string()))?
+        }
+        _ => encode(wb, path, kind)?,
+    };
+    let Some(password) = password.filter(|p| !p.is_empty()) else { return Ok(bytes) };
+    if kind != FileKind::Xlsx {
+        return Err(EngineError::Other(
+            "Only .xlsx workbooks can be password-protected. Save as .xlsx to keep the password, or save without one.".into(),
+        ));
+    }
+    cella_xlsx::encrypt_workbook_as(&bytes, password, scheme).map_err(|e| EngineError::Other(format!("We can't password-protect this workbook: {e}")))
+}
+
 fn encode(wb: &Workbook, path: &str, kind: FileKind) -> Result<Vec<u8>> {
     let sheet = wb.active_sheet;
     match kind {

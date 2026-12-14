@@ -11,6 +11,10 @@ pub mod cf;
 mod chart_svg;
 mod clip_html;
 pub mod cmd;
+
+/// How far a save has got, in rows: re-exported so the interface can hold one without depending on
+/// the file-format crate.
+pub use cella_xlsx::progress;
 pub mod connect;
 pub mod display;
 pub mod fill;

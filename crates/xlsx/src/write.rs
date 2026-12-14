@@ -498,6 +498,19 @@ pub(crate) fn write_xlsx_with_workers(wb: &Workbook, kind: XlsxKind, workers: us
 }
 
 fn write_xlsx_impl(wb: &Workbook, kind: XlsxKind, book_name: Option<&str>, precompress_sheets: bool, workers: usize) -> Result<Vec<u8>, IoError> {
+    write_xlsx_impl_progress(wb, kind, book_name, precompress_sheets, workers, None)
+}
+
+/// [`write_xlsx_impl`] with a progress counter: the rows it is going to build are added up front and
+/// counted off as each window is finished, on whichever thread built it.
+pub(crate) fn write_xlsx_impl_progress(
+    wb: &Workbook,
+    kind: XlsxKind,
+    book_name: Option<&str>,
+    precompress_sheets: bool,
+    workers: usize,
+    progress: Option<&crate::progress::Progress>,
+) -> Result<Vec<u8>, IoError> {
     if std::env::var_os("CELLA_PROFILE").is_some() {
         eprintln!("save: writing {} sheets, {workers} workers", wb.sheets.len());
     }
@@ -547,6 +560,12 @@ fn write_xlsx_impl(wb: &Workbook, kind: XlsxKind, book_name: Option<&str>, preco
         wb.sheets.iter().position(|s| s.visibility == Visibility::Visible).unwrap_or(0)
     };
 
+    if let Some(p) = progress {
+        // A row is the unit: the span each sheet writes, plus one for assembling the package, so
+        // the bar does not sit at 99 % while the zip is finished.
+        let rows: u64 = wb.sheets.iter().map(|sh| sh.used_range().map(|u| u64::from(u.end.row) + 1).unwrap_or(0)).sum();
+        p.add_total(rows + 1);
+    }
     let mut wb_rels = Rels::default();
     // Kept content first: the chart sheets among the worksheets need their relationship ids.
     let kept = crate::passthrough::write_workbook(wb, &mut wb_rels, &mut out);
@@ -598,7 +617,8 @@ fn write_xlsx_impl(wb: &Workbook, kind: XlsxKind, book_name: Option<&str>, preco
         let probe = std::env::var_os("CELLA_PROFILE").is_some();
         #[allow(clippy::disallowed_methods)]
         let started = probe.then(std::time::Instant::now);
-        let (owed, mut rels) = crate::sheet_write::write_sheet(wb, i, i == active, &mut out, &slicers, workers, &name, precompress_sheets)?;
+        let (owed, mut rels) =
+            crate::sheet_write::write_sheet_progress(wb, i, i == active, &mut out, &slicers, workers, &name, precompress_sheets, progress)?;
         pivots.add_sheet(wb, i, &mut out, &mut rels, &slicers);
         if precompress_sheets {
             out.end_stream(&name, Some(CT_WORKSHEET), owed.into_bytes())?;
@@ -892,6 +912,9 @@ fn write_xlsx_impl(wb: &Workbook, kind: XlsxKind, book_name: Option<&str>, preco
     #[cfg(test)]
     if precompress_sheets && bytes.len() <= 8 * 1024 * 1024 {
         crate::testing::check_package(&bytes).map_err(|e| IoError::Format(format!("the written package is not valid: {e}")))?;
+    }
+    if let Some(p) = progress {
+        p.finish();
     }
     Ok(bytes)
 }

@@ -223,6 +223,9 @@ pub struct SavePlan {
     pub password: Option<String>,
     pub scheme: cella_xlsx::EncryptionScheme,
     pub wb: std::sync::Arc<Workbook>,
+    /// How far the write has got, for the card over the sheet. `None` for a caller that does not
+    /// draw one.
+    pub progress: Option<std::sync::Arc<cella_xlsx::progress::Progress>>,
 }
 
 impl SavePlan {
@@ -231,8 +234,12 @@ impl SavePlan {
     pub fn write(&self) -> Result<usize> {
         let rebased = crate::io::source_dir(&self.path).and_then(|f| cella_xlsx::rebase_links(&self.wb, &f));
         let wb = rebased.as_ref().unwrap_or(&self.wb);
+        // No known extension: the ordinary path refuses it with the sentence that lists the formats
+        // a save can write, rather than a message of this function's own.
         let bytes = match self.kind {
-            Some(kind) => crate::io::save_bytes_as_with(wb, &self.path, kind, self.password.as_deref(), self.scheme)?,
+            Some(kind) => {
+                crate::io::save_bytes_as_with_progress(wb, &self.path, kind, self.password.as_deref(), self.scheme, self.progress.as_deref())?
+            }
             None => crate::io::save_bytes_with(wb, &self.path, self.password.as_deref(), self.scheme)?,
         };
         crate::io::write_file(&self.path, &bytes)?;
@@ -285,7 +292,7 @@ pub fn plan_save(s: &Session, p: &Json) -> Result<Option<SavePlan>> {
     // The document's own file keeps the format its content had when opened; any other path goes
     // by its extension.
     let kind = crate::io::FileKind::from_path(&path).or(d.content_kind.filter(|_| d.path.as_deref() == Some(path.as_str())));
-    Ok(Some(SavePlan { path, kind, password, scheme, wb: d.wb.clone() }))
+    Ok(Some(SavePlan { path, kind, password, scheme, wb: d.wb.clone(), progress: None }))
 }
 
 fn save(s: &mut Session, p: &Json) -> Result<Json> {
@@ -491,4 +498,27 @@ fn activate_window(s: &mut Session, p: &Json) -> Result<Json> {
         "sheet": view.as_ref().map(|v| v.sheet),
         "selection": view.as_ref().map(|v| v.selection.a1()),
     }))
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    /// A planned save counts its rows off the counter it was handed, and ends at 100 %.
+    #[test]
+    fn a_save_reports_its_rows_and_finishes() {
+        let mut s = Session::new();
+        s.new_workbook();
+        let rows: Vec<Vec<String>> = (0..300).map(|r| (0..40).map(|c| format!("r{r}c{c}")).collect()).collect();
+        s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+        let progress = std::sync::Arc::new(cella_xlsx::progress::Progress::new());
+        let path = std::env::temp_dir().join("cella-progress.xlsx");
+        let mut plan = plan_save(&s, &json!({"path": path.to_string_lossy()})).unwrap().expect("a plan");
+        plan.progress = Some(progress.clone());
+        assert_eq!(progress.fraction(), None, "nothing planned yet");
+        let written = plan.write().expect("write");
+        assert!(written > 0);
+        assert_eq!(progress.fraction(), Some(1.0), "the bar ends full");
+        let _ = std::fs::remove_file(&plan.path);
+    }
 }

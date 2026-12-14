@@ -687,6 +687,10 @@ pub fn busy_card(app: &mut SheetApp, ctx: &egui::Context) {
                 // In a horizontal row: a right-to-left layout straight in a vertical one takes all
                 // the height it is offered, which would stretch the card to the window.
                 ui.horizontal(|ui| {
+                    // A save knows how far it has got: say the number, not just the fill.
+                    if let Some(f) = busy.fraction {
+                        ui.label(egui::RichText::new(format!("{:.0} %", f.clamp(0.0, 1.0) * 100.0)).font(theme::ui_font(11.5)).color(t.text_dim));
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(egui::RichText::new(format!("{elapsed:.1} s")).font(theme::ui_font(11.5)).color(t.text_dim));
                     });
