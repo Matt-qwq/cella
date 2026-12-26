@@ -705,9 +705,11 @@ fn hyperlink_model() -> Workbook {
     // The display text of a hyperlink is the cell's own text in both formats.
     sheet.cells.set(CellRef::new(1, 0), Cell { value: "Example".into(), formula: None, style: Default::default() });
     sheet.cells.set(CellRef::new(2, 0), Cell { value: "Report".into(), formula: None, style: Default::default() });
-    sheet.hyperlinks.insert(CellRef::new(1, 0), Hyperlink { target: "https://example.com/".into(), tooltip: Some("Web".into()), external: true });
-    sheet.hyperlinks.insert(CellRef::new(2, 0), Hyperlink { target: "book.xlsx#Sheet2!A1".into(), tooltip: None, external: true });
-    sheet.hyperlinks.insert(CellRef::new(3, 0), Hyperlink { target: "Sheet2!A1".into(), tooltip: None, external: false });
+    sheet
+        .hyperlinks
+        .insert(CellRef::new(1, 0), Hyperlink { target: "https://example.com/".into(), tooltip: Some("Web".into()), display: None, external: true });
+    sheet.hyperlinks.insert(CellRef::new(2, 0), Hyperlink { target: "book.xlsx#Sheet2!A1".into(), tooltip: None, display: None, external: true });
+    sheet.hyperlinks.insert(CellRef::new(3, 0), Hyperlink { target: "Sheet2!A1".into(), tooltip: None, display: None, external: false });
     wb
 }
 

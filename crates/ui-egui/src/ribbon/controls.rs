@@ -144,7 +144,10 @@ fn combo_popup(
     let open_now = egui::Popup::is_id_open(ui.ctx(), popup_id);
     if open_now && !st.was_open {
         st.text = String::new();
-        st.sel = items.iter().position(|(v, _)| *v == current_value).map(|i| i as i32).unwrap_or(0);
+        // No entry owns the current value: nothing is implicitly selected (-1), so Enter
+        // before any explicit pick (click, arrow, typed filter) applies nothing instead of
+        // falling back to the first row (22 号残留, audit N1).
+        st.sel = items.iter().position(|(v, _)| *v == current_value).map(|i| i as i32).unwrap_or(-1);
         // The reset lands on the frame AFTER the popup opens, which usually has no input of
         // its own — without a repaint request the stale filtered list stays on screen.
         ui.ctx().request_repaint();
@@ -189,15 +192,22 @@ fn combo_popup(
         let filtered: Vec<usize> = items.iter().enumerate().filter(|(_, (_, d))| d.to_lowercase().contains(&lower)).map(|(i, _)| i).collect();
         if !filtered.is_empty() {
             let n = filtered.len() as i32;
-            st.sel = st.sel.clamp(0, n - 1);
+            // From no implicit selection, typing a filter chooses the first matching row;
+            // the arrows choose from either end. Until one of those happens, Enter is inert.
+            if st.sel < 0 && !lower.is_empty() {
+                st.sel = 0;
+            }
+            if st.sel >= 0 {
+                st.sel = st.sel.clamp(0, n - 1);
+            }
             if down {
                 st.sel = (st.sel + 1).rem_euclid(n);
             }
             if up {
-                st.sel = (st.sel - 1).rem_euclid(n);
+                st.sel = if st.sel < 0 { n - 1 } else { (st.sel - 1).rem_euclid(n) };
             }
         }
-        if enter && !filtered.is_empty() {
+        if enter && st.sel >= 0 && !filtered.is_empty() {
             let idx = filtered[st.sel.clamp(0, filtered.len() as i32 - 1) as usize];
             result = ComboResult::Picked(items[idx].0.to_string());
         }

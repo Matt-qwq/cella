@@ -365,10 +365,74 @@ pub struct Hyperlink {
     /// like `Sheet2!A1`.
     pub target: String,
     pub tooltip: Option<String>,
+    /// The words the link shows (`display`), kept apart from the cell's own text, its target and
+    /// its tooltip. `None` when the file carries none (Excel then shows the cell text) — a writer
+    /// must not invent one from the target. Older JSON without the field reads as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
     /// The target is outside this workbook (Excel's "Existing File or Web Page"): a relationship in
     /// the file, not a `location`. A bare file name can't be told from a defined name by its text.
     #[serde(default)]
     pub external: bool,
+}
+
+/// One formatted segment of a cell's rich text (`<r>` with its `<rPr>` in the file): the segment's
+/// own text plus the bounded run properties the reader keeps. Properties the reader does not model
+/// are dropped rather than carried as raw XML, so a hostile part cannot grow the model without
+/// bound and a damaged run loses only its formatting. A cell's plain text is the concatenation of
+/// its runs' texts; the writer trusts the runs only while that still equals the cell's value.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RichRun {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bold: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub italic: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strike: bool,
+    /// `u`'s `val` (`single`, `double`, `singleAccounting`, `doubleAccounting`); `None` = no underline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underline: Option<String>,
+    /// `sz` (font size in points).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    /// `rFont/@val`: the run's font name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    /// `color` (theme, RGB or indexed in the file; indexed resolves through the palette on read).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Color>,
+    /// `vertAlign/@val` (`baseline`, `superscript`, `subscript`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vert_align: Option<String>,
+}
+
+impl RichRun {
+    /// Whether the run carries any formatting worth writing back.
+    pub fn has_format(&self) -> bool {
+        self.bold
+            || self.italic
+            || self.strike
+            || self.underline.is_some()
+            || self.size.is_some()
+            || self.font.is_some()
+            || self.color.is_some()
+            || self.vert_align.is_some()
+    }
+}
+
+/// Whether `runs` still spells `text` exactly, segment by segment (no allocation): the guard
+/// every path that carries runs to a new cell applies, so a segment array is shared only
+/// while the cell it lands on still holds the text it was segmented from.
+pub fn rich_runs_spell(runs: &[RichRun], text: &str) -> bool {
+    let mut rest = text;
+    for run in runs {
+        match rest.strip_prefix(run.text.as_str()) {
+            Some(tail) => rest = tail,
+            None => return false,
+        }
+    }
+    rest.is_empty()
 }
 
 // ---------------------------------------------------------------- drawing objects

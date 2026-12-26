@@ -52,7 +52,7 @@ with a file open.
 | `insert_chart` | `range`, `type`, `title?`, `subtype?`, `at?` | `insert.chart`. |
 | `create_table` | `range`, `style?`, `header?`, `name?` | `insert.table`. |
 | `sort_range` | `keys`, `range?`, `header?` | `data.sort`; keys are `"B"`, `"B desc"` or `{column, order}`. |
-| `filter` | `column`, `range?`, `values?`, `custom?`, `top?`, `blanks?`, `clear?` | `data.filterBy` (turns AutoFilter on when needed). |
+| `filter` | `column`, `range?`, `values?`, `custom?`, `top?`, `blanks?`, `clear?` | `data.filterBy` (turns AutoFilter on when needed). The tool's `range` sets the selection first; direct `data.filterBy` has its own optional `range` — see below. |
 | `list_queries` | — | Every Get & Transform query (`data.query.list`): name, source kind and path, the sheet it loads to, its columns and its steps. |
 | `run_query` | `name`, `source?`, `steps?`, `load?` | Define and run a query pipeline (`data.query.add`): a csv/json/xlsx/parquet/folder/range/table source, steps such as PromoteHeaders or ChangeType, loaded to a sheet (or `load: "model"` into the data model); answers `{name, sheet, rows, cols}`. Without `source`, re-runs the named query (`data.query.refresh`). |
 | `preview_query` | `name`, `step?`, `at?`, `limit?` | Runs a pipeline without writing anything and shows the top of the result (`data.query.preview`): `{columns, rows, total, truncated, failed?}`; `step` with `at` answers what a step still being composed would do. |
@@ -66,6 +66,17 @@ with a file open.
 | `undo` / `redo` | `steps?` | History. |
 | `screenshot` | `path` | PNG of the window (Remote only). |
 | `list_functions` | `search?`, `category?` | Worksheet functions with signatures. |
+
+Direct `data.filterBy` calls (through `execute_command`, the CLI or the control channel) take one more optional
+argument, `range`. It must be an A1 range on the active sheet — a same-sheet `Sheet1!A1:B3` prefix is accepted, another
+sheet is refused. With no AutoFilter installed, it must equal a filter-button table's header-to-data range (the header
+through the last data row, a totals row excluded); the sheet AutoFilter is installed over that range for that table.
+With an AutoFilter already installed, `range` must equal the filter's range. Calls with a malformed range, another
+sheet's range, a range that matches neither an installed AutoFilter nor a filter-button table, or a range that names a
+table already carrying its own un-promoted filter criteria are refused with a readable error (the error names the
+table); the command installs no filter, changes no criteria or hidden rows, and adds no undo step. Omitting `range`
+keeps the selection-based behavior. The MCP `filter` tool above keeps its own behavior: its `range` selects the range
+before calling `data.filterBy` without `range`.
 
 Results are one text block holding pretty JSON; failures set `isError: true` with a readable message. Unknown tools,
 missing required arguments and wrong argument types are JSON-RPC `-32602` errors; malformed JSON is `-32700`; unknown

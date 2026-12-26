@@ -610,5 +610,65 @@ fn formula_sizes_are_pinned() {
         println!("size_of::<{name}>() = {bytes}");
     }
     // The three the shape work's arithmetic names, and the three containers behind them.
-    assert_eq!(sizes, [("Anchor", 12), ("RefKind", 24), ("SheetSel", 48), ("StructRef", 96), ("Reference", 72), ("Expr", 96)]);
+    assert_eq!(sizes, [("Anchor", 12), ("RefKind", 24), ("SheetSel", 56), ("StructRef", 96), ("Reference", 80), ("Expr", 96)]);
+}
+
+#[test]
+fn external_reference_parses_and_prints() {
+    let e = parse("'[1]SrcSheet'!$B$2").unwrap();
+    assert!(matches!(&e, Expr::Ref(Reference { sheet: SheetSel::External { book: 1, sheet }, .. }) if sheet == "SrcSheet"), "{e:?}");
+    assert_eq!(print(&e), "'[1]SrcSheet'!$B$2");
+    let e = parse("'[12]My Sheet'!A1").unwrap();
+    assert_eq!(print(&e), "'[12]My Sheet'!A1");
+    // Not external names: book 0, empty sheet, a filename bracket.
+    assert_eq!(SheetSel::from_external_name("[0]S"), None);
+    assert_eq!(SheetSel::from_external_name("[1]"), None);
+    assert_eq!(SheetSel::from_external_name("[Book.xlsx]Sheet"), None);
+    assert_eq!(SheetSel::from_external_name("Sheet1"), None);
+    // A span keeps its ordinary spelling even when an endpoint looks external.
+    let e = parse("'[1]SrcSheet:Sheet2'!A1").unwrap();
+    assert!(matches!(&e, Expr::Ref(Reference { sheet: SheetSel::Span(..), .. })), "{e:?}");
+    assert_eq!(print(&e), "'[1]SrcSheet:Sheet2'!A1");
+    // The unquoted simple form `[n]Sheet!A1` (standard OOXML spelling) is the same reference.
+    let e = parse("[1]SrcSheet!$B$2").unwrap();
+    assert!(matches!(&e, Expr::Ref(Reference { sheet: SheetSel::External { book: 1, sheet }, .. }) if sheet == "SrcSheet"), "{e:?}");
+    assert_eq!(print(&e), "'[1]SrcSheet'!$B$2", "the printer keeps the canonical quoted spelling");
+    let e = parse("[12]2024Data!A1").unwrap();
+    assert!(matches!(&e, Expr::Ref(Reference { sheet: SheetSel::External { book: 12, sheet }, .. }) if sheet == "2024Data"), "{e:?}");
+    let e = parse("-[1]SrcSheet!$B$2").unwrap();
+    assert!(matches!(&e, Expr::Unary(_, inner) if matches!(inner.as_ref(), Expr::Ref(Reference { sheet: SheetSel::External { .. }, .. }))), "{e:?}");
+    // Apostrophes inside a quoted external sheet name round-trip through the printer.
+    let e = parse("'[1]O''Brien'!$B$2").unwrap();
+    assert!(matches!(&e, Expr::Ref(Reference { sheet: SheetSel::External { sheet, .. }, .. }) if sheet == "O'Brien"), "{e:?}");
+    assert_eq!(print(&e), "'[1]O''Brien'!$B$2");
+    // Strictness: anything that is not digits + simple name + `!` keeps its old meaning/error.
+    assert!(parse("[1]!A1").is_err(), "empty sheet name");
+    assert!(parse("[0]Sheet!A1").is_err(), "book zero");
+    assert!(parse("[Book.xlsx]Sheet!A1").is_err(), "filename brackets stay unsupported");
+    assert!(parse("[1]Sheet").is_err(), "no bang, no sheet reference");
+    assert!(parse("[1]My Sheet!A1").is_err(), "a space forces the quoted form");
+    assert!(parse("Table1[Column1]").is_ok(), "structured references are untouched");
+}
+
+#[test]
+fn file_named_external_reference_parses_prints_and_is_not_adjusted() {
+    // Quoted filename form is its own binding morphology, not a sheet name guess.
+    let e = parse("'[Book.xlsx]SrcSheet'!$B$2").unwrap();
+    assert!(
+        matches!(&e, Expr::Ref(Reference { sheet: SheetSel::ExternalName { file, sheet }, .. }) if file == "Book.xlsx" && sheet == "SrcSheet"),
+        "{e:?}"
+    );
+    assert_eq!(print(&e), "'[Book.xlsx]SrcSheet'!$B$2");
+    let e = parse("'[My Book 2024.xlsx]Src'!B2:B4").unwrap();
+    assert_eq!(print(&e), "'[My Book 2024.xlsx]Src'!B2:B4");
+    assert_eq!(SheetSel::from_file_name("[Book.xlsx]Sheet"), Some(SheetSel::ExternalName { file: "Book.xlsx".into(), sheet: "Sheet".into() }));
+    assert_eq!(SheetSel::from_file_name("[12]Sheet"), None, "digits stay the numbered form");
+    assert_eq!(SheetSel::from_file_name("[]Sheet"), None, "empty file name");
+    assert!(has_external_ref(&e));
+    // Structural edits never follow an external reference, by name or by number.
+    let edit = Edit::Insert { axis: Axis::Rows, at: 0, count: 3 };
+    let adj = adjust(e.clone(), "Data", "Data", &edit);
+    assert_eq!(print(&adj), "'[My Book 2024.xlsx]Src'!B2:B4");
+    let renamed = rename_sheet(e.clone(), "Src", "Other");
+    assert_eq!(print(&renamed), "'[My Book 2024.xlsx]Src'!B2:B4");
 }

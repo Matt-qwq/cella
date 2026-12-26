@@ -1439,6 +1439,96 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// P5-B helper: a uniquely named directory created atomically with `create_dir` (which
+    /// fails if the path exists), so the caller owns exactly the directory it created and may
+    /// clean only that one. Retries with a fresh suffix; never deletes a pre-existing path.
+    fn p5b_unique_dir(tag: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::time::{SystemTime, UNIX_EPOCH};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        for _ in 0..100 {
+            let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+            let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("cella-{tag}-{}-{nanos}-{seq}", std::process::id()));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return dir,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("cannot create unique test dir {}: {e}", dir.display()),
+            }
+        }
+        panic!("could not create a unique test dir for {tag} after 100 tries");
+    }
+
+    /// P5-B: a save whose temporary file is blocked (here `<name>.sctmp` already exists as a
+    /// directory) fails without touching the workbook, and the blocking directory is never
+    /// removed — production must not delete a path it did not create as a file.
+    #[test]
+    fn failed_save_with_blocked_tmp_preserves_original_and_the_blocking_dir() {
+        let dir = p5b_unique_dir("save-blocked");
+        let target = dir.join("Book.xlsx");
+        let original = b"original-workbook-bytes";
+        std::fs::write(&target, original).unwrap();
+        let blocked_tmp = dir.join("Book.xlsx.sctmp");
+        std::fs::create_dir(&blocked_tmp).unwrap();
+        assert!(write_file(target.to_str().unwrap(), b"replacement-bytes").is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), original, "the original file is untouched");
+        assert!(blocked_tmp.is_dir(), "the blocking directory must survive the failed save");
+        let _ = std::fs::remove_dir_all(&dir); // `dir` is the one p5b_unique_dir created for this test
+    }
+
+    /// P5-B: with the containing directory read-only, the temporary file cannot be created and
+    /// the save fails leaving the original byte-identical and no temporary file behind. The
+    /// permission is probed first: where it is not enforced (e.g. running as root) the case is
+    /// reported as not covered instead of asserting on an environment the test cannot control.
+    #[cfg(unix)]
+    #[test]
+    fn failed_save_in_readonly_dir_preserves_original() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = p5b_unique_dir("save-rodir");
+        let target = dir.join("Book.xlsx");
+        let original = b"original-workbook-bytes";
+        std::fs::write(&target, original).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let probe = dir.join(".probe-write-check");
+        let enforced = std::fs::write(&probe, b"x").is_err();
+        let _ = std::fs::remove_file(&probe);
+        if !enforced {
+            eprintln!("read-only directory not enforced here; this case is not covered");
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755));
+            let _ = std::fs::remove_dir_all(&dir); // the directory p5b_unique_dir created above
+            return;
+        }
+        let result = write_file(target.to_str().unwrap(), b"replacement-bytes");
+        assert!(result.is_err(), "a save into a read-only directory must fail");
+        assert_eq!(std::fs::read(&target).unwrap(), original, "the original file is untouched");
+        assert!(!dir.join("Book.xlsx.sctmp").exists(), "no temporary file is left behind");
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755));
+        let _ = std::fs::remove_dir_all(&dir); // the directory p5b_unique_dir created above
+    }
+
+    /// P5-B: saving over a read-only file in a writable directory may legitimately succeed
+    /// (the rename replaces it) or fail; either way the file is never left partial, and no
+    /// temporary file remains. Recorded as an invariant, not a presupposed outcome.
+    #[cfg(unix)]
+    #[test]
+    fn save_over_readonly_file_never_leaves_partial_content() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = p5b_unique_dir("save-rofile");
+        let target = dir.join("Book.xlsx");
+        let original = b"original-workbook-bytes";
+        std::fs::write(&target, original).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let result = write_file(target.to_str().unwrap(), b"replacement-content-longer");
+        let now = std::fs::read(&target).unwrap();
+        match result {
+            Ok(()) => assert_eq!(now, b"replacement-content-longer", "a replaced file holds the new bytes whole"),
+            Err(_) => assert_eq!(now, original, "a refused save keeps the original whole"),
+        }
+        assert!(!dir.join("Book.xlsx.sctmp").exists(), "no temporary file is left behind");
+        let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644));
+        let _ = std::fs::remove_dir_all(&dir); // the directory p5b_unique_dir created above
+    }
+
     /// While a script runs (#2178), file reads and writes are refused whatever command or
     /// parameter asked for them; nesting and dropping the sandbox restore access.
 

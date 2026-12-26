@@ -12,6 +12,8 @@ fn sheet_prefix(s: &SheetSel) -> String {
     match s {
         SheetSel::Current => String::new(),
         SheetSel::Named(n) => format!("{}!", quote_sheet(n)),
+        SheetSel::External { book, sheet } => format!("{}!", quote_sheet(&format!("[{book}]{sheet}"))),
+        SheetSel::ExternalName { file, sheet } => format!("{}!", quote_sheet(&format!("[{file}]{sheet}"))),
         SheetSel::Span(a, b) => {
             let joined = format!("{a}:{b}");
             if needs_quotes(a) || needs_quotes(b) { format!("'{}'!", joined.replace('\'', "''")) } else { format!("{joined}!") }
@@ -108,6 +110,14 @@ fn push_range_a1(s: &mut String, r: &Reference, sep: &str, base: CellRef) {
         SheetSel::Current => {}
         SheetSel::Named(n) => {
             s.push_str(&quote_sheet(n));
+            s.push('!');
+        }
+        SheetSel::External { book, sheet } => {
+            s.push_str(&quote_sheet(&format!("[{book}]{sheet}")));
+            s.push('!');
+        }
+        SheetSel::ExternalName { file, sheet } => {
+            s.push_str(&quote_sheet(&format!("[{file}]{sheet}")));
             s.push('!');
         }
         sheet @ SheetSel::Span(_, _) => s.push_str(&sheet_prefix(sheet)),

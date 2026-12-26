@@ -271,6 +271,8 @@ fn precedents_at(
                 }
             }
         }
+        // An external reference reads no local cell: it is not a precedent.
+        SheetSel::External { .. } | SheetSel::ExternalName { .. } => {}
     };
     crate::walk::walk(e, &mut |x| {
         // One node of the budget per node visited. Past it the answer is conservative: the formula
@@ -340,6 +342,7 @@ fn precedents_at(
                                 sheets.extend(i.min(j)..=i.max(j));
                             }
                         }
+                        SheetSel::External { .. } | SheetSel::ExternalName { .. } => {}
                     }
                     for s in sheets {
                         if let Some(area) = crate::pivot::pivot_at(wb, s, at).and_then(|p| p.last_range) {

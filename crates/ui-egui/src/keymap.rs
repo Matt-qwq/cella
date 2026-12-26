@@ -170,6 +170,7 @@ pub fn lookup(key: Key, physical: Option<Key>, m: Modifiers, mac: bool) -> Optio
         F7 if plain && !s => Shortcut::Dialog("spelling", json!({})),
         F9 if plain && s => run("formulas.calculateSheet"),
         F10 if plain && s => Shortcut::ContextMenu,
+        Menu if plain => Shortcut::ContextMenu,
         F11 if plain && s => run("home.insertSheet"),
         F12 if cmd && s && !mac => Shortcut::Print,
         F12 if plain && !s => run("file.saveAs"),
@@ -236,9 +237,10 @@ pub(crate) fn dispatch(app: &mut SheetApp, ctx: &egui::Context, key: Key, physic
             app.grid.reveal_moving_end = m.shift;
         }
         Shortcut::Edit => app.begin_edit(None, false),
-        // The Menu key would land here too, but egui-winit drops `KeyCode::ContextMenu` before
-        // the app sees it (there is no `egui::Key` variant; see docs/ui-parity.md). Shift+F10 is
-        // the reachable pair.
+        // The Menu key lands here too: egui 0.38 maps winit's ContextMenu to `Key::Menu`, so
+        // it reaches this same dispatch as Shift+F10 — and only from here, i.e. only when the
+        // grid owns the keyboard (grid::keyboard returns early while editing, while a dialog
+        // is open, or while another widget owns focus), so editors and dialogs keep their keys.
         Shortcut::ContextMenu => {
             app.grid.menu_nav = None;
             // A selected chart, picture, shape or slicer opens its own menu (delete, select data,
@@ -248,9 +250,14 @@ pub(crate) fn dispatch(app: &mut SheetApp, ctx: &egui::Context, key: Key, physic
                     let r = crate::chartview::anchor_rect(geo, sh, &anchor);
                     app.grid.object_menu = Some((geo.mirror_pos(r.left_bottom()), kind, id));
                     app.grid.context_menu = None;
+                    app.grid.menu_cell = None;
                 }
                 None => {
                     app.grid.context_menu = Some(geo.cell_rect(sh, active).center());
+                    // The keyboard menu acts on the active cell, exactly as the right-click menu
+                    // acts on the clicked cell: record it so placement, Refresh Query and the
+                    // menu's later dismissal all keep the same target.
+                    app.grid.menu_cell = Some(active);
                     app.grid.object_menu = None;
                 }
             }
@@ -326,6 +333,42 @@ mod tests {
         // The selected chart: its own menu, and no cell menu under it.
         app.selected_chart = Some(id);
         assert!(dispatch(&mut app, &ctx, Key::F10, None, Modifiers::SHIFT, &geo, sh));
+        let (_, kind, got) = app.grid.object_menu.expect("the chart's menu opened");
+        assert_eq!((kind, got), ("chart", id));
+        assert!(app.grid.context_menu.is_none());
+    }
+
+    /// The Menu key carries the same meaning as Shift+F10 (Excel, Windows): plain or
+    /// shifted it opens the cell's menu, on a selected object that object's menu.
+    /// Ctrl/Cmd/Alt+Menu is not the context-menu shortcut.
+    #[test]
+    fn menu_key_opens_the_same_menus_as_shift_f10() {
+        use super::lookup;
+        use crate::keymap::Shortcut;
+        assert!(matches!(lookup(Key::Menu, None, Modifiers::NONE, false), Some(Shortcut::ContextMenu)));
+        assert!(matches!(lookup(Key::Menu, None, Modifiers::SHIFT, false), Some(Shortcut::ContextMenu)));
+        assert!(matches!(lookup(Key::Menu, Some(Key::Menu), Modifiers::NONE, false), Some(Shortcut::ContextMenu)));
+        assert!(lookup(Key::Menu, None, egui::Modifiers { ctrl: true, ..Default::default() }, false).is_none());
+
+        let mut session = cella_engine::Session::default();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.run("cell.set", json!({"cell": "A1", "input": "Data"})).unwrap();
+        let chart = app.run("insert.chart", json!({"type": "column", "at": "D2", "width": 300, "height": 200})).unwrap();
+        let id = chart["chart"].as_u64().unwrap() as u32;
+        let ctx = egui::Context::default();
+        let wb = app.session.active().unwrap().wb.clone();
+        let sh = wb.sheet(0).unwrap();
+        let geo = Geo::new(sh, Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0)), vec2(0.0, 0.0));
+
+        app.selected_chart = None;
+        assert!(dispatch(&mut app, &ctx, Key::Menu, None, Modifiers::NONE, &geo, sh));
+        assert!(app.grid.context_menu.is_some());
+        assert!(app.grid.object_menu.is_none());
+        app.grid.context_menu = None;
+
+        app.selected_chart = Some(id);
+        assert!(dispatch(&mut app, &ctx, Key::Menu, None, Modifiers::NONE, &geo, sh));
         let (_, kind, got) = app.grid.object_menu.expect("the chart's menu opened");
         assert_eq!((kind, got), ("chart", id));
         assert!(app.grid.context_menu.is_none());

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use cella_core::DateSystem;
+use cella_core::{CellRef, DateSystem, Value};
 use cella_formula::Expr;
 use serde::{Deserialize, Serialize};
 
@@ -38,6 +38,25 @@ pub enum ShowObjects {
 /// The values are modelled so an open + save keeps them — a workbook Excel saved with the tabs
 /// hidden must not come back with them shown and the settings gone — and the View commands
 /// (`view.showSheetTabs`, `view.showHorizontalScrollBar`, `view.showVerticalScrollBar`) set them.
+/// One linked workbook's cached results (`xl/externalLinks/externalLinkN.xml`'s
+/// `sheetDataSet`), keyed by the position in the workbook's external references: book 1 is
+/// what `[1]` names. `target` is the relationship target as read (a path); it is archived
+/// only — never opened, never serialized, never written to a warning.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExternalBook {
+    #[serde(skip)]
+    pub target: String,
+    pub sheets: Vec<ExternalSheet>,
+}
+
+/// One sheet of an [`ExternalBook`]'s cached data. `cells` is sorted by address so lookups
+/// binary-search it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExternalSheet {
+    pub name: String,
+    pub cells: Vec<(CellRef, Value)>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkbookView {
     #[serde(default = "yes")]
@@ -257,6 +276,14 @@ pub struct Workbook {
     /// answer goes. Refreshing one re-reads the sheets and rewrites the result.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sql_queries: Vec<crate::sql::SqlQuery>,
+    /// External workbooks' cached results (`xl/externalLinks/*` sheetDataSet), in
+    /// `<externalReferences>` order: entry 0 is what `[1]` names. This is the offline
+    /// resolution source for external references — the target file is never opened. The
+    /// parts themselves still round-trip byte for byte through `preserved`; this table is
+    /// what evaluation reads. Empty placeholders keep their position when a book's part is
+    /// missing or damaged, so later books are never renumbered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_books: Vec<ExternalBook>,
     /// Unmodelled file content kept for saving (package root and workbook level). Not in JSON.
     #[serde(skip)]
     pub preserved: Option<Arc<crate::preserved::Preserved>>,
@@ -281,6 +308,38 @@ pub struct Workbook {
     /// fills and writes this; nothing else sees it, and it is not in XLSX.
     #[serde(skip)]
     pub json_envelope: crate::JsonKept,
+}
+
+impl Workbook {
+    /// The cached value an external reference resolves to offline: book `book` (1-based, in
+    /// `<externalReferences>` order), sheet by case-insensitive name, by address. An error
+    /// cached in the book is a value like any other; `None` means the book has no entry for
+    /// the cell at all (missing is not blank).
+    pub fn external_value(&self, book: u32, sheet: &str, cell: CellRef) -> Option<Value> {
+        let book = self.external_books.get(book.checked_sub(1)? as usize)?;
+        let sheet = book.sheets.iter().find(|s| s.name.eq_ignore_ascii_case(sheet))?;
+        let key = (cell.row, cell.col);
+        sheet.cells.binary_search_by_key(&key, |&(c, _)| (c.row, c.col)).ok().map(|i| sheet.cells[i].1.clone())
+    }
+
+    /// The 1-based number of the linked book a file-named reference (`'[Book.xlsx]Sheet'!A1`)
+    /// binds to: the archived target's file name (directory parts stripped from both sides)
+    /// matches case-insensitively, and exactly one book matches. `None` when no book matches
+    /// or several do — an ambiguous name is never guessed.
+    pub fn external_book_for_file(&self, file: &str) -> Option<u32> {
+        let want = file_basename(file);
+        let mut hits =
+            self.external_books.iter().enumerate().filter(|(_, b)| !b.target.is_empty() && file_basename(&b.target).eq_ignore_ascii_case(want));
+        match (hits.next(), hits.next()) {
+            (Some((i, _)), None) => u32::try_from(i + 1).ok(),
+            _ => None,
+        }
+    }
+}
+
+/// The last path segment of a file name or target spelling (`/` and `\` both separate).
+pub(crate) fn file_basename(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
 fn is_all(s: &ShowObjects) -> bool {
@@ -318,6 +377,7 @@ impl Workbook {
             model: crate::DataModel::default(),
             queries: Vec::new(),
             sql_queries: Vec::new(),
+            external_books: vec![],
             preserved: None,
             source_dir: None,
             source_path: None,
@@ -570,6 +630,21 @@ mod tests {
         assert!(!Workbook::is_private_name("_sc"));
         assert!(!Workbook::is_private_name("_gc"));
         assert!(!Workbook::is_private_name("Score"));
+    }
+
+    #[test]
+    fn external_book_for_file_matches_unique_basename_only() {
+        let book = |target: &str| ExternalBook { target: target.into(), sheets: vec![] };
+        let mut wb = Workbook::new();
+        assert_eq!(wb.external_book_for_file("Book.xlsx"), None);
+        wb.external_books = vec![book("file:///C:/data/Book.xlsx"), book("")];
+        assert_eq!(wb.external_book_for_file("Book.xlsx"), Some(1));
+        assert_eq!(wb.external_book_for_file("book.XLSX"), Some(1), "case-insensitive");
+        assert_eq!(wb.external_book_for_file("C:\\data\\BOOK.xlsx"), Some(1), "directory parts stripped");
+        assert_eq!(wb.external_book_for_file("Other.xlsx"), None);
+        // Two books with the same file name: ambiguous, never guessed.
+        wb.external_books.push(book("file:///D:/elsewhere/book.xlsx"));
+        assert_eq!(wb.external_book_for_file("Book.xlsx"), None);
     }
 
     #[test]

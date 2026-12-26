@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use cella_core::{CellRef, RangeRef, Value, sort_compare};
+use cella_core::{CellRef, RangeRef, Value, col_to_letters, sort_compare};
 use cella_model::*;
 use serde_json::{Value as Json, json};
 
@@ -14,10 +14,24 @@ use crate::selection::current_region;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!("data.sortAscending", "Sort A to Z", ["Data", "Sort & Filter"], None, "{range?, column?: \"B\"}", has_doc, |s, p| quick_sort(
-            s, p, true
-        )),
-        cmd!("data.sortDescending", "Sort Z to A", ["Data", "Sort & Filter"], None, "{range?, column?}", has_doc, |s, p| quick_sort(s, p, false)),
+        cmd!(
+            "data.sortAscending",
+            "Sort A to Z",
+            ["Data", "Sort & Filter"],
+            None,
+            "{range?, column?: \"B\", warnPartial?: bool (interactive only: ask before sorting part of the surrounding data)}",
+            has_doc,
+            |s, p| quick_sort(s, p, true)
+        ),
+        cmd!(
+            "data.sortDescending",
+            "Sort Z to A",
+            ["Data", "Sort & Filter"],
+            None,
+            "{range?, column?, warnPartial?: bool (interactive only: ask before sorting part of the surrounding data)}",
+            has_doc,
+            |s, p| quick_sort(s, p, false)
+        ),
         cmd!(
             "data.sortByColor",
             "Sort by Color",
@@ -32,7 +46,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Sort…",
             ["Data", "Sort & Filter"],
             None,
-            "{range?, header?: bool, keys: [{column: \"B\", order: asc|desc, by?: values|cellColor|fontColor, customList?: [..]}], orientation?: rows|columns, matchCase?}",
+            "{range?, header?: bool, keys: [{column: \"B\", order: asc|desc, by?: values|cellColor|fontColor, customList?: [..]}], orientation?: rows|columns, matchCase?, warnPartial?: bool (interactive only: ask before sorting part of the surrounding data)}",
             has_doc,
             sort
         ),
@@ -50,7 +64,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Filter Column",
             [],
             None,
-            "{column: \"B\" (or 0-based offset), values?: [..], blanks?: bool, custom?: {op: \">\", value: \"10\", op2?, value2?, and?}, top?: {count, bottom?, percent?}, aboveAverage?: bool, clear?: bool}",
+            "{range?: \"A1:B3\" (a filter-button table's header-to-data range, for its first filter), column: \"B\" (or 0-based offset), values?: [..], blanks?: bool, custom?: {op: \">\", value: \"10\", op2?, value2?, and?}, top?: {count, bottom?, percent?}, aboveAverage?: bool, clear?: bool}",
             has_doc,
             filter_by
         ),
@@ -66,6 +80,15 @@ pub fn specs() -> Vec<CommandSpec> {
             remove_duplicates
         ),
         cmd!(
+            query "data.checkDuplicates",
+            "Check Duplicates",
+            [],
+            None,
+            "{range?, columns?: [\"A\",\"C\"], header?: bool} → {duplicates, remaining, rows, truncated, header, range} (checks only, changes nothing)",
+            has_doc,
+            check_duplicates
+        ),
+        cmd!(
             "data.textToColumns",
             "Text to Columns",
             ["Data", "Data Tools"],
@@ -79,7 +102,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Data Validation…",
             ["Data", "Data Tools"],
             None,
-            "{range?, type: any|whole|decimal|list|date|time|textLength|custom, operator?: between|notBetween|equal|notEqual|greater|less|greaterOrEqual|lessOrEqual, formula1, formula2?, ignoreBlank?, dropdown?, inputTitle?, inputMessage?, errorStyle?: stop|warning|information, errorTitle?, errorMessage?, clear?: bool}",
+            "{range?, type: any|whole|decimal|list|date|time|textLength|custom, operator?: between|notBetween|equal|notEqual|greater|less|greaterOrEqual|lessOrEqual, formula1, formula2?, ignoreBlank?, dropdown?, showInput?, showError?, inputTitle?, inputMessage?, errorStyle?: stop|warning|information, errorTitle?, errorMessage?, clear?: bool}",
             has_doc,
             validation
         ),
@@ -261,9 +284,103 @@ fn sort_target(s: &Session, p: &Json) -> Result<(usize, RangeRef)> {
     Ok((sheet, data_range(s, p)?))
 }
 
+/// Whether `outer` covers every cell of `inner`.
+fn range_covers(outer: RangeRef, inner: RangeRef) -> bool {
+    outer.start.row <= inner.start.row && outer.start.col <= inner.start.col && inner.end.row <= outer.end.row && inner.end.col <= outer.end.col
+}
+
+/// The distinct contiguous data regions touching the selection, found from its start, its
+/// active cell and its end. Each is one `current_region` growth, which walks only the lines
+/// next to the growing region — linear in the region's lines, never a sheet-wide cell scan:
+/// a blank seed far from data stops at its first empty neighbour. A seed that grows nowhere
+/// (a lone blank cell) is not a data region, and neither is a region the growth reached
+/// without touching the selection.
+fn data_regions_touching(sh: &Sheet, sel: RangeRef, active: CellRef) -> Vec<RangeRef> {
+    let mut regions: Vec<RangeRef> = Vec::new();
+    for seed in [sel.start, active, sel.end] {
+        let region = current_region(sh, seed);
+        let touches =
+            region.start.row <= sel.end.row && region.end.row >= sel.start.row && region.start.col <= sel.end.col && region.end.col >= sel.start.col;
+        let has_data = !region.is_single() || sh.cell(seed).is_some_and(|x| !x.value.is_empty() || x.formula.is_some()) || sh.spilled(seed).is_some();
+        if touches && has_data && !regions.contains(&region) {
+            regions.push(region);
+        }
+    }
+    regions
+}
+
+/// The selection, the area it would expand to, and whether that area spans several data
+/// blocks, when an interactive sort (`warnPartial`) was asked for on only part of the
+/// surrounding data. `None` — sort as asked, no question — for every case that is not
+/// that: programmatic calls (no `warnPartial`), an explicit `range` (the filter menu and
+/// every confirm re-run name theirs), a single active cell (already the whole region),
+/// the whole region or filter range already selected, a multi-area selection, a selection
+/// reaching past every region it touches without entering a second one, and a table
+/// (whose sort range is the table's, selection or not). The filter range bounds the
+/// expansion when the selection sits inside it, so filter sorting expands to the filter,
+/// never past it. A selection crossing a blank line into a second block asks too, with
+/// the bounding range over every touched block as the expansion: sorting it unasked
+/// would pull rows out of the second block into the first block's sort.
+fn partial_sort_scope(s: &Session, p: &Json, sheet: usize) -> Option<(RangeRef, RangeRef, bool)> {
+    if bool_param(p, "warnPartial") != Some(true) || p.get("range").is_some() {
+        return None;
+    }
+    let d = s.doc().ok()?;
+    if sheet != d.wb.active_sheet {
+        return None;
+    }
+    let sh = d.wb.sheet(sheet)?;
+    let sel = d.selection.current();
+    if d.selection.ranges.len() != 1 || sel.is_single() || sh.table_at(d.selection.active).is_some() {
+        return None;
+    }
+    if let Some(af) = &sh.autofilter
+        && range_covers(af.range, sel)
+    {
+        return (af.range != sel).then_some((sel, af.range, false));
+    }
+    let regions = data_regions_touching(sh, sel, d.selection.active);
+    if let Some(one) = regions.iter().find(|r| range_covers(**r, sel)) {
+        return (*one != sel).then_some((sel, *one, false));
+    }
+    if regions.len() >= 2 {
+        let mut expanded = sel;
+        for r in &regions {
+            expanded = expanded.union(r);
+        }
+        return Some((sel, expanded, true));
+    }
+    None
+}
+
+/// Queues the Sort Warning instead of sorting: the pending command (with its key column or
+/// levels intact, `warnPartial` removed so the confirm re-run cannot ask twice) plus the
+/// selection and the surrounding area it may expand to. Nothing is modified; cancelling the
+/// dialog is the whole answer. A headless caller queues this into the void and sorts
+/// nothing — which is why only the interactive UI sets `warnPartial`; programmatic calls
+/// sort the selection they named (see [`partial_sort_scope`]).
+fn warn_partial_sort(s: &mut Session, command: &str, pending: Json, sel: RangeRef, expanded: RangeRef, multi_block: bool) -> Result<Json> {
+    s.ui_requests.push(crate::UiRequest::Dialog(
+        "sortWarning".into(),
+        json!({
+            "command": command,
+            "pending": pending,
+            "selectionRange": sel.a1(),
+            "expandedRange": expanded.a1(),
+            "multiBlock": multi_block,
+            "expand": true,
+        }),
+    ));
+    Ok(json!({"needsConfirmation": true, "selectionRange": sel.a1(), "expandedRange": expanded.a1(), "multiBlock": multi_block}))
+}
+
 fn quick_sort(s: &mut Session, p: &Json, asc: bool) -> Result<Json> {
     let (sheet, r) = sort_target(s, p)?;
     let col = col_param(p.get("column"), r.start.col).unwrap_or(s.doc()?.selection.active.col).clamp(r.start.col, r.end.col);
+    if let Some((sel, expanded, multi_block)) = partial_sort_scope(s, p, sheet) {
+        let command = if asc { "data.sortAscending" } else { "data.sortDescending" };
+        return warn_partial_sort(s, command, json!({"column": col_to_letters(col)}), sel, expanded, multi_block);
+    }
     let d = s.doc()?;
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
     let header = guess_header(&d.wb, sh, r);
@@ -360,11 +477,26 @@ fn sort(s: &mut Session, p: &Json) -> Result<Json> {
         });
     }
     if keys.is_empty() {
+        // Custom Sort from a menu: on only part of the surrounding data the warning comes
+        // first; its confirm re-run names the chosen range and lands here again, opening
+        // the Sort dialog on that range (header guessed for the chosen range).
+        if let Some((sel, expanded, multi_block)) = partial_sort_scope(s, p, sheet) {
+            return warn_partial_sort(s, "data.sort", json!({}), sel, expanded, multi_block);
+        }
         s.ui_requests.push(crate::UiRequest::Dialog("sort".into(), json!({"range": r.a1(), "header": header})));
         return ok();
     }
     if keys.len() > 64 {
         return Err(bad("data.sort", "too many sort levels (64 max)"));
+    }
+    if let Some((sel, expanded, multi_block)) = partial_sort_scope(s, p, sheet) {
+        // The levels (and header/orientation flags) ride along untouched; the confirm
+        // re-runs this command with the chosen range added.
+        let mut pending = p.clone();
+        if let Some(o) = pending.as_object_mut() {
+            o.remove("warnPartial");
+        }
+        return warn_partial_sort(s, "data.sort", pending, sel, expanded, multi_block);
     }
     do_sort(s, sheet, r, header, keys, by_cols, case)
 }
@@ -663,6 +795,18 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
                 .filter_map(|(src_i, dst_i, k)| sh.hyperlinks.get(&line(src_i, k)).map(|h| (line(dst_i, k), h.clone())))
                 .collect()
         };
+        // Rich-text runs hang off a cell exactly like notes and links do: collect them the same
+        // way (the Arc clone is a refcount bump, not a copy of the segments).
+        let richs: Vec<(CellRef, std::sync::Arc<[cella_model::RichRun]>)> = if sh.rich_texts.is_empty() {
+            Vec::new()
+        } else {
+            order
+                .iter()
+                .enumerate()
+                .flat_map(|(dst_i, &src_i)| lanes.iter().map(move |&k| (src_i, dst_i as u32, k)))
+                .filter_map(|(src_i, dst_i, k)| sh.rich_texts.get(&line(src_i, k)).map(|rich| (line(dst_i, k), rich.clone())))
+                .collect()
+        };
         SortProfile::mark(&mut profile, "gather_notes_links");
         // Reordering is the inverse of `order`: `dst_of[src] = dst`.
         let dst_of: Vec<u32> = {
@@ -937,6 +1081,8 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
             // above, from the line it moves with) and the collected ones are put back.
             shm.cell_pictures.retain(|c, _| !body.contains(*c));
             shm.cell_pictures.extend(pictures);
+            shm.rich_texts.retain(|c, _| !body.contains(*c));
+            shm.rich_texts.extend(richs);
             for (i, h) in heights.into_iter().enumerate() {
                 let row = body.start.row + i as u32;
                 match h {
@@ -1120,9 +1266,12 @@ fn toggle_filter(s: &mut Session, p: &Json) -> Result<Json> {
     install_filter(s, p)
 }
 
-/// Turn a sheet AutoFilter on over `p.range`, or over the data range of the selection.
-fn install_filter(s: &mut Session, p: &Json) -> Result<Json> {
-    let (sheet, mut r) = data_target(s, p, "data.filter")?;
+/// The sheet, AutoFilter range and table a filter install would use: `p.range`, or the selection's
+/// data when no range is named. A range over a table becomes the table's own filter range (header
+/// row through the last data row, without the totals row): the file has nowhere to put a sheet
+/// AutoFilter over a table, and the table part carries the criteria.
+fn filter_plan(s: &Session, p: &Json, cmd: &str) -> Result<(usize, RangeRef, Option<String>)> {
+    let (sheet, mut r) = data_target(s, p, cmd)?;
     // A selected header row filters the data below it (#201).
     if p.get("range").is_none() && r.height() == 1 {
         let d = s.doc()?;
@@ -1132,21 +1281,22 @@ fn install_filter(s: &mut Session, p: &Json) -> Result<Json> {
             r = RangeRef::new(r.start, CellRef::new(below, r.end.col));
         }
     }
-    // A sheet AutoFilter may not overlap a table (the file has nowhere to put it), so a filter
-    // over a table becomes the table's own filter range: header row through the last data row,
-    // without the totals row. The table part carries the criteria, and the header gets its
-    // dropdown back.
-    let table = s
-        .doc()?
-        .wb
-        .sheet(sheet)
-        .and_then(|sh| sh.tables.iter().find(|t| t.header_row && t.range.intersects(&r)).map(|t| (t.name.clone(), t.filter_range())));
+    let table = {
+        let d = s.doc()?;
+        d.wb.sheet(sheet).and_then(|sh| sh.tables.iter().find(|t| t.header_row && t.range.intersects(&r)).map(|t| (t.name.clone(), t.filter_range())))
+    };
     if let Some((_, tr)) = &table {
         r = *tr;
     }
+    Ok((sheet, r, table.map(|(name, _)| name)))
+}
+
+/// Turn a sheet AutoFilter on over `p.range`, or over the data range of the selection.
+fn install_filter(s: &mut Session, p: &Json) -> Result<Json> {
+    let (sheet, r, table) = filter_plan(s, p, "data.filter")?;
     edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;
-        if let Some((name, _)) = &table
+        if let Some(name) = &table
             && let Some(t) = sh.tables.iter_mut().find(|t| t.name == *name)
         {
             t.filter_button = true;
@@ -1156,16 +1306,47 @@ fn install_filter(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
+/// `data.filterBy`'s optional range on the active sheet: an A1 range, optionally prefixed with
+/// that same sheet's name.
+fn filter_by_range(s: &Session, sheet: usize, p: &Json) -> Result<RangeRef> {
+    let text = str_param(p, "range").ok_or_else(|| bad("data.filterBy", "`range` must be an A1 range"))?;
+    let (name, body) = split_sheet(text);
+    if let Some(name) = name
+        && s.doc()?.wb.sheet_index(&name) != Some(sheet)
+    {
+        return Err(bad("data.filterBy", format!("`{text}` names a sheet other than the active one")));
+    }
+    RangeRef::parse(body).ok_or_else(|| bad("data.filterBy", format!("not a range: `{text}`")))
+}
+
 fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = s.doc()?.wb.active_sheet;
     super::refuse_unless_allowed(s, sheet, "Filtering", |p| p.autofilter)?;
-    let Some(sh) = s.doc()?.wb.sheet(sheet) else { return Err(EngineError::NoDocument) };
-    let af = match &sh.autofilter {
-        Some(a) => a.clone(),
-        None => {
-            install_filter(s, &json!({}))?;
-            s.doc()?.wb.sheet(sheet).and_then(|sh| sh.autofilter.clone()).ok_or_else(|| EngineError::Other("no filter".into()))?
+    let explicit = if p.get("range").is_some() { Some(filter_by_range(s, sheet, p)?) } else { None };
+    let existing = s.doc()?.wb.sheet(sheet).and_then(|sh| sh.autofilter.clone());
+    let (af, install, table) = if let Some(af) = existing {
+        if let Some(range) = explicit
+            && range != af.range
+        {
+            return Err(bad("data.filterBy", "`range` does not match the sheet's AutoFilter"));
         }
+        (af, false, None)
+    } else if let Some(range) = explicit {
+        let table = {
+            let d = s.doc()?;
+            let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
+            sh.tables.iter().find(|t| t.filter_button && t.header_row && t.filter_range() == range).map(|t| (t.name.clone(), t.filter.is_empty()))
+        };
+        let Some((name, local_empty)) = table else {
+            return Err(bad("data.filterBy", "`range` does not match a table's filter range"));
+        };
+        if !local_empty {
+            return Err(bad("data.filterBy", format!("the table `{name}` already carries a filter")));
+        }
+        (AutoFilter { range, criteria: Vec::new() }, true, Some(name))
+    } else {
+        let (_, range, table) = filter_plan(s, &json!({}), "data.filter")?;
+        (AutoFilter { range, criteria: Vec::new() }, true, table)
     };
     let col = match col_param(p.get("column"), af.range.start.col) {
         Some(c) => c,
@@ -1203,6 +1384,14 @@ fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
     };
     edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;
+        if install {
+            if let Some(name) = &table
+                && let Some(t) = sh.tables.iter_mut().find(|t| t.name == *name)
+            {
+                t.filter_button = true;
+            }
+            sh.autofilter = Some(af.clone());
+        }
         if let Some(a) = sh.autofilter.as_mut() {
             a.criteria.retain(|(o, _)| *o != off);
             if let Some(c) = crit.clone() {
@@ -1345,8 +1534,23 @@ fn sort_key(v: &Value) -> (u8, i64, String) {
 
 // ---------------------------------------------------------------- tools
 
-fn remove_duplicates(s: &mut Session, p: &Json) -> Result<Json> {
-    let (sheet, r) = data_target(s, p, "data.removeDuplicates")?;
+/// What a duplicate scan of one area finds, without touching it: the first row of each key
+/// (`keep`) and every later row repeating one (`duplicate_rows`), over the data rows of the
+/// trimmed range starting at `start`.
+struct DuplicateScan {
+    sheet: usize,
+    range: RangeRef,
+    start: u32,
+    header: bool,
+    keep: Vec<u32>,
+    duplicate_rows: Vec<u32>,
+}
+
+/// The scan checking and removing share — same range trimming, header guess, column validation
+/// and shown-text comparison — so "there are N duplicates" and removing them can never disagree.
+/// Read-only: it edits nothing, so it pushes no undo step and changes no value or format.
+fn scan_duplicates(s: &Session, p: &Json, cmd: &str) -> Result<DuplicateScan> {
+    let (sheet, r) = data_target(s, p, cmd)?;
     let d = s.doc()?;
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
     // Rows and columns past the data are blank: only the part with data is compared (whole
@@ -1363,40 +1567,76 @@ fn remove_duplicates(s: &mut Session, p: &Json) -> Result<Json> {
     // other row would be deleted as a duplicate. A column outside the range compares data the
     // user didn't select. Excel refuses both.
     if cols.is_empty() || cols.iter().any(|c| !(r.start.col..=r.end.col).contains(c)) {
-        return Err(bad("data.removeDuplicates", "`columns` must name at least one column of the range"));
+        return Err(bad(cmd, "`columns` must name at least one column of the range"));
     }
     let start = r.start.row + header as u32;
-    let mut removed = 0;
+    let mut seen = std::collections::HashSet::new();
+    let mut keep: Vec<u32> = Vec::new();
+    let mut duplicate_rows: Vec<u32> = Vec::new();
+    // Cells are compared by the text they show, as in Excel: the same date in two formats
+    // isn't a duplicate, while 1.01 and 1.02 shown as 1.0 are. A selection usually holds a
+    // handful of styles, so the number format is parsed once a style instead of once a cell
+    // (the global format cache still took a lock and cloned it for every one of 10M cells).
+    let date_system = d.wb.date_system;
+    let mut formats: std::collections::HashMap<StyleId, cella_numfmt::NumberFormat> = std::collections::HashMap::new();
+    let mut shown = |c: CellRef| {
+        let style = sh.style_id(c);
+        let fmt = formats.entry(style).or_insert_with(|| crate::display::number_format(d.wb.styles.get(style).num_fmt.as_str()));
+        cella_numfmt::format_value(&sh.value(c), fmt, date_system).text
+    };
+    for row in start..=r.end.row {
+        let key: Vec<String> = cols.iter().map(|c| shown(CellRef::new(row, *c)).to_lowercase()).collect();
+        if seen.insert(key) {
+            keep.push(row);
+        } else {
+            duplicate_rows.push(row);
+        }
+    }
+    Ok(DuplicateScan { sheet, range: r, start, header, keep, duplicate_rows })
+}
+
+/// How many duplicate rows an area holds and where they are, changing nothing. This is the safe
+/// main operation the Remove Duplicates dialog offers first; removal stays a separate command
+/// the dialog reaches only through its explicit confirm.
+fn check_duplicates(s: &mut Session, p: &Json) -> Result<Json> {
+    let scan = scan_duplicates(s, p, "data.checkDuplicates")?;
+    // The count is exact; the row list is capped so a whole-column check cannot build a
+    // million-entry answer. `truncated` says the list stops at the cap.
+    const MAX_LISTED_ROWS: usize = 100;
+    let listed: Vec<String> = scan.duplicate_rows.iter().take(MAX_LISTED_ROWS).map(|row| CellRef::new(*row, scan.range.start.col).a1()).collect();
+    Ok(json!({
+        "duplicates": scan.duplicate_rows.len(),
+        "remaining": scan.keep.len(),
+        "rows": listed,
+        "truncated": scan.duplicate_rows.len() > MAX_LISTED_ROWS,
+        "header": scan.header,
+        "range": scan.range.a1(),
+    }))
+}
+
+fn remove_duplicates(s: &mut Session, p: &Json) -> Result<Json> {
+    let scan = scan_duplicates(s, p, "data.removeDuplicates")?;
+    let removed = scan.duplicate_rows.len();
+    let remaining = scan.keep.len();
+    let DuplicateScan { sheet, range: r, start, keep, .. } = scan;
     edit(s, |cx| {
         cx.materialise_bands(sheet);
         let Some(sh) = cx.wb.sheet(sheet) else { return Ok(()) };
-        let mut seen = std::collections::HashSet::new();
-        let mut keep: Vec<u32> = Vec::new();
-        // Cells are compared by the text they show, as in Excel: the same date in two formats
-        // isn't a duplicate, while 1.01 and 1.02 shown as 1.0 are. A selection usually holds a
-        // handful of styles, so the number format is parsed once a style instead of once a cell
-        // (the global format cache still took a lock and cloned it for every one of 10M cells).
-        let date_system = cx.wb.date_system;
-        let mut formats: std::collections::HashMap<StyleId, cella_numfmt::NumberFormat> = std::collections::HashMap::new();
-        let mut shown = |c: CellRef| {
-            let style = sh.style_id(c);
-            let fmt = formats.entry(style).or_insert_with(|| crate::display::number_format(cx.wb.styles.get(style).num_fmt.as_str()));
-            cella_numfmt::format_value(&sh.value(c), fmt, date_system).text
-        };
-        for row in start..=r.end.row {
-            let key: Vec<String> = cols.iter().map(|c| shown(CellRef::new(row, *c)).to_lowercase()).collect();
-            if seen.insert(key) {
-                keep.push(row);
-            } else {
-                removed += 1;
-            }
-        }
         let pictures: Vec<_> = keep
             .iter()
             .enumerate()
             .flat_map(|(i, row)| {
                 (r.start.col..=r.end.col)
                     .filter_map(move |col| sh.cell_pictures.get(&CellRef::new(*row, col)).map(|p| (CellRef::new(start + i as u32, col), p.clone())))
+            })
+            .collect();
+        let richs: Vec<_> = keep
+            .iter()
+            .enumerate()
+            .flat_map(|(i, row)| {
+                (r.start.col..=r.end.col).filter_map(move |col| {
+                    sh.rich_texts.get(&CellRef::new(*row, col)).map(|rich| (CellRef::new(start + i as u32, col), rich.clone()))
+                })
             })
             .collect();
         // Rows a filter keeps are compacted to `start + i`, so the notes and hyperlinks that
@@ -1477,6 +1717,7 @@ fn remove_duplicates(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         shm.cell_pictures.extend(pictures);
+        shm.rich_texts.extend(richs);
         for (at, cm) in notes {
             shm.comments.insert(at, cm);
         }
@@ -1490,7 +1731,6 @@ fn remove_duplicates(s: &mut Session, p: &Json) -> Result<Json> {
         cx.structural |= !moved_arrays.is_empty();
         Ok(())
     })?;
-    let remaining = (r.end.row + 1 - start) as usize - removed;
     Ok(json!({"removed": removed, "remaining": remaining}))
 }
 
@@ -1768,11 +2008,11 @@ fn validation(s: &mut Session, p: &Json) -> Result<Json> {
         in_cell_dropdown: bool_param(p, "dropdown").unwrap_or(true),
         input_title: str_param(p, "inputTitle").unwrap_or("").into(),
         input_message: str_param(p, "inputMessage").unwrap_or("").into(),
-        show_input: true,
+        show_input: if kind == ValidationKind::List { bool_param(p, "showInput").unwrap_or(true) } else { true },
         error_title: str_param(p, "errorTitle").unwrap_or("").into(),
         error_message: str_param(p, "errorMessage").unwrap_or("").into(),
         error_style,
-        show_error: true,
+        show_error: if kind == ValidationKind::List { bool_param(p, "showError").unwrap_or(true) } else { true },
     };
     edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;
@@ -2232,6 +2472,192 @@ mod tests {
         assert!(crate::cmd::check_bulk(crate::cmd::MAX_BULK_CELLS).is_ok());
         let err = crate::cmd::check_bulk(crate::cmd::MAX_BULK_CELLS + 1).expect_err("one cell over the limit");
         assert!(err.to_string().contains("too large"), "{err}");
+    }
+
+    /// A header plus three rows, with only the middle two rows selected: sorting that
+    /// selection alone would split the surrounding list. Pairs stay (name, score) so a
+    /// row that travelled whole is visible in every assertion below.
+    fn partial_sort_session() -> Session {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["Name", "Score"], ["c", 3], ["a", 1], ["b", 2]]})).unwrap();
+        s.execute("selection.set", json!({"range": "A2:B3"})).unwrap();
+        s
+    }
+
+    fn sort_pairs(s: &Session) -> Vec<(Value, Value)> {
+        let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+        (0..4).map(|r| (sh.value(CellRef::new(r, 0)), sh.value(CellRef::new(r, 1)))).collect()
+    }
+
+    fn sort_warning_params(s: &Session) -> Option<Json> {
+        s.ui_requests.iter().find_map(|r| match r {
+            crate::UiRequest::Dialog(name, p) if name == "sortWarning" => Some(p.clone()),
+            _ => None,
+        })
+    }
+
+    fn original_pairs() -> Vec<(Value, Value)> {
+        vec![
+            (Value::from("Name"), Value::from("Score")),
+            (Value::from("c"), Value::Number(3.0)),
+            (Value::from("a"), Value::Number(1.0)),
+            (Value::from("b"), Value::Number(2.0)),
+        ]
+    }
+
+    #[test]
+    fn sort_partial_selection_warns_before_quick_sort() {
+        let mut s = partial_sort_session();
+        let r = s.execute("data.sortAscending", json!({"warnPartial": true, "column": "A"})).unwrap();
+        assert_eq!(r["needsConfirmation"], json!(true), "the caller is told a question is pending: {r}");
+        let p = sort_warning_params(&s).expect("a sortWarning is queued instead of sorting");
+        assert_eq!(p["command"], json!("data.sortAscending"));
+        assert_eq!(p["selectionRange"], json!("A2:B3"));
+        assert_eq!(p["expandedRange"], json!("A1:B4"), "expansion is the surrounding region");
+        assert_eq!(p["pending"]["column"], json!("A"), "the key column survives the question");
+        assert_eq!(p["expand"], json!(true), "expanding is the default choice");
+        assert_eq!(sort_pairs(&s), original_pairs(), "nothing is sorted before the answer");
+    }
+
+    #[test]
+    fn sort_partial_selection_programmatic_sorts_selection_only() {
+        // No `warnPartial` (every programmatic caller): sort exactly the selection, queue nothing.
+        let mut s = partial_sort_session();
+        s.execute("data.sortAscending", json!({"column": "A"})).unwrap();
+        assert!(sort_warning_params(&s).is_none(), "programmatic calls never open the warning");
+        let mut want = original_pairs();
+        want[1] = (Value::from("a"), Value::Number(1.0));
+        want[2] = (Value::from("c"), Value::Number(3.0));
+        assert_eq!(sort_pairs(&s), want, "only A2:B3 sorted; row 4 and the header stayed put");
+    }
+
+    #[test]
+    fn sort_partial_expanded_range_sorts_whole_region_with_header() {
+        // The shape the warning's confirm re-runs: an explicit range never re-warns.
+        let mut s = partial_sort_session();
+        s.execute("data.sortAscending", json!({"range": "A1:B4", "warnPartial": true, "column": "A"})).unwrap();
+        assert!(sort_warning_params(&s).is_none(), "an explicit range is the caller's answer already");
+        assert_eq!(
+            sort_pairs(&s),
+            vec![
+                (Value::from("Name"), Value::from("Score")),
+                (Value::from("a"), Value::Number(1.0)),
+                (Value::from("b"), Value::Number(2.0)),
+                (Value::from("c"), Value::Number(3.0)),
+            ],
+            "the header row stayed first and each score travelled with its name"
+        );
+    }
+
+    #[test]
+    fn sort_partial_custom_sort_warns_and_preserves_keys() {
+        let mut s = partial_sort_session();
+        s.execute("data.sort", json!({"warnPartial": true, "keys": [{"column": "B", "order": "asc"}]})).unwrap();
+        let p = sort_warning_params(&s).expect("custom sort asks too");
+        assert_eq!(p["command"], json!("data.sort"));
+        assert_eq!(p["pending"]["keys"], json!([{"column": "B", "order": "asc"}]), "levels are preserved");
+        assert!(p["pending"].get("warnPartial").is_none(), "the re-run must not ask twice");
+        assert_eq!(sort_pairs(&s), original_pairs(), "nothing sorted before the answer");
+        // Continue with the current selection: the preserved keys sort A2:B3 by Score.
+        s.execute("data.sort", json!({"range": "A2:B3", "keys": [{"column": "B", "order": "asc"}]})).unwrap();
+        assert_eq!(sort_pairs(&s)[1], (Value::from("a"), Value::Number(1.0)));
+        assert_eq!(sort_pairs(&s)[2], (Value::from("c"), Value::Number(3.0)));
+        assert_eq!(sort_pairs(&s)[3], (Value::from("b"), Value::Number(2.0)), "row 4 untouched");
+    }
+
+    #[test]
+    fn sort_partial_single_cell_and_full_selection_do_not_warn() {
+        let mut s = partial_sort_session();
+        s.execute("selection.set", json!({"range": "A2"})).unwrap();
+        s.execute("data.sortAscending", json!({"warnPartial": true, "column": "A"})).unwrap();
+        assert!(sort_warning_params(&s).is_none(), "a single cell already means the whole region");
+        assert_eq!(sort_pairs(&s)[0], (Value::from("Name"), Value::from("Score")));
+        assert_eq!(sort_pairs(&s)[1], (Value::from("a"), Value::Number(1.0)), "the region sorted at once");
+
+        let mut s = partial_sort_session();
+        s.execute("selection.set", json!({"range": "A1:B4"})).unwrap();
+        s.execute("data.sortAscending", json!({"warnPartial": true, "column": "A"})).unwrap();
+        assert!(sort_warning_params(&s).is_none(), "the full region needs no question");
+        assert_eq!(sort_pairs(&s)[3], (Value::from("c"), Value::Number(3.0)));
+    }
+
+    #[test]
+    fn sort_partial_filter_range_does_not_warn() {
+        let mut s = partial_sort_session();
+        s.execute("data.filter", json!({"range": "A1:B4"})).unwrap();
+        // The filter menu's own shape: the AutoFilter range named explicitly.
+        s.execute("data.sort", json!({"range": "A1:B4", "warnPartial": true, "header": true, "keys": [{"column": "A", "order": "asc"}]})).unwrap();
+        assert!(sort_warning_params(&s).is_none(), "filter-menu sorting is already scoped");
+        // Selecting exactly the filter range is the full area for this purpose.
+        s.execute("selection.set", json!({"range": "A1:B4"})).unwrap();
+        s.execute("data.sortAscending", json!({"warnPartial": true, "column": "A"})).unwrap();
+        assert!(sort_warning_params(&s).is_none(), "the whole filter range needs no question");
+        // A proper subset of the filter range still asks, and expands to the filter range.
+        let mut s = partial_sort_session();
+        s.execute("data.filter", json!({"range": "A1:B4"})).unwrap();
+        s.execute("data.sortAscending", json!({"warnPartial": true, "column": "A"})).unwrap();
+        let p = sort_warning_params(&s).expect("a subset of the filter range still asks");
+        assert_eq!(p["expandedRange"], json!("A1:B4"), "expansion stops at the filter range");
+        assert_eq!(sort_pairs(&s), original_pairs(), "nothing sorted before the answer");
+    }
+
+    /// Two blocks separated by a blank row (row 5): A1:B4 and A6:B8. The selection
+    /// A2:B6 starts inside the first block and reaches one row into the second.
+    fn multi_block_session() -> Session {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute(
+            "range.setValues",
+            json!({"range": "A1", "values": [["Name", "Score"], ["c", 3], ["a", 1], ["b", 2], [null, null], ["e", 5], ["d", 4], ["f", 6]]}),
+        )
+        .unwrap();
+        s.execute("selection.set", json!({"range": "A2:B6"})).unwrap();
+        s
+    }
+
+    fn multi_block_pairs(s: &Session) -> Vec<(Value, Value)> {
+        let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+        (0..8).map(|r| (sh.value(CellRef::new(r, 0)), sh.value(CellRef::new(r, 1)))).collect()
+    }
+
+    #[test]
+    fn sort_partial_multi_block_warns_with_bounding_expansion() {
+        let mut s = multi_block_session();
+        let before = multi_block_pairs(&s);
+        let r = s.execute("data.sortAscending", json!({"warnPartial": true, "column": "A"})).unwrap();
+        assert_eq!(r["needsConfirmation"], json!(true), "cross-block sorting must ask first: {r}");
+        let p = sort_warning_params(&s).expect("a sortWarning is queued instead of sorting across blocks");
+        assert_eq!(p["selectionRange"], json!("A2:B6"));
+        assert_eq!(p["expandedRange"], json!("A1:B8"), "expansion spans both blocks and the blank line");
+        assert_eq!(p["multiBlock"], json!(true), "the dialog is told the blocks are separate");
+        assert_eq!(p["pending"]["column"], json!("A"));
+        assert_eq!(multi_block_pairs(&s), before, "nothing sorted before the answer");
+    }
+
+    #[test]
+    fn sort_partial_multi_block_programmatic_sorts_selection_only() {
+        // The direct-call contract is unchanged: no ask, exactly the named selection sorts
+        // (row 6 leaves its block-mates behind — the caller named that range explicitly).
+        let mut s = multi_block_session();
+        s.execute("data.sortAscending", json!({"column": "A"})).unwrap();
+        assert!(sort_warning_params(&s).is_none(), "programmatic calls never open the warning");
+        let pairs = multi_block_pairs(&s);
+        let names: Vec<Value> = pairs.iter().map(|(a, _)| a.clone()).collect();
+        assert_eq!(
+            names,
+            vec![
+                Value::from("Name"),
+                Value::from("a"),
+                Value::from("b"),
+                Value::from("c"),
+                Value::from("e"),
+                Value::Empty,
+                Value::from("d"),
+                Value::from("f"),
+            ],
+            "A2:B6 sorted alone (blank line last); A7:B8 untouched"
+        );
     }
 
     #[test]
@@ -2879,6 +3305,56 @@ mod tests {
         let sh = s.doc().unwrap().wb.active().unwrap();
         assert_eq!(sh.value(CellRef::new(0, 0)), Value::text("a"));
         assert_eq!(sh.value(CellRef::new(2, 0)), Value::text("c"));
+    }
+
+    #[test]
+    fn check_duplicates_reports_count_and_rows_without_changing_anything_dupes7291() {
+        // Checking is the safe main operation: it counts and locates duplicate rows over the
+        // chosen columns, but changes no value, no format and no cell outside the range, and
+        // pushes no undo step. Only the explicit removal afterwards compacts the range, and
+        // that stays undoable.
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["k", "v"], ["a", 1], ["b", 2], ["a", 9], ["c", 4]]})).unwrap();
+        s.execute("home.bold", json!({"range": "A4:B4"})).unwrap();
+
+        // Over both columns every row is its own key; over column A alone row 4 repeats row 2.
+        let all = s.execute("data.checkDuplicates", json!({"range": "A1:B5", "header": true})).unwrap();
+        assert_eq!(all["duplicates"], 0);
+        assert_eq!(all["rows"], json!([]));
+        let by_a = s.execute("data.checkDuplicates", json!({"range": "A1:B5", "header": true, "columns": ["A"]})).unwrap();
+        assert_eq!(by_a["duplicates"], 1);
+        assert_eq!(by_a["remaining"], 3);
+        assert_eq!(by_a["rows"], json!(["A4"]));
+        assert_eq!(by_a["truncated"], false);
+        // The same refusals as removal: no column, or a column outside the range, compares
+        // data the user did not select.
+        for columns in [json!([]), json!(["ZZZ"])] {
+            let err = s.execute("data.checkDuplicates", json!({"range": "A1:B5", "header": true, "columns": columns})).unwrap_err();
+            assert!(err.to_string().contains("columns"), "{err}");
+        }
+
+        // Nothing moved: the duplicate row keeps its value and its bold format.
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.value(CellRef::new(3, 0)), Value::text("a"));
+        assert_eq!(sh.value(CellRef::new(3, 1)), Value::Number(9.0));
+        assert!(s.doc().unwrap().wb.styles.get(sh.style_id(CellRef::new(3, 0))).font.bold);
+        // And checking recorded no undo step: one undo still takes back the bold, not a check.
+        s.execute("edit.undo", json!({})).unwrap();
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert!(!s.doc().unwrap().wb.styles.get(sh.style_id(CellRef::new(3, 0))).font.bold);
+        assert_eq!(sh.value(CellRef::new(3, 0)), Value::text("a"));
+
+        // The explicit removal the dialog confirms separately still compacts and undoes.
+        let removed = s.execute("data.removeDuplicates", json!({"range": "A1:B5", "header": true, "columns": ["A"]})).unwrap();
+        assert_eq!(removed["removed"], 1);
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.value(CellRef::new(3, 0)), Value::text("c"));
+        assert!(sh.value(CellRef::new(4, 0)).is_empty());
+        s.execute("edit.undo", json!({})).unwrap();
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.value(CellRef::new(3, 0)), Value::text("a"));
+        assert_eq!(sh.value(CellRef::new(4, 0)), Value::text("c"));
     }
 
     #[test]

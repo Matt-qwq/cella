@@ -30,8 +30,9 @@ connection; nothing sent after it runs. Blank lines are skipped.
 | `sheet.read` | `{range?, sheet?, formulas?, formatted?}` | Values (or formulas / displayed text) of a range |
 | `cell.get` | `{cell?}` | One cell: value, formula, displayed text, style, merge, comment, link |
 | `ui.inspect` | | UI state: ribbon tab, editor, open dialog, Backstage page, message, grid rect, scroll, perf |
+| `ui.widgets` | `{filter?}` | Previous completed pass's interactive widgets (popup layers included): `id` (egui widget id, decimal string), `role`, `label` (`null` when egui recorded none — most widgets in release builds), `enabled`, `rect` `[x, y, w, h]` in window points (the `ui.click` space, for the root viewport), `viewport`, `layer`; `filter` keeps items whose label or id contains it, case-insensitive. At most 2,000 returned (`total` counts every match, `truncated` flags the cut). Separate windows (SQL window, extra document windows) appear under `viewports` with a `note` when the last pass painted none; their rects are in their own window's points, which `ui.click` does not drive |
 | `ui.click` / `ui.drag` / `ui.move` | `{x, y, toX?, toY?, button?, count?, shift?, cmd?, alt?}` | Real pointer input in window points; refused with an error if it would leave more than 10,000 pointer events queued |
-| `ui.cell.click` / `ui.cell.drag` | `{cell}` / `{from, to}` | Pointer input at a cell's centre (works in point mode while editing); same 10,000-event queue limit |
+| `ui.cell.click` / `ui.cell.drag` | `{cell}` / `{from, to}` | Pointer input at a cell's centre, or at the centre of its visible part when the centre is scrolled out of view (refused when no part of the cell is visible; never scrolls to reveal it; works in point mode while editing); same 10,000-event queue limit |
 | `ui.key` / `ui.text` | `{key, shift?, cmd?, alt?, ctrl?}` / `{text}` | Keyboard input (typing in the grid starts editing) |
 | `ui.edit.begin` / `ui.edit.text` / `ui.edit.commit` / `ui.edit.cancel` | `{text?}` / `{move?: down\|right\|up\|left\|none}` | Drive the cell editor |
 | `ui.ribbon` | `{tab}` | Switch ribbon tab |

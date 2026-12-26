@@ -58,6 +58,24 @@ fn value(h: &Harness, cell: &str) -> Value {
     h.state().session.active().unwrap().wb.active().unwrap().value(CellRef::parse(cell).unwrap())
 }
 
+fn bold(h: &Harness, cell: &str) -> bool {
+    let d = h.state().session.active().unwrap();
+    let sh = d.wb.active().unwrap();
+    d.wb.styles.get(sh.style_id(CellRef::parse(cell).unwrap())).font.bold
+}
+
+fn has_comment(h: &Harness, cell: &str) -> bool {
+    h.state().session.active().unwrap().wb.active().unwrap().comments.contains_key(&CellRef::parse(cell).unwrap())
+}
+
+/// B3 (the harness's selected cell, value 6) gets a bold format and a comment, so a clear row
+/// can be judged on exactly which of the three it removed.
+fn dress_b3(h: &mut Harness) {
+    h.state_mut().session.execute("home.bold", json!({"range": "B3"})).unwrap();
+    h.state_mut().session.execute("review.newComment", json!({"cell": "B3", "text": "a note", "author": "Ann"})).unwrap();
+    assert!(bold(h, "B3") && has_comment(h, "B3"), "the cell is dressed before the menu opens");
+}
+
 fn right_click_row_header(h: &mut Harness, cell: &str) {
     let app = h.state();
     let sh = app.session.active().unwrap().wb.active().unwrap();
@@ -104,11 +122,11 @@ fn arrows_move_the_highlight_not_the_selection() {
     assert_eq!(h.state().grid.menu_nav.map(|n| n.selected), Some(0));
     // Up from the first item wraps to the last, as in Excel.
     key(&mut h, Key::ArrowUp, Modifiers::NONE);
-    assert_eq!(h.state().grid.menu_nav.map(|n| n.selected), Some(19), "the last item (Link…) is item 19");
+    assert_eq!(h.state().grid.menu_nav.map(|n| n.selected), Some(23), "the last item (Link…) is item 23");
     key(&mut h, Key::Home, Modifiers::NONE);
     assert_eq!(h.state().grid.menu_nav.map(|n| n.selected), Some(0));
     key(&mut h, Key::End, Modifiers::NONE);
-    assert_eq!(h.state().grid.menu_nav.map(|n| n.selected), Some(19));
+    assert_eq!(h.state().grid.menu_nav.map(|n| n.selected), Some(23));
     assert_eq!(active(&h), "B3", "the arrows never reach the grid while a menu is open");
     assert!(h.state().editor.is_none());
 }
@@ -166,9 +184,10 @@ fn row_header_menu_answers_to_the_keyboard() {
     let mut h = harness();
     right_click_row_header(&mut h, "A3");
     assert!(h.state().grid.header_menu.is_some());
-    // Rows: Cut, Copy, Paste, Insert, Delete, Clear Contents, Format Cells…, Row Height…,
-    // AutoFit Row Height, Hide — the tenth actionable row.
-    for _ in 0..10 {
+    // Rows: Cut, Copy, Paste, Insert, Delete, Clear Contents, Clear All, Clear Formats,
+    // Clear Comments and Notes, Clear Hyperlinks, Format Cells…, Row Height…,
+    // AutoFit Row Height, Hide — the fourteenth actionable row.
+    for _ in 0..14 {
         key(&mut h, Key::ArrowDown, Modifiers::NONE);
     }
     key(&mut h, Key::Enter, Modifiers::NONE);
@@ -182,9 +201,10 @@ fn column_header_menu_answers_to_the_keyboard() {
     let mut h = harness();
     right_click_col_header(&mut h, "B3");
     assert!(h.state().grid.header_menu.is_some());
-    // Columns: Cut, Copy, Paste, Insert, Delete, Clear Contents, Format Cells…, Column Width…,
-    // AutoFit Column Width, Hide — the tenth actionable row (Unhide and Sort follow it).
-    for _ in 0..10 {
+    // Columns: Cut, Copy, Paste, Insert, Delete, Clear Contents, Clear All, Clear Formats,
+    // Clear Comments and Notes, Clear Hyperlinks, Format Cells…, Column Width…,
+    // AutoFit Column Width, Hide — the fourteenth actionable row (Unhide and Sort follow it).
+    for _ in 0..14 {
         key(&mut h, Key::ArrowDown, Modifiers::NONE);
     }
     key(&mut h, Key::Enter, Modifiers::NONE);
@@ -277,4 +297,93 @@ fn every_menu_row_answers_to_its_own_letter() {
             assert!(!still_open, "{name} menu: '{}' ({c}) did not run", items[i].0);
         }
     }
+}
+
+/// The clearing group, in menu order: the quick Clear Contents first (the Delete-key action,
+/// where it always sat), then the ribbon Clearing group's other commands under the engine's
+/// own names, in the cell menu and both header menus alike.
+#[test]
+fn clear_rows_name_the_engine_clear_commands_in_every_menu() {
+    let expected: Vec<(&str, &str)> = vec![
+        ("Clear Contents", "edit.clearContents"),
+        ("Clear All", "edit.clearAll"),
+        ("Clear Formats", "edit.clearFormats"),
+        ("Clear Comments and Notes", "edit.clearComments"),
+        ("Clear Hyperlinks", "edit.clearHyperlinks"),
+    ];
+    let mut probe = harness();
+    let cell: Vec<(&str, &str)> = grid::cell_menu_items(probe.state_mut()).into_iter().filter(|(_, id)| id.starts_with("edit.clear")).collect();
+    assert_eq!(cell, expected, "the cell menu's clearing group");
+    for rows in [true, false] {
+        let head: Vec<(&str, &str)> =
+            grid::header_menu_items(probe.state_mut(), rows).into_iter().filter(|(_, id)| id.starts_with("edit.clear")).collect();
+        assert_eq!(head, expected, "the {} header menu's clearing group", if rows { "row" } else { "column" });
+    }
+}
+
+/// Each clearing row removes exactly what its label says. Actionable rows: Cut, Copy, Paste,
+/// Paste Special…, Insert…, Delete…, then the clearing group (Contents, All, Formats,
+/// Comments, Hyperlinks) — so the group starts at the seventh ArrowDown.
+fn run_clear_row(h: &mut Harness, downs: u32) {
+    key(h, Key::F10, Modifiers::SHIFT);
+    for _ in 0..downs {
+        key(h, Key::ArrowDown, Modifiers::NONE);
+    }
+    key(h, Key::Enter, Modifiers::NONE);
+    assert!(h.state().grid.context_menu.is_none(), "the menu closes after the clear");
+}
+
+#[test]
+fn clear_contents_row_removes_only_the_value() {
+    let mut h = harness();
+    dress_b3(&mut h);
+    run_clear_row(&mut h, 7);
+    assert_eq!(value(&h, "B3"), Value::Empty, "the value went");
+    assert!(bold(&h, "B3"), "the format stayed: Clear Contents is not Clear All");
+    assert!(has_comment(&h, "B3"), "the comment stayed");
+}
+
+#[test]
+fn clear_formats_row_removes_only_the_format() {
+    let mut h = harness();
+    dress_b3(&mut h);
+    run_clear_row(&mut h, 9);
+    assert_eq!(value(&h, "B3"), Value::Number(6.0), "the value stayed");
+    assert!(!bold(&h, "B3"), "the format went");
+    assert!(has_comment(&h, "B3"), "the comment stayed");
+}
+
+#[test]
+fn clear_comments_row_removes_only_the_comment() {
+    let mut h = harness();
+    dress_b3(&mut h);
+    run_clear_row(&mut h, 10);
+    assert_eq!(value(&h, "B3"), Value::Number(6.0), "the value stayed");
+    assert!(bold(&h, "B3"), "the format stayed");
+    assert!(!has_comment(&h, "B3"), "the comment went");
+}
+
+/// The review finding: a comment on a blank cell sits outside the used range, and clearing
+/// by the value-clipped range used to miss it. Selecting past the data must still reach it,
+/// while a comment beyond the selection and every value stay.
+#[test]
+fn clear_comments_row_reaches_a_comment_on_a_blank_cell_outside_the_used_range() {
+    let mut h = harness();
+    h.state_mut().session.execute("review.newComment", json!({"cell": "E5", "text": "a note", "author": "Ann"})).unwrap();
+    h.state_mut().session.execute("review.newComment", json!({"cell": "E6", "text": "outside", "author": "Ann"})).unwrap();
+    h.state_mut().session.execute("selection.set", json!({"range": "A1:E5"})).unwrap();
+    run_clear_row(&mut h, 10);
+    assert!(!has_comment(&h, "E5"), "the blank cell's comment went");
+    assert!(has_comment(&h, "E6"), "the comment outside the selection stayed");
+    assert_eq!(value(&h, "B3"), Value::Number(6.0), "the value stayed");
+}
+
+#[test]
+fn clear_all_row_removes_value_format_and_comment() {
+    let mut h = harness();
+    dress_b3(&mut h);
+    run_clear_row(&mut h, 8);
+    assert_eq!(value(&h, "B3"), Value::Empty, "the value went");
+    assert!(!bold(&h, "B3"), "the format went");
+    assert!(!has_comment(&h, "B3"), "the comment went");
 }

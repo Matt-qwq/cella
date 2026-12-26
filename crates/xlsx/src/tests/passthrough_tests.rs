@@ -243,11 +243,12 @@ fn unmodelled_parts_survive_a_round_trip() {
     // The custom XML item keeps its properties part.
     let item = u.find(CUSTOM_XML.as_bytes())[0].clone();
     assert!(u.rels(&item).iter().any(|r| r.1.ends_with("/customXmlProps")));
-    // Formulas using the link are written as they were.
+    // Formulas using the link are written back as parsed external references: the
+    // fixture spells them unquoted, the printer's canonical form is quoted.
     let sheet = sheet_part(&u, "Data");
     let sx = u.text(&sheet);
-    assert!(sx.contains("<f>[1]Sheet1!$A$1</f>"), "{sx}");
-    assert!(sx.contains("<f>SUM([1]Sheet1!A1:A3)*2</f>"), "{sx}");
+    assert!(sx.contains("<f>'[1]Sheet1'!$A$1</f>"), "{sx}");
+    assert!(sx.contains("<f>SUM('[1]Sheet1'!A1:A3)*2</f>"), "{sx}");
     // Printer settings (#324).
     let ps = attr_of(&sx, "pageSetup", "r:id");
     let (ty, target) = u.target(&sheet, &ps);
@@ -404,19 +405,23 @@ fn damaged_kept_content_is_dropped_without_failing_the_read() {
     let w = rep.warnings.join("\n");
     assert!(w.contains("customXml/missing.xml is missing"), "{w}");
     assert!(w.contains("refers to worksheet"), "{w}");
-    assert!(w.contains("links to external workbooks were dropped"), "a link without a part drops all links: {w}");
+    // The dangling second link (rId99 has no relationship) is dropped on its own;
+    // the first, intact link is still kept at its position.
+    assert!(w.contains("external link [2] was dropped: a link has no part"), "{w}");
     assert!(w.contains("printer settings were dropped"), "{w}");
     assert!(w.contains("dropped: the sheet has no VML drawing"), "{w}");
     let p = wb.preserved.as_deref().unwrap();
-    // Only the cyclic custom XML pair is consistent enough to keep.
+    // The cyclic custom XML pair and the intact external link are consistent enough to keep.
     let mut names: Vec<&str> = p.parts.iter().map(|q| q.name.as_str()).collect();
     names.sort();
-    assert_eq!(names, ["customXml/item1.xml", "customXml/itemProps1.xml"]);
-    assert!(p.elements.is_empty());
+    assert_eq!(names, ["customXml/item1.xml", "customXml/itemProps1.xml", "xl/externalLinks/externalLink1.xml"]);
+    assert_eq!(p.elements.len(), 1, "the externalReferences element keeps both positions");
+    assert!(p.elements[0].xml.contains("<externalReference r:id="), "{}", p.elements[0].xml);
+    assert!(p.elements[0].xml.contains("<externalReference/>"), "{}", p.elements[0].xml);
     assert!(wb.sheet(0).unwrap().preserved.is_none());
     let u = Unpacked::new(&write_xlsx(&wb).unwrap());
     u.assert_valid();
-    assert!(!u.text("xl/workbook.xml").contains("externalReferences"));
+    assert!(u.text("xl/workbook.xml").contains("externalReferences"));
 }
 
 #[test]

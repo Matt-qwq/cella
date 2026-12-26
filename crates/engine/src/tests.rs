@@ -886,6 +886,106 @@ fn clearing_formats_takes_the_same_cells_when_a_formula_is_around() {
     assert_ne!(get(&mut s, "E1")["value"], json!("F2"), "the format the formula reads is gone");
 }
 
+fn commented(s: &mut Session, cell: &str) {
+    s.execute("review.newComment", json!({"cell": cell, "text": "note", "author": "Ann"})).unwrap();
+}
+
+fn has_comment(s: &Session, cell: &str) -> bool {
+    s.doc().unwrap().wb.active().unwrap().comments.contains_key(&CellRef::parse(cell).unwrap())
+}
+
+/// A note on a blank cell builds no cell, so the used range never covers it: Clear Comments
+/// over a selection holding both data and that blank must still reach the note, leave the
+/// note outside the selection, keep every value, and undo cleanly.
+#[test]
+fn clear_comments_reaches_a_blank_cell_outside_the_used_range() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    commented(&mut s, "A1");
+    commented(&mut s, "B2");
+    commented(&mut s, "C3");
+    let used = s.doc().unwrap().wb.active().unwrap().used_range().unwrap();
+    assert_eq!(used.a1(), "A1", "setup: comments alone do not extend the used range");
+    s.execute("edit.clearComments", json!({"range": "A1:B2"})).unwrap();
+    assert!(!has_comment(&s, "A1"), "the in-range comment on a valued cell went");
+    assert!(!has_comment(&s, "B2"), "the blank cell's comment went too");
+    assert!(has_comment(&s, "C3"), "the comment outside the selection stayed");
+    assert_eq!(v(&s, "A1"), Value::from(1.0), "clearing comments never touches values");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(has_comment(&s, "A1") && has_comment(&s, "B2"), "undo brings both comments back");
+    assert!(has_comment(&s, "C3"), "and the outside one never left");
+}
+
+/// Clear All makes the same promise over the same selection, and drops the format with the
+/// value — but nothing outside the selection.
+#[test]
+fn clear_all_reaches_a_blank_cell_comment_and_leaves_the_rest() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    s.execute("home.bold", json!({"range": "A1", "on": true})).unwrap();
+    commented(&mut s, "B2");
+    commented(&mut s, "C3");
+    s.execute("edit.clearAll", json!({"range": "A1:B2"})).unwrap();
+    assert!(!has_comment(&s, "B2"), "the blank cell's comment went");
+    assert!(has_comment(&s, "C3"), "the comment outside the selection stayed");
+    assert_eq!(v(&s, "A1"), Value::Empty, "the value went");
+    let get = s.execute("cell.get", json!({"cell": "A1"})).unwrap();
+    assert_eq!(get["style"]["font"]["bold"], json!(false), "the format went with it");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(has_comment(&s, "B2"), "undo brings the blank cell's comment back");
+    assert_eq!(v(&s, "A1"), Value::from(1.0), "and the value");
+}
+
+/// A hyperlink can sit on a cell holding neither text nor style (as an imported file leaves
+/// one): Clear Hyperlinks answers to the selection, not to the used range.
+#[test]
+fn clear_hyperlinks_reaches_a_link_on_a_contentless_cell() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    let link = |target: &str| cella_model::features::Hyperlink { target: target.into(), tooltip: None, display: None, external: true };
+    let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+    sh.hyperlinks.insert(CellRef::parse("B2").unwrap(), link("https://example.com/b"));
+    sh.hyperlinks.insert(CellRef::parse("C3").unwrap(), link("https://example.com/c"));
+    let has_link = |s: &Session, a: &str| s.doc().unwrap().wb.active().unwrap().hyperlinks.contains_key(&CellRef::parse(a).unwrap());
+    s.execute("edit.clearHyperlinks", json!({"range": "A1:B2"})).unwrap();
+    assert!(!has_link(&s, "B2"), "the link on the contentless cell went");
+    assert!(has_link(&s, "C3"), "the link outside the selection stayed");
+    assert_eq!(v(&s, "A1"), Value::from(1.0), "the value stayed");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(has_link(&s, "B2"), "undo brings the link back");
+}
+
+/// Merging blanks stores no cells, so a blank merge sits outside the used range too:
+/// Clear Formats (and Clear All) over the selection must still take it, and only it.
+#[test]
+fn clear_formats_unmerges_a_blank_merge_outside_the_used_range() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "B2:C3"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "D5:E6"})).unwrap();
+    let merges = |s: &Session| s.doc().unwrap().wb.active().unwrap().merges.clone();
+    assert!(merges(&s).contains(&cella_core::RangeRef::parse("B2:C3").unwrap()), "setup: the blank merge exists");
+    s.execute("edit.clearFormats", json!({"range": "A1:C3"})).unwrap();
+    assert!(!merges(&s).contains(&cella_core::RangeRef::parse("B2:C3").unwrap()), "the blank merge in the selection went");
+    assert!(merges(&s).contains(&cella_core::RangeRef::parse("D5:E6").unwrap()), "the merge outside the selection stayed");
+    assert_eq!(v(&s, "A1"), Value::from(1.0), "values are untouched");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(merges(&s).contains(&cella_core::RangeRef::parse("B2:C3").unwrap()), "undo brings the merge back");
+}
+
+/// A whole-column clear must stay a scan over the keyed maps, not a walk over a million
+/// rows: the blank cell's note in the column goes, the one beside it stays.
+#[test]
+fn clear_comments_over_a_whole_column_reaches_only_that_column() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    commented(&mut s, "B2");
+    commented(&mut s, "A9");
+    s.execute("edit.clearComments", json!({"range": "B:B"})).unwrap();
+    assert!(!has_comment(&s, "B2"), "the note in the cleared column went");
+    assert!(has_comment(&s, "A9"), "the note in the next column stayed");
+}
+
 #[test]
 fn rich_clipboard_copies_selected_displayed_cells_and_styles() {
     let mut s = s();
@@ -3496,6 +3596,309 @@ fn save_as_into_another_folder_keeps_linked_workbooks_on_the_same_file() {
     std::fs::remove_dir_all(a).unwrap();
 }
 
+/// External-cache fixture: sheet `Data` rows as given, `books[i]` the
+/// sheetDataSet rows of external book i+1 (`None` = the part is absent although
+/// the relationship names it). The target is a synthetic path that does not
+/// exist; nothing may read it.
+fn ext_zip(sheet_rows: &str, books: &[Option<&str>], full_calc: bool) -> Vec<u8> {
+    use std::io::{Cursor, Write};
+    const NS_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let ext_types: String = books
+        .iter()
+        .enumerate()
+        .map(|(i, _)| {
+            format!(
+                r#"<Override PartName="/xl/externalLinks/externalLink{}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml"/>"#,
+                i + 1
+            )
+        })
+        .collect();
+    let types = format!(
+        r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>{ext_types}</Types>"#
+    );
+    let rels = format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{NS_REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>"#
+    );
+    let ext_refs: String = books.iter().enumerate().map(|(i, _)| format!(r#"<externalReference r:id="rIdExt{i}"/>"#)).collect();
+    let calc = if full_calc { r#"<calcPr fullCalcOnLoad="1"/>"# } else { "<calcPr/>" };
+    let book = format!(
+        r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="{NS_REL}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets><externalReferences>{ext_refs}</externalReferences>{calc}</workbook>"#
+    );
+    let mut book_rels = format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{NS_REL}/worksheet" Target="worksheets/sheet1.xml"/>"#
+    );
+    for i in 0..books.len() {
+        book_rels
+            .push_str(&format!(r#"<Relationship Id="rIdExt{i}" Type="{NS_REL}/externalLink" Target="externalLinks/externalLink{}.xml"/>"#, i + 1));
+    }
+    book_rels.push_str("</Relationships>");
+    let sheet =
+        format!(r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{sheet_rows}</sheetData></worksheet>"#);
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let mut parts: Vec<(String, String)> = vec![
+        ("[Content_Types].xml".into(), types),
+        ("_rels/.rels".into(), rels),
+        ("xl/workbook.xml".into(), book),
+        ("xl/_rels/workbook.xml.rels".into(), book_rels),
+        ("xl/worksheets/sheet1.xml".into(), sheet),
+    ];
+    for (i, rows) in books.iter().enumerate() {
+        if let Some(rows) = rows {
+            let part = format!(
+                r#"<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="{NS_REL}"><externalBook r:id="rId1"><sheetNames><sheetName val="SrcSheet"/></sheetNames><sheetDataSet><sheetData sheetId="0">{rows}</sheetData></sheetDataSet></externalBook></externalLink>"#
+            );
+            let lrels = format!(
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{NS_REL}/externalLinkPath" Target="file:///C:/never/opened/Book{}.xlsx" TargetMode="External"/></Relationships>"#,
+                i + 1
+            );
+            parts.push((format!("xl/externalLinks/externalLink{}.xml", i + 1), part));
+            parts.push((format!("xl/externalLinks/_rels/externalLink{}.xml.rels", i + 1), lrels));
+        }
+    }
+    for (name, data) in &parts {
+        zip.start_file(name.as_str(), zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(data.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+/// The standard four cells: A1 external numeric, A2 external text, A3 external
+/// zero, A4 =A1+8 always carrying its last-calculated cache 50.
+fn ext_rows(cell_cache: bool) -> String {
+    let a1v = if cell_cache { "<v>42</v>" } else { "" };
+    let (a2t, a2v) = if cell_cache { (" t=\"str\"", "<v>ext-text</v>") } else { ("", "") };
+    let a3v = if cell_cache { "<v>0</v>" } else { "" };
+    format!(
+        r#"<row r="1"><c r="A1"><f>'[1]SrcSheet'!$B$2</f>{a1v}</c><c r="A2"{a2t}><f>'[1]SrcSheet'!$B$3</f>{a2v}</c><c r="A3"><f>'[1]SrcSheet'!$B$4</f>{a3v}</c><c r="A4"><f>A1+8</f><v>50</v></c></row>"#
+    )
+}
+
+const EXT_PART_ROWS: &str = r#"<row r="2"><cell r="B2"><v>42</v></cell></row><row r="3"><cell r="B3" t="str"><v>ext-text</v></cell></row><row r="4"><cell r="B4"><v>0</v></cell></row>"#;
+
+fn ext_open(bytes: &[u8]) -> (Session, serde_json::Value) {
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let path = std::env::temp_dir().join(format!("cella-extcache-{}-{nonce}.xlsx", std::process::id()));
+    std::fs::write(&path, bytes).unwrap();
+    let mut s = Session::new();
+    let opened = s.execute("file.open", json!({"path": path})).unwrap();
+    let _ = std::fs::remove_file(&path);
+    (s, opened)
+}
+
+#[test]
+fn external_both_caches_resolve_on_load() {
+    let (s, _) = ext_open(&ext_zip(&ext_rows(true), &[Some(EXT_PART_ROWS)], true));
+    assert_eq!(v(&s, "A1"), Value::Number(42.0));
+    assert_eq!(v(&s, "A2"), Value::text("ext-text"));
+    assert_eq!(v(&s, "A3"), Value::Number(0.0));
+    assert_eq!(v(&s, "A4"), Value::Number(50.0));
+}
+
+#[test]
+fn external_cell_cache_only_fallback_on_load_then_local_edit() {
+    let (mut s, opened) = ext_open(&ext_zip(&ext_rows(true), &[Some("")], true));
+    assert_eq!(v(&s, "A1"), Value::Number(42.0), "open warnings: {opened}");
+    s.execute("cell.set", json!({"cell": "A4", "input": "=A1+9"})).unwrap();
+    assert_eq!(v(&s, "A4"), Value::Number(51.0));
+}
+
+#[test]
+fn external_part_cache_only_resolves_on_load_then_local_edit() {
+    let (mut s, _) = ext_open(&ext_zip(&ext_rows(false), &[Some(EXT_PART_ROWS)], true));
+    assert_eq!(v(&s, "A1"), Value::Number(42.0));
+    assert_eq!(v(&s, "A2"), Value::text("ext-text"));
+    assert_eq!(v(&s, "A3"), Value::Number(0.0));
+    assert_eq!(v(&s, "A4"), Value::Number(50.0));
+    s.execute("cell.set", json!({"cell": "A4", "input": "=A1+9"})).unwrap();
+    assert_eq!(v(&s, "A4"), Value::Number(51.0));
+}
+
+#[test]
+fn external_no_cache_propagates_error_not_stale_local_cache() {
+    let (s, _) = ext_open(&ext_zip(&ext_rows(false), &[Some("")], true));
+    assert_eq!(v(&s, "A1"), Value::Error(cella_core::CellError::Ref));
+    assert_eq!(v(&s, "A4"), Value::Error(cella_core::CellError::Ref), "the stale 50 must not survive");
+}
+
+#[test]
+fn external_conflict_keeps_saved_cell_value_and_warns() {
+    let part43 = r#"<row r="2"><cell r="B2"><v>43</v></cell></row>"#;
+    let rows = r#"<row r="1"><c r="A1"><f>'[1]SrcSheet'!$B$2</f><v>42</v></c></row>"#;
+    let (s, opened) = ext_open(&ext_zip(rows, &[Some(part43)], true));
+    assert_eq!(v(&s, "A1"), Value::Number(42.0), "the saved cell value wins the conflict");
+    let warnings = opened["warnings"].to_string();
+    assert!(warnings.contains("external link [1]") && warnings.contains("differ"), "conflict warning: {warnings}");
+}
+
+#[test]
+fn external_mixed_expression_uses_part_value_only() {
+    let rows = r#"<row r="1"><c r="A1"><f>'[1]SrcSheet'!$B$2+B1</f></c><c r="B1"><v>1</v></c></row>"#;
+    let part = r#"<row r="2"><cell r="B2"><v>42</v></cell></row>"#;
+    let (s, _) = ext_open(&ext_zip(rows, &[Some(part)], true));
+    assert_eq!(v(&s, "A1"), Value::Number(43.0));
+    let (s, _) = ext_open(&ext_zip(rows, &[Some("")], true));
+    assert_eq!(v(&s, "A1"), Value::Error(cella_core::CellError::Ref), "no part data: the mixed formula errors whole");
+}
+
+#[test]
+fn external_part_error_empty_string_and_false_are_values() {
+    let rows = r#"<row r="1"><c r="A1"><f>'[1]SrcSheet'!$B$2</f><v>42</v></c><c r="A2"><f>'[1]SrcSheet'!$B$3</f></c><c r="A3"><f>'[1]SrcSheet'!$B$4</f></c></row>"#;
+    let part = r#"<row r="2"><cell r="B2" t="e"><v>#DIV/0!</v></cell></row><row r="3"><cell r="B3" t="str"><v></v></cell></row><row r="4"><cell r="B4" t="b"><v>0</v></cell></row>"#;
+    let (s, opened) = ext_open(&ext_zip(rows, &[Some(part)], true));
+    assert!(opened["warnings"].to_string().contains("saved errors from external data"), "the structured error gets its own summary: {opened}");
+    assert_eq!(v(&s, "A1"), Value::Error(cella_core::CellError::Div0), "a real part error is not masked by the cell cache");
+    assert_eq!(v(&s, "A2"), Value::text(""), "an explicitly empty string is a value");
+    assert_eq!(v(&s, "A3"), Value::Bool(false));
+}
+
+#[test]
+fn external_manual_recalc_keeps_resolved_values() {
+    let (mut s, _) = ext_open(&ext_zip(&ext_rows(false), &[Some(EXT_PART_ROWS)], true));
+    assert_eq!(v(&s, "A1"), Value::Number(42.0));
+    s.execute("formulas.calculateNow", json!({})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Number(42.0));
+    assert_eq!(v(&s, "A4"), Value::Number(50.0));
+}
+
+#[test]
+fn external_missing_first_book_keeps_second_index() {
+    let rows = r#"<row r="1"><c r="A1"><f>'[1]SrcSheet'!$B$2</f></c><c r="A2"><f>'[2]SrcSheet'!$B$2</f></c></row>"#;
+    let part2 = r#"<row r="2"><cell r="B2"><v>43</v></cell></row>"#;
+    let (s, opened) = ext_open(&ext_zip(rows, &[None, Some(part2)], true));
+    assert_eq!(v(&s, "A2"), Value::Number(43.0), "book 2 must not be renumbered into book 1: {opened}");
+    assert_eq!(v(&s, "A1"), Value::Error(cella_core::CellError::Ref));
+}
+
+#[test]
+fn external_damaged_second_book_keeps_first() {
+    let rows = r#"<row r="1"><c r="A1"><f>'[1]SrcSheet'!$B$2</f></c><c r="A2"><f>'[2]SrcSheet'!$B$2</f></c></row>"#;
+    let part1 = r#"<row r="2"><cell r="B2"><v>42</v></cell></row>"#;
+    let (s, _) = ext_open(&ext_zip(rows, &[Some(part1), Some("<<not xml")], true));
+    assert_eq!(v(&s, "A1"), Value::Number(42.0));
+    assert_eq!(v(&s, "A2"), Value::Error(cella_core::CellError::Ref));
+}
+
+#[test]
+fn external_undo_restores_saved_result() {
+    let (mut s, _) = ext_open(&ext_zip(&ext_rows(true), &[Some("")], true));
+    assert_eq!(v(&s, "A1"), Value::Number(42.0));
+    s.execute("cell.set", json!({"cell": "B1", "input": "5"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=B1"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Number(5.0));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Number(42.0), "undo restores the file's saved result with the formula");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Number(5.0));
+}
+
+#[test]
+fn external_edit_away_and_back_does_not_resurrect() {
+    let (mut s, _) = ext_open(&ext_zip(&ext_rows(true), &[Some("")], true));
+    s.execute("cell.set", json!({"cell": "B1", "input": "5"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=B1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "='[1]SrcSheet'!$B$2"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Error(cella_core::CellError::Ref), "the edit dropped the saved result for good");
+}
+
+#[test]
+fn external_copy_does_not_carry_saved_result_but_cut_does() {
+    let (mut s, _) = ext_open(&ext_zip(&ext_rows(true), &[Some("")], true));
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("selection.set", json!({"range": "C1"})).unwrap();
+    s.execute("edit.paste", json!({"at": "C1"})).unwrap();
+    assert_eq!(v(&s, "C1"), Value::Error(cella_core::CellError::Ref), "a copy has no saved result of its own");
+    assert_eq!(v(&s, "A1"), Value::Number(42.0));
+    s.execute("edit.cut", json!({"range": "A1"})).unwrap();
+    s.execute("selection.set", json!({"range": "D1"})).unwrap();
+    s.execute("edit.paste", json!({"at": "D1"})).unwrap();
+    assert_eq!(v(&s, "D1"), Value::Number(42.0), "a cut carries the saved result with the cell");
+}
+
+#[test]
+fn external_style_only_change_keeps_saved_result() {
+    let (mut s, _) = ext_open(&ext_zip(&ext_rows(true), &[Some("")], true));
+    s.execute("home.bold", json!({"range": "A1"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Number(42.0));
+    s.execute("formulas.calculateNow", json!({})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Number(42.0), "restyling must not drop the saved external result");
+}
+
+#[test]
+fn external_insert_row_carries_saved_result() {
+    let (mut s, _) = ext_open(&ext_zip(&ext_rows(true), &[Some("")], true));
+    s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+    assert_eq!(v(&s, "A2"), Value::Number(42.0), "the cell moved down with its saved result");
+    assert_eq!(v(&s, "A5"), Value::Number(50.0), "the local dependent followed");
+}
+
+#[test]
+fn external_two_documents_resolve_independently() {
+    let part42 = r#"<row r="2"><cell r="B2"><v>42</v></cell></row>"#;
+    let part43 = r#"<row r="2"><cell r="B2"><v>43</v></cell></row>"#;
+    let rows = r#"<row r="1"><c r="A1"><f>'[1]SrcSheet'!$B$2</f></c></row>"#;
+    let (mut s, _) = ext_open(&ext_zip(rows, &[Some(part42)], true));
+    let bytes43 = ext_zip(rows, &[Some(part43)], true);
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let path = std::env::temp_dir().join(format!("cella-extcache2-{}-{nonce}.xlsx", std::process::id()));
+    std::fs::write(&path, &bytes43).unwrap();
+    s.execute("file.open", json!({"path": path})).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let at = CellRef::parse("A1").unwrap();
+    let values: Vec<Value> = s.documents().iter().map(|d| d.wb.sheet(0).unwrap().value(at)).collect();
+    assert_eq!(values, vec![Value::Number(42.0), Value::Number(43.0)], "each document keeps its own book 1");
+}
+
+#[test]
+fn external_unquoted_form_resolves() {
+    let rows = r#"<row r="1"><c r="A1"><f>[1]SrcSheet!$B$2</f><v>42</v></c><c r="A2"><f>-[1]SrcSheet!$B$2</f></c></row>"#;
+    let part42 = r#"<row r="2"><cell r="B2"><v>42</v></cell></row>"#;
+    let (s, _) = ext_open(&ext_zip(rows, &[Some(part42)], true));
+    assert_eq!(v(&s, "A1"), Value::Number(42.0));
+    assert_eq!(v(&s, "A2"), Value::Number(-42.0));
+}
+
+#[test]
+fn external_unary_is_not_a_pure_reference() {
+    // Negation with a conflicting part value: the negation applies to the structured
+    // value; the saved whole-cell result (-42) must not be treated as the reference's.
+    let rows = r#"<row r="1"><c r="A1"><f>-'[1]SrcSheet'!$B$2</f><v>-42</v></c></row>"#;
+    let part43 = r#"<row r="2"><cell r="B2"><v>43</v></cell></row>"#;
+    let (s, _) = ext_open(&ext_zip(rows, &[Some(part43)], true));
+    assert_eq!(v(&s, "A1"), Value::Number(-43.0));
+    // Negation without part data: no fallback to the old whole-cell result.
+    let (s, _) = ext_open(&ext_zip(rows, &[Some("")], true));
+    assert_eq!(v(&s, "A1"), Value::Error(cella_core::CellError::Ref));
+    // Percent likewise reads the structured value only.
+    let rows = r#"<row r="1"><c r="A1"><f>'[1]SrcSheet'!$B$2%</f></c></row>"#;
+    let part42 = r#"<row r="2"><cell r="B2"><v>42</v></cell></row>"#;
+    let (s, _) = ext_open(&ext_zip(rows, &[Some(part42)], true));
+    assert_eq!(v(&s, "A1"), Value::Number(0.42));
+}
+
+#[test]
+fn external_error_only_cache_counts_unresolved_not_fallback() {
+    let rows = r#"<row r="1"><c r="A1" t="e"><f>'[1]SrcSheet'!$B$2</f><v>#REF!</v></c><c r="A2" t="e"><f>'[1]SrcSheet'!$B$3</f><v>#REF!</v></c><c r="A3" t="e"><f>'[1]SrcSheet'!$B$4</f><v>#REF!</v></c></row>"#;
+    let (s, opened) = ext_open(&ext_zip(rows, &[Some("")], true));
+    assert_eq!(v(&s, "A1"), Value::Error(cella_core::CellError::Ref));
+    let warnings = opened["warnings"].to_string();
+    assert!(warnings.contains("external link [1]: 3 references have no cached data"), "{warnings}");
+    assert!(!warnings.contains("kept from saved cell caches"), "{warnings}");
+}
+
+#[test]
+fn external_fallback_survives_save_and_reopen() {
+    let (mut s, _) = ext_open(&ext_zip(&ext_rows(true), &[Some("")], true));
+    assert_eq!(v(&s, "A1"), Value::Number(42.0));
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let out = std::env::temp_dir().join(format!("cella-extcache-out-{}-{nonce}.xlsx", std::process::id()));
+    s.execute("file.saveAs", json!({"path": out})).unwrap();
+    let bytes = std::fs::read(&out).unwrap();
+    let _ = std::fs::remove_file(&out);
+    let (s2, _) = ext_open(&bytes);
+    assert_eq!(v(&s2, "A1"), Value::Number(42.0), "the written cache is the next open's saved result");
+    assert_eq!(v(&s2, "A4"), Value::Number(50.0));
+}
+
 /// A typo like `report.cvs` must not quietly write an XLSX under that name and adopt it as the
 /// document's file.
 #[test]
@@ -4272,19 +4675,15 @@ fn switch_row_column_follows_inserted_and_deleted_lines() {
 }
 
 #[test]
-fn ink_strokes_and_ink_to_shape() {
+fn ink_strokes_stay_ink() {
     let mut s = s();
-    // A rough closed box.
+    // A rough closed box stays an ink stroke (ink-to-shape was removed with the feature).
     let pts: Vec<[f64; 2]> = vec![[100.0, 100.0], [200.0, 102.0], [201.0, 180.0], [99.0, 181.0], [101.0, 104.0]];
     s.execute("draw.stroke", json!({"points": pts})).unwrap();
     let sh = s.doc().unwrap().wb.active().unwrap().clone();
     assert_eq!(sh.shapes.len(), 1);
     assert_eq!(sh.shapes[0].kind, cella_model::ShapeKind::Ink);
-    let r = s.execute("draw.inkToShape", json!({})).unwrap();
-    assert_eq!(r["kind"], "Rectangle");
-    // An open stroke becomes a line.
     s.execute("draw.stroke", json!({"points": [[0.0, 0.0], [50.0, 10.0], [120.0, 30.0]]})).unwrap();
-    assert_eq!(s.execute("draw.inkToShape", json!({})).unwrap()["kind"], "Line");
     assert!(s.execute("draw.stroke", json!({"points": [[1.0, 1.0]]})).is_err());
 }
 
@@ -5009,6 +5408,794 @@ fn sort_and_remove_duplicates_move_the_rows_notes_and_links() {
     assert_eq!(v(&s, "A3"), Value::text("c"));
     let (notes, _) = notes_and_links(&s);
     assert!(notes.iter().all(Option::is_none), "a note on a removed row goes with it: {notes:?}");
+}
+
+/// Rich-text runs hang off their cell: inserting a row above them moves them with it (same
+/// allocation), deleting the row brings them back, and a neighbouring cell with the same plain
+/// text never picks them up.
+#[test]
+fn rich_runs_follow_insert_and_delete_rows() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "B2", "input": "same"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B3", "input": "same"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B4", "input": "same"})).unwrap();
+    let runs: std::sync::Arc<[cella_model::RichRun]> = std::sync::Arc::from(
+        vec![
+            cella_model::RichRun { text: "sa".to_string(), bold: true, ..Default::default() },
+            cella_model::RichRun { text: "me".to_string(), ..Default::default() },
+        ]
+        .into_boxed_slice(),
+    );
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.rich_texts.insert(CellRef::parse("B2").unwrap(), runs.clone());
+        sh.rich_texts.insert(CellRef::parse("B3").unwrap(), runs.clone());
+    }
+    let at = |a: &str| CellRef::parse(a).unwrap();
+    let rich_at = |s: &Session, a: &str| s.doc().unwrap().wb.active().unwrap().rich_texts.get(&at(a)).cloned();
+    assert!(std::sync::Arc::ptr_eq(&rich_at(&s, "B2").unwrap(), &runs));
+
+    s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+    assert!(rich_at(&s, "B2").is_none(), "the inserted row is blank");
+    assert!(std::sync::Arc::ptr_eq(&rich_at(&s, "B3").unwrap(), &runs), "B2's runs moved to B3, same allocation");
+    assert!(std::sync::Arc::ptr_eq(&rich_at(&s, "B4").unwrap(), &runs), "B3's runs moved to B4");
+    assert!(rich_at(&s, "B5").is_none(), "the plain same-text cell below did not gain runs");
+
+    s.execute("home.deleteRows", json!({"rows": "1:1"})).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&rich_at(&s, "B2").unwrap(), &runs), "deleting the row brings B2's runs back");
+    assert!(std::sync::Arc::ptr_eq(&rich_at(&s, "B3").unwrap(), &runs));
+    assert!(rich_at(&s, "B4").is_none(), "the plain cell is plain again at B4");
+    assert_eq!(v(&s, "B2"), Value::text("same"));
+}
+
+// ---- rich-text runs through copy/paste and fill (HANDOFF-AFTER-XLSX-FIX §2) ----
+
+/// Runs spelling `a` bold followed by `b` plain.
+fn rich_bold_split(a: &str, b: &str) -> std::sync::Arc<[cella_model::RichRun]> {
+    std::sync::Arc::from(
+        vec![
+            cella_model::RichRun { text: a.to_string(), bold: true, ..Default::default() },
+            cella_model::RichRun { text: b.to_string(), ..Default::default() },
+        ]
+        .into_boxed_slice(),
+    )
+}
+
+/// Runs spelling `a` plain followed by `b` italic: the same words as [`rich_bold_split`], other segments.
+fn rich_plain_italic_split(a: &str, b: &str) -> std::sync::Arc<[cella_model::RichRun]> {
+    std::sync::Arc::from(
+        vec![
+            cella_model::RichRun { text: a.to_string(), ..Default::default() },
+            cella_model::RichRun { text: b.to_string(), italic: true, ..Default::default() },
+        ]
+        .into_boxed_slice(),
+    )
+}
+
+fn put_rich_on(s: &mut Session, sheet: usize, cell: &str, runs: std::sync::Arc<[cella_model::RichRun]>) {
+    let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+    wb.sheet_mut(sheet).unwrap().rich_texts.insert(CellRef::parse(cell).unwrap(), runs);
+}
+
+fn rich_on(s: &Session, sheet: usize, cell: &str) -> Option<std::sync::Arc<[cella_model::RichRun]>> {
+    s.doc().unwrap().wb.sheet(sheet).unwrap().rich_texts.get(&CellRef::parse(cell).unwrap()).cloned()
+}
+
+fn style_on(s: &Session, sheet: usize, cell: &str) -> cella_model::StyleId {
+    s.doc().unwrap().wb.sheet(sheet).unwrap().cell(CellRef::parse(cell).unwrap()).map(|c| c.style).unwrap_or_default()
+}
+
+/// Ordinary copy (All): value and rich runs travel, the destination shares the source's
+/// allocation, the source and a same-text neighbour keep their own segments, and the paste
+/// reads the clipboard snapshot taken at copy time — editing the source afterwards (which
+/// drops the source's own runs) does not change what the paste writes.
+#[test]
+fn rich_paste_all_carries_runs_snapshot_and_shares_arc() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "same"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "same"})).unwrap();
+    s.execute("cell.set", json!({"cell": "C1", "input": "old"})).unwrap();
+    let runs_a = rich_bold_split("sa", "me");
+    let runs_b = rich_plain_italic_split("sa", "me");
+    put_rich_on(&mut s, 0, "A1", runs_a.clone());
+    put_rich_on(&mut s, 0, "B1", runs_b.clone());
+
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "C1"})).unwrap();
+    assert_eq!(v(&s, "C1"), Value::text("same"));
+    let c1 = rich_on(&s, 0, "C1").expect("All paste carries the source runs");
+    assert_eq!(c1.as_ref(), runs_a.as_ref(), "segments travel verbatim");
+    assert!(std::sync::Arc::ptr_eq(&c1, &runs_a), "the paste clones the Arc, never the segment array");
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "A1").unwrap(), &runs_a), "the source is unchanged");
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "B1").unwrap(), &runs_b), "the same-text twin keeps its own segments");
+
+    // All except borders carries the runs too.
+    s.execute("edit.pasteSpecial", json!({"what": "allExceptBorders", "at": "D1"})).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "D1").unwrap(), &runs_a));
+
+    // Snapshot at copy time: retyping the source drops its runs there, not in the clipboard.
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "changed"})).unwrap();
+    assert!(rich_on(&s, 0, "A1").is_none(), "retyping the source drops its runs");
+    s.execute("edit.paste", json!({"at": "E1"})).unwrap();
+    assert_eq!(v(&s, "E1"), Value::text("same"), "the paste writes the copy-time text, not the edited source");
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "E1").unwrap(), &runs_a), "and its copy-time segments");
+}
+
+/// Values paste: the text travels without runs and the target's own runs are cleared;
+/// Formats paste: only the whole-cell style travels, the target keeps its text and its
+/// segments (also on the transposed, unbatched write path).
+#[test]
+fn rich_paste_values_strips_runs_and_formats_keeps_target() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "same"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D1", "input": "dest"})).unwrap();
+    s.execute("cell.set", json!({"cell": "E1", "input": "keep"})).unwrap();
+    s.execute("cell.set", json!({"cell": "F1", "input": "dest"})).unwrap();
+    let runs_a = rich_bold_split("sa", "me");
+    let runs_e = rich_plain_italic_split("ke", "ep");
+    put_rich_on(&mut s, 0, "A1", runs_a);
+    put_rich_on(&mut s, 0, "D1", rich_bold_split("de", "st"));
+    put_rich_on(&mut s, 0, "E1", runs_e.clone());
+    put_rich_on(&mut s, 0, "F1", rich_bold_split("de", "st"));
+    s.execute("home.bold", json!({"range": "A1"})).unwrap();
+    let src_style = style_on(&s, 0, "A1");
+
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "values", "at": "D1"})).unwrap();
+    assert_eq!(v(&s, "D1"), Value::text("same"));
+    assert!(rich_on(&s, 0, "D1").is_none(), "Values pastes no runs and clears the target's");
+
+    s.execute("edit.pasteSpecial", json!({"what": "valuesAndNumberFormats", "at": "F1"})).unwrap();
+    assert!(rich_on(&s, 0, "F1").is_none(), "Values+number formats strips runs too");
+
+    s.execute("edit.pasteSpecial", json!({"what": "formats", "at": "E1"})).unwrap();
+    assert_eq!(v(&s, "E1"), Value::text("keep"), "Formats paste keeps the target text");
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "E1").unwrap(), &runs_e), "and its segments");
+    assert_eq!(style_on(&s, 0, "E1"), src_style, "only the whole-cell style travelled");
+
+    // Transposed paste writes cell by cell (no row batch): Formats still keeps the segments.
+    s.execute("cell.set", json!({"cell": "G1", "input": "stay"})).unwrap();
+    let runs_g = rich_bold_split("st", "ay");
+    put_rich_on(&mut s, 0, "G1", runs_g.clone());
+    s.execute("edit.pasteSpecial", json!({"what": "formats", "at": "G1", "transpose": true})).unwrap();
+    assert_eq!(v(&s, "G1"), Value::text("stay"));
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "G1").unwrap(), &runs_g), "transposed Formats paste keeps the segments");
+}
+
+/// Pasting a plain cell (All) over a rich-text cell clears the target's entry outright:
+/// no orphan runs whose concatenation no longer spells the cell.
+#[test]
+fn rich_paste_all_from_plain_source_clears_dest_runs() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "G1", "input": "same"})).unwrap();
+    s.execute("cell.set", json!({"cell": "H1", "input": "plain"})).unwrap();
+    put_rich_on(&mut s, 0, "G1", rich_bold_split("sa", "me"));
+    s.execute("edit.copy", json!({"range": "H1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "G1"})).unwrap();
+    assert_eq!(v(&s, "G1"), Value::text("plain"));
+    assert!(s.doc().unwrap().wb.active().unwrap().rich_texts.is_empty(), "no orphan runs remain anywhere");
+}
+
+/// Cut-and-paste to another sheet moves the runs with the cell and leaves nothing behind.
+#[test]
+fn rich_paste_cut_moves_runs_cross_sheet() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "same"})).unwrap();
+    let runs_a = rich_bold_split("sa", "me");
+    put_rich_on(&mut s, 0, "A1", runs_a.clone());
+    s.execute("edit.cut", json!({"range": "A1"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Dest"})).unwrap();
+    s.execute("edit.paste", json!({"at": "B2"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(1).unwrap().value(CellRef::parse("B2").unwrap()), Value::text("same"));
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 1, "B2").unwrap(), &runs_a), "the runs moved sheets with the cell");
+    assert!(s.doc().unwrap().wb.sheet(0).unwrap().cell(CellRef::parse("A1").unwrap()).is_none(), "the source cell is gone");
+    assert!(rich_on(&s, 0, "A1").is_none(), "and so are its runs");
+}
+
+/// Overlapping copy: the destination block overlaps the source, so the paste must read the
+/// copy-time snapshot — C1 receives B1's original segments (runs_b), not the runs A1 just
+/// wrote into B1 (runs_a).
+#[test]
+fn rich_paste_overlap_uses_snapshot_not_cascade() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["same", "same"]]})).unwrap();
+    let runs_a = rich_bold_split("sa", "me");
+    let runs_b = rich_plain_italic_split("sa", "me");
+    put_rich_on(&mut s, 0, "A1", runs_a.clone());
+    put_rich_on(&mut s, 0, "B1", runs_b.clone());
+    s.execute("edit.copy", json!({"range": "A1:B1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "B1"})).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "B1").unwrap(), &runs_a), "B1 now holds A1's copy");
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "C1").unwrap(), &runs_b), "C1 holds B1's snapshot copy, not a cascade of A1's");
+}
+
+/// Undo restores the target's pre-paste runs; redo replays the paste's runs.
+#[test]
+fn rich_paste_undo_redo_restores_runs() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "same"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "keep"})).unwrap();
+    let runs_a = rich_bold_split("sa", "me");
+    let runs_b = rich_plain_italic_split("ke", "ep");
+    put_rich_on(&mut s, 0, "A1", runs_a.clone());
+    put_rich_on(&mut s, 0, "B1", runs_b.clone());
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "B1"})).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "B1").unwrap(), &runs_a));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(v(&s, "B1"), Value::text("keep"));
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "B1").unwrap(), &runs_b), "undo brings the old segments back");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(v(&s, "B1"), Value::text("same"));
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "B1").unwrap(), &runs_a), "redo replays them");
+}
+
+/// A multi-area copy packs its areas into one block: each packed cell takes its own area's
+/// segments, sharing the allocation.
+#[test]
+fn rich_paste_multi_area_copy_carries_runs() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "same"})).unwrap();
+    s.execute("cell.set", json!({"cell": "C1", "input": "same"})).unwrap();
+    let runs_a = rich_bold_split("sa", "me");
+    let runs_c = rich_plain_italic_split("sa", "me");
+    put_rich_on(&mut s, 0, "A1", runs_a.clone());
+    put_rich_on(&mut s, 0, "C1", runs_c.clone());
+    s.execute("edit.copy", json!({"range": "A1,C1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "E1"})).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "E1").unwrap(), &runs_a), "the first area's segments");
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "F1").unwrap(), &runs_c), "the second area's segments");
+}
+
+/// Copy-fill matches each target to its seed cell by position — two seeds with the same
+/// text but different segments fill alternately without bleeding into each other — and
+/// shares the seed's Arc. Filling upward matches by the same positions, reversed.
+#[test]
+fn rich_fill_down_matches_seed_position_and_shares_arc() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["same"], ["same"], ["same"]]})).unwrap();
+    let runs_a = rich_bold_split("sa", "me");
+    let runs_b = rich_plain_italic_split("sa", "me");
+    put_rich_on(&mut s, 0, "A1", runs_a.clone());
+    put_rich_on(&mut s, 0, "A2", runs_b.clone());
+    put_rich_on(&mut s, 0, "A3", rich_plain_italic_split("sa", "me"));
+    s.execute("edit.autoFill", json!({"source": "A1:A2", "target": "A1:A4"})).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "A3").unwrap(), &runs_a), "the third row repeats the first seed");
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "A4").unwrap(), &runs_b), "the fourth repeats the second");
+
+    // Upward: A2 takes the nearer seed's segments (A4's), A1 the farther one's (A3's).
+    let mut s = {
+        let mut n = Session::new();
+        n.new_workbook();
+        n
+    };
+    s.execute("range.setValues", json!({"range": "A1", "values": [["same"], ["same"], ["same"], ["same"]]})).unwrap();
+    let top = rich_bold_split("sa", "me");
+    let bottom = rich_plain_italic_split("sa", "me");
+    put_rich_on(&mut s, 0, "A3", top.clone());
+    put_rich_on(&mut s, 0, "A4", bottom.clone());
+    s.execute("edit.autoFill", json!({"source": "A3:A4", "target": "A1:A4"})).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "A2").unwrap(), &bottom), "upward fill: nearest seed");
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "A1").unwrap(), &top), "upward fill: next seed");
+}
+
+/// Rightward copy-fill is the same seed-position matching along a row: two seeds with the
+/// same text but different segments land alternately, sharing their seed's Arc.
+#[test]
+fn rich_fill_right_matches_seed_position_and_shares_arc() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["same", "same"]]})).unwrap();
+    let runs_a = rich_bold_split("sa", "me");
+    let runs_b = rich_plain_italic_split("sa", "me");
+    put_rich_on(&mut s, 0, "A1", runs_a.clone());
+    put_rich_on(&mut s, 0, "B1", runs_b.clone());
+    s.execute("edit.autoFill", json!({"source": "A1:B1", "target": "A1:D1"})).unwrap();
+    assert_eq!(v(&s, "C1"), Value::text("same"));
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "C1").unwrap(), &runs_a), "C1 repeats the first seed's segments");
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "D1").unwrap(), &runs_b), "D1 repeats the second seed's segments");
+}
+
+/// Ordinary All paste of a formula cell: the formula's relative references shift to the
+/// destination, the whole-cell style travels with it, and no runs entry appears.
+#[test]
+fn rich_paste_all_shifts_formula_and_carries_style() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "B1", "values": [[2]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "D1", "values": [[4]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "A3", "input": "=B1*2"})).unwrap();
+    s.execute("home.bold", json!({"range": "A3"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A3"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "C3"})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    let at = CellRef::parse("C3").unwrap();
+    let formula = sh.cell(at).and_then(|c| c.formula).expect("the formula travelled");
+    assert_eq!(formula.text_at(at).as_deref(), Some("D1*2"), "relative references shift with the paste");
+    assert_eq!(v(&s, "C3"), Value::Number(8.0), "D1 is 4, so the shifted formula reads 8");
+    assert_eq!(style_on(&s, 0, "C3"), style_on(&s, 0, "A3"), "the whole-cell style travelled");
+    assert!(rich_on(&s, 0, "C3").is_none(), "a formula cell carries no runs");
+}
+
+/// Fill variants: a series step changes the text, so no runs survive it; Formats fill
+/// changes only the style and keeps the target's segments; Values-only fill writes the
+/// seed text without taking its segments (the target keeps its own style).
+#[test]
+fn rich_fill_series_and_values_only_drop_runs_formats_fill_keeps() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "Item 1"})).unwrap();
+    put_rich_on(&mut s, 0, "A1", rich_bold_split("Item", " 1"));
+    s.execute("edit.autoFill", json!({"source": "A1", "target": "A1:A3"})).unwrap();
+    assert_eq!(v(&s, "A2"), Value::text("Item 2"));
+    assert!(rich_on(&s, 0, "A2").is_none(), "the text changed, so the seed's segments cannot travel");
+    assert!(rich_on(&s, 0, "A3").is_none());
+
+    // Formats fill over a rich target.
+    let mut s = {
+        let mut n = Session::new();
+        n.new_workbook();
+        n
+    };
+    s.execute("cell.set", json!({"cell": "A1", "input": "same"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "dest"})).unwrap();
+    let runs_dest = rich_bold_split("de", "st");
+    put_rich_on(&mut s, 0, "A2", runs_dest.clone());
+    s.execute("home.bold", json!({"range": "A1"})).unwrap();
+    s.execute("edit.autoFill", json!({"mode": "formats", "source": "A1", "target": "A1:A2"})).unwrap();
+    assert_eq!(v(&s, "A2"), Value::text("dest"), "Formats fill keeps the target text");
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "A2").unwrap(), &runs_dest), "and its segments");
+    assert_eq!(style_on(&s, 0, "A2"), style_on(&s, 0, "A1"), "only the style was filled");
+
+    // Values-only fill: same text, but no segments taken from the seed.
+    let mut s = {
+        let mut n = Session::new();
+        n.new_workbook();
+        n
+    };
+    s.execute("cell.set", json!({"cell": "A1", "input": "same"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "dest"})).unwrap();
+    put_rich_on(&mut s, 0, "A1", rich_bold_split("sa", "me"));
+    put_rich_on(&mut s, 0, "A2", rich_bold_split("de", "st"));
+    s.execute("home.bold", json!({"range": "A1"})).unwrap();
+    let dest_style = style_on(&s, 0, "A2");
+    s.execute("edit.autoFill", json!({"mode": "values", "source": "A1", "target": "A1:A2"})).unwrap();
+    assert_eq!(v(&s, "A2"), Value::text("same"));
+    assert!(rich_on(&s, 0, "A2").is_none(), "Values-only fill takes no segments from the seed");
+    assert_eq!(style_on(&s, 0, "A2"), dest_style, "and keeps the target's style");
+}
+
+/// Save and reopen: the pasted cell's segments come back segment for segment, and the
+/// Values-pasted cell reopens plain.
+#[test]
+fn rich_paste_save_reopen_keeps_segments() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "same"})).unwrap();
+    let runs_a = rich_bold_split("sa", "me");
+    put_rich_on(&mut s, 0, "A1", runs_a.clone());
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.paste", json!({"at": "C1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "values", "at": "D1"})).unwrap();
+    let bytes = cella_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    let (wb, _report) = cella_xlsx::read_xlsx(&bytes).unwrap();
+    let sh = wb.sheet(0).unwrap();
+    let at = |a: &str| CellRef::parse(a).unwrap();
+    assert_eq!(sh.rich_texts.get(&at("C1")).map(|r| r.as_ref()), Some(runs_a.as_ref()), "the pasted cell reopens with its segments");
+    assert_eq!(sh.rich_texts.get(&at("A1")).map(|r| r.as_ref()), Some(runs_a.as_ref()), "the source reopens with the same segments");
+    assert!(!sh.rich_texts.contains_key(&at("D1")), "the Values-pasted cell reopens plain");
+}
+
+/// Bulk `range.setValues` (≥64 cells, so each row flushes through `set_row_cells`) drops the
+/// overwritten cells' rich runs like the per-cell path (`set_cell`) does — no orphan runs left
+/// spelling nothing — while neighbours the write never reaches keep theirs. Covers all three
+/// flush shapes: end-of-row (A1), the prefix flushed by a null (A2), the null itself (B2,
+/// via `remove_cell`), and the same words typed back (C3).
+#[test]
+fn rich_bulk_set_values_clears_overwritten_runs() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "boldplain"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "prefixold"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B2", "input": "nullgone"})).unwrap();
+    s.execute("cell.set", json!({"cell": "C3", "input": "samewords"})).unwrap();
+    s.execute("cell.set", json!({"cell": "Z1", "input": "keepme"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A9", "input": "alsokeep"})).unwrap();
+    let runs_a1 = rich_bold_split("bold", "plain");
+    let runs_a2 = rich_bold_split("prefix", "old");
+    let runs_b2 = rich_plain_italic_split("null", "gone");
+    let runs_c3 = rich_bold_split("same", "words");
+    let runs_z1 = rich_bold_split("keep", "me");
+    let runs_a9 = rich_plain_italic_split("also", "keep");
+    put_rich_on(&mut s, 0, "A1", runs_a1.clone());
+    put_rich_on(&mut s, 0, "A2", runs_a2);
+    put_rich_on(&mut s, 0, "B2", runs_b2.clone());
+    put_rich_on(&mut s, 0, "C3", runs_c3);
+    put_rich_on(&mut s, 0, "Z1", runs_z1.clone());
+    put_rich_on(&mut s, 0, "A9", runs_a9.clone());
+
+    // 8x8 = 64 cells: exactly the bulk threshold. A1 takes new text, B2 a null, C3 its own
+    // words back; everything else is filler.
+    let mut rows: Vec<serde_json::Value> = Vec::new();
+    for r in 0..8 {
+        let mut row: Vec<serde_json::Value> = Vec::new();
+        for c in 0..8 {
+            row.push(json!(format!("v{r}-{c}")));
+        }
+        rows.push(serde_json::Value::Array(row));
+    }
+    rows[0][0] = json!("newtext");
+    rows[1][1] = serde_json::Value::Null;
+    rows[2][2] = json!("samewords");
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+
+    assert_eq!(v(&s, "A1"), Value::text("newtext"));
+    assert!(rich_on(&s, 0, "A1").is_none(), "end-of-row bulk flush drops the old runs");
+    assert!(rich_on(&s, 0, "A2").is_none(), "the prefix flush before the null drops the old runs");
+    assert_eq!(v(&s, "B2"), Value::Empty);
+    assert!(rich_on(&s, 0, "B2").is_none(), "the null-written cell keeps no runs");
+    assert_eq!(v(&s, "C3"), Value::text("samewords"));
+    assert!(rich_on(&s, 0, "C3").is_none(), "the same words typed back still drop the old runs");
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "Z1").unwrap(), &runs_z1), "the same-row neighbour keeps its runs");
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "A9").unwrap(), &runs_a9), "the untouched row keeps its runs");
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(sh.rich_texts.len(), 2, "no orphan runs remain: {:?}", sh.rich_texts.keys().collect::<Vec<_>>());
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("boldplain"));
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "A1").unwrap(), &runs_a1), "undo brings the old runs back");
+    assert_eq!(v(&s, "B2"), Value::text("nullgone"));
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "B2").unwrap(), &runs_b2), "undo brings the null cell's runs back");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("newtext"));
+    assert!(rich_on(&s, 0, "A1").is_none(), "redo drops the runs again");
+}
+
+/// Control group for the bulk test above: a small `range.setValues` stays on the per-cell
+/// path, which already drops the overwritten cell's runs.
+#[test]
+fn rich_small_set_values_clears_overwritten_runs() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "boldplain"})).unwrap();
+    put_rich_on(&mut s, 0, "A1", rich_bold_split("bold", "plain"));
+    s.execute("range.setValues", json!({"range": "A1", "values": [["newtext"]]})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("newtext"));
+    assert!(rich_on(&s, 0, "A1").is_none(), "the per-cell path drops the old runs");
+}
+
+/// The invariant every bulk path must keep: a stored rich entry always spells the text of
+/// the cell it sits on. Entries on emptied cells, or spelling replaced text, are orphans.
+fn assert_no_orphan_runs(s: &Session) {
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    for (c, runs) in &sh.rich_texts {
+        let v = sh.value(*c);
+        let Value::Text(t) = &v else { panic!("orphan rich runs at {c:?} on non-text {v:?}") };
+        assert!(cella_model::rich_runs_spell(runs, t), "orphan rich runs at {c:?} do not spell {t:?}");
+    }
+}
+
+/// P0 probe: a row sort is a permutation — the runs travel with their cells (like comments,
+/// hyperlinks and pictures already do), cells outside the body keep theirs, and undo/redo
+/// restore both positions. A save/reopen after the sort keeps the segments on the moved text.
+#[test]
+fn rich_path_sort_moves_runs_with_cells() {
+    let mut s = s();
+    for (cell, txt) in [("A1", "ccc"), ("A2", "aaa"), ("A3", "bbb"), ("B1", "b-one"), ("B2", "b-two"), ("B3", "b-three"), ("D1", "outside")] {
+        s.execute("cell.set", json!({"cell": cell, "input": txt})).unwrap();
+    }
+    let runs_a1 = rich_bold_split("cc", "c");
+    let runs_a2 = rich_plain_italic_split("aa", "a");
+    let runs_b3 = rich_bold_split("b-th", "ree");
+    let runs_d1 = rich_plain_italic_split("out", "side");
+    put_rich_on(&mut s, 0, "A1", runs_a1.clone());
+    put_rich_on(&mut s, 0, "A2", runs_a2.clone());
+    put_rich_on(&mut s, 0, "B3", runs_b3.clone());
+    put_rich_on(&mut s, 0, "D1", runs_d1.clone());
+    s.execute("data.sort", json!({"range": "A1:B3", "header": false, "keys": [{"column": "A"}]})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("aaa"));
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "A1").unwrap(), &runs_a2), "A1 takes former A2's runs");
+    assert_eq!(v(&s, "A2"), Value::text("bbb"));
+    assert!(rich_on(&s, 0, "A2").is_none(), "former A3 had no runs");
+    assert_eq!(v(&s, "A3"), Value::text("ccc"));
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "A3").unwrap(), &runs_a1), "A3 takes former A1's runs");
+    assert_eq!(v(&s, "B2"), Value::text("b-three"));
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "B2").unwrap(), &runs_b3), "B2 takes former B3's runs");
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "D1").unwrap(), &runs_d1), "outside the body nothing moves");
+    assert_no_orphan_runs(&s);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("ccc"));
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "A1").unwrap(), &runs_a1), "undo puts the runs back");
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "B3").unwrap(), &runs_b3));
+    assert_no_orphan_runs(&s);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "A1").unwrap(), &runs_a2), "redo sorts them again");
+    let bytes = cella_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    let (wb, _report) = cella_xlsx::read_xlsx(&bytes).unwrap();
+    let at = CellRef::parse("A1").unwrap();
+    assert_eq!(wb.sheet(0).unwrap().rich_texts.get(&at).map(|r| r.as_ref()), Some(runs_a2.as_ref()), "the sorted cell reopens with its segments");
+}
+
+/// P0 probe: a column sort permutes columns — same travel rule on the other axis (it writes
+/// through the per-cell path, so this also pins that clearing-then-restoring stays consistent).
+#[test]
+fn rich_path_column_sort_moves_runs_with_cells() {
+    let mut s = s();
+    for (cell, txt) in [("A1", "ccc"), ("B1", "aaa"), ("C1", "bbb"), ("A2", "v1"), ("B2", "v2"), ("C2", "v3")] {
+        s.execute("cell.set", json!({"cell": cell, "input": txt})).unwrap();
+    }
+    let runs_a1 = rich_bold_split("cc", "c");
+    let runs_c2 = rich_plain_italic_split("v", "3");
+    put_rich_on(&mut s, 0, "A1", runs_a1.clone());
+    put_rich_on(&mut s, 0, "C2", runs_c2.clone());
+    s.execute("data.sort", json!({"range": "A1:C2", "header": false, "orientation": "columns", "keys": [{"row": 1}]})).unwrap();
+    assert_eq!(v(&s, "C1"), Value::text("ccc"));
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "C1").unwrap(), &runs_a1), "C1 takes former A1's runs");
+    assert_eq!(v(&s, "A1"), Value::text("aaa"));
+    assert!(rich_on(&s, 0, "A1").is_none());
+    assert_eq!(v(&s, "B2"), Value::text("v3"));
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "B2").unwrap(), &runs_c2), "B2 takes former C2's runs");
+    assert_no_orphan_runs(&s);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "A1").unwrap(), &runs_a1), "undo puts the runs back");
+    assert_no_orphan_runs(&s);
+}
+
+/// P0 probe: quick sort (Sort Z→A) shares the sort core — runs follow there too.
+#[test]
+fn rich_path_quick_sort_moves_runs_with_cells() {
+    let mut s = s();
+    for (cell, txt) in [("A1", "aaa"), ("A2", "ccc"), ("A3", "bbb")] {
+        s.execute("cell.set", json!({"cell": cell, "input": txt})).unwrap();
+    }
+    let runs_a1 = rich_bold_split("aa", "a");
+    let runs_a2 = rich_plain_italic_split("cc", "c");
+    put_rich_on(&mut s, 0, "A1", runs_a1.clone());
+    put_rich_on(&mut s, 0, "A2", runs_a2.clone());
+    s.execute("data.sortDescending", json!({"range": "A1:A3", "column": "A"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("ccc"));
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "A1").unwrap(), &runs_a2));
+    assert_eq!(v(&s, "A3"), Value::text("aaa"));
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "A3").unwrap(), &runs_a1));
+    assert_no_orphan_runs(&s);
+}
+
+/// P0 probe: Clear Contents over exactly the used range takes the whole-sheet fast path —
+/// every content goes, so every run must go too. Undo brings values and runs back.
+#[test]
+fn rich_path_clear_contents_whole_used_drops_runs() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "boldplain"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "oldtext"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "plain"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B2", "input": "x"})).unwrap();
+    let runs_a1 = rich_bold_split("bold", "plain");
+    let runs_a2 = rich_plain_italic_split("old", "text");
+    put_rich_on(&mut s, 0, "A1", runs_a1.clone());
+    put_rich_on(&mut s, 0, "A2", runs_a2.clone());
+    s.execute("edit.clearContents", json!({"range": "A1:B2"})).unwrap();
+    for a in ["A1", "A2", "B1", "B2"] {
+        assert_eq!(v(&s, a), Value::Empty, "{a} cleared");
+    }
+    assert!(rich_on(&s, 0, "A1").is_none() && rich_on(&s, 0, "A2").is_none(), "no runs survive a whole-used clear");
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().rich_texts.len(), 0, "no orphan runs remain");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("boldplain"));
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "A1").unwrap(), &runs_a1), "undo brings the runs back");
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "A2").unwrap(), &runs_a2));
+    assert_no_orphan_runs(&s);
+}
+
+/// P0 probe: Clear All over exactly the used range — same whole-sheet rule, runs included.
+#[test]
+fn rich_path_clear_all_whole_used_drops_runs() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "boldplain"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "plain"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B2", "input": "x"})).unwrap();
+    put_rich_on(&mut s, 0, "A1", rich_bold_split("bold", "plain"));
+    s.execute("edit.clearAll", json!({"range": "A1:B2"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Empty);
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().rich_texts.len(), 0, "no orphan runs remain");
+    assert_no_orphan_runs(&s);
+}
+
+/// P0 probe (control): a partial Clear Contents drops only its cells' runs, and Clear
+/// Formats changes no text so the runs stay.
+#[test]
+fn rich_path_clear_partial_and_formats() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "boldplain"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "keepme"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "x"})).unwrap();
+    let runs_b1 = rich_plain_italic_split("keep", "me");
+    put_rich_on(&mut s, 0, "A1", rich_bold_split("bold", "plain"));
+    put_rich_on(&mut s, 0, "B1", runs_b1.clone());
+    s.execute("edit.clearContents", json!({"range": "A1:A1"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Empty);
+    assert!(rich_on(&s, 0, "A1").is_none());
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "B1").unwrap(), &runs_b1), "the untouched neighbour keeps its runs");
+    s.execute("edit.clearFormats", json!({"range": "B1:B1"})).unwrap();
+    assert_eq!(v(&s, "B1"), Value::text("keepme"));
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "B1").unwrap(), &runs_b1), "formats-only clear keeps the segments");
+    assert_no_orphan_runs(&s);
+}
+
+/// P0 probe: Find & Replace rewrites text through `set_cell` — replaced cells drop their
+/// runs (they no longer spell the new text), missed cells keep theirs.
+#[test]
+fn rich_path_replace_drops_runs() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "boldplain"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "zzz"})).unwrap();
+    let runs_a1 = rich_bold_split("bold", "plain");
+    let runs_b1 = rich_plain_italic_split("z", "zz");
+    put_rich_on(&mut s, 0, "A1", runs_a1.clone());
+    put_rich_on(&mut s, 0, "B1", runs_b1.clone());
+    s.execute("edit.replace", json!({"what": "bold", "with": "new"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("newplain"));
+    assert!(rich_on(&s, 0, "A1").is_none(), "replaced text drops the old runs");
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "B1").unwrap(), &runs_b1), "a missed cell keeps its runs");
+    assert_no_orphan_runs(&s);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("boldplain"));
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "A1").unwrap(), &runs_a1), "undo brings the runs back");
+}
+
+/// P0 probe: a series fill writes fresh values over rich destinations — their runs go.
+#[test]
+fn rich_path_autofill_series_drops_dest_runs() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "7"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "oldtext"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A3", "input": "older2"})).unwrap();
+    put_rich_on(&mut s, 0, "A2", rich_plain_italic_split("old", "text"));
+    put_rich_on(&mut s, 0, "A3", rich_bold_split("old", "er2"));
+    s.execute("edit.autoFill", json!({"source": "A1", "target": "A1:A3", "mode": "extend"})).unwrap();
+    assert_eq!(v(&s, "A2"), Value::Number(8.0));
+    assert_eq!(v(&s, "A3"), Value::Number(9.0));
+    assert!(rich_on(&s, 0, "A2").is_none() && rich_on(&s, 0, "A3").is_none(), "series values drop the old runs");
+    assert_no_orphan_runs(&s);
+}
+
+/// P0 probe: a copy fill over a rich destination replaces its runs with the seed's (the
+/// destination's old segments do not survive under the new text).
+#[test]
+fn rich_path_autofill_copy_replaces_dest_runs() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "seedtext"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "oldtext"})).unwrap();
+    let runs_seed = rich_bold_split("seed", "text");
+    put_rich_on(&mut s, 0, "A1", runs_seed.clone());
+    put_rich_on(&mut s, 0, "A2", rich_plain_italic_split("old", "text"));
+    s.execute("edit.autoFill", json!({"source": "A1", "target": "A1:A3"})).unwrap();
+    assert_eq!(v(&s, "A2"), Value::text("seedtext"));
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "A2").unwrap(), &runs_seed), "dest takes the seed's runs, not its own old ones");
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "A3").unwrap(), &runs_seed));
+    assert_no_orphan_runs(&s);
+}
+
+/// P0 probe: a Values-only paste over a whole 8x8 block (the bulk paste path) drops the
+/// destinations' runs and leaves the neighbour below the block untouched.
+#[test]
+fn rich_path_paste_values_large_drops_dest_runs() {
+    let mut s = s();
+    let mut rows: Vec<serde_json::Value> = Vec::new();
+    for r in 0..8 {
+        let mut row: Vec<serde_json::Value> = Vec::new();
+        for c in 0..8 {
+            row.push(json!(format!("src{r}-{c}")));
+        }
+        rows.push(serde_json::Value::Array(row));
+    }
+    s.execute("range.setValues", json!({"range": "J1", "values": rows})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "boldplain"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A9", "input": "alsokeep"})).unwrap();
+    let runs_a9 = rich_plain_italic_split("also", "keep");
+    put_rich_on(&mut s, 0, "A1", rich_bold_split("bold", "plain"));
+    put_rich_on(&mut s, 0, "A9", runs_a9.clone());
+    s.execute("edit.copy", json!({"range": "J1:Q8"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "values", "at": "A1"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("src0-0"));
+    assert!(rich_on(&s, 0, "A1").is_none(), "values paste drops dest runs");
+    assert_eq!(v(&s, "A9"), Value::text("alsokeep"));
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "A9").unwrap(), &runs_a9), "below the block nothing changes");
+    assert_no_orphan_runs(&s);
+}
+
+/// P0 probe: cut+paste on one sheet moves value and runs together; the destination's own
+/// old runs are replaced, the source is left empty and runless.
+#[test]
+fn rich_path_cut_paste_moves_runs() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "boldplain"})).unwrap();
+    s.execute("cell.set", json!({"cell": "C3", "input": "destold"})).unwrap();
+    let runs_a1 = rich_bold_split("bold", "plain");
+    let runs_c3 = rich_plain_italic_split("dest", "old");
+    put_rich_on(&mut s, 0, "A1", runs_a1.clone());
+    put_rich_on(&mut s, 0, "C3", runs_c3.clone());
+    s.execute("edit.cut", json!({"range": "A1"})).unwrap();
+    s.execute("edit.paste", json!({"at": "C3"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Empty);
+    assert!(rich_on(&s, 0, "A1").is_none(), "the source keeps no runs");
+    assert_eq!(v(&s, "C3"), Value::text("boldplain"));
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "C3").unwrap(), &runs_a1), "the destination takes the source's runs");
+    assert_no_orphan_runs(&s);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "A1").unwrap(), &runs_a1), "undo moves them back");
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "C3").unwrap(), &runs_c3));
+    assert_no_orphan_runs(&s);
+}
+
+/// P0 probe: deleting a column shifts the cells left — values and runs travel together,
+/// undo restores the column.
+#[test]
+fn rich_path_delete_columns_shift_runs() {
+    let mut s = s();
+    for (cell, txt) in [("A1", "aaa"), ("B1", "boldplain"), ("C1", "keepme"), ("D1", "ddd")] {
+        s.execute("cell.set", json!({"cell": cell, "input": txt})).unwrap();
+    }
+    let runs_b1 = rich_bold_split("bold", "plain");
+    let runs_c1 = rich_plain_italic_split("keep", "me");
+    put_rich_on(&mut s, 0, "B1", runs_b1.clone());
+    put_rich_on(&mut s, 0, "C1", runs_c1.clone());
+    s.execute("home.deleteColumns", json!({"cols": "B:B"})).unwrap();
+    assert_eq!(v(&s, "B1"), Value::text("keepme"));
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "B1").unwrap(), &runs_c1), "runs shift with the cells");
+    assert_eq!(v(&s, "C1"), Value::text("ddd"));
+    assert!(rich_on(&s, 0, "C1").is_none());
+    assert_eq!(v(&s, "D1"), Value::Empty);
+    assert_no_orphan_runs(&s);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "B1").unwrap(), &runs_b1), "undo restores the column");
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "C1").unwrap(), &runs_c1));
+    assert_no_orphan_runs(&s);
+}
+
+/// P0 probe: Delete Cells (shift left) moves the trailing cells into the gap with their runs.
+#[test]
+fn rich_path_delete_cells_shift_runs() {
+    let mut s = s();
+    for (cell, txt) in [("A3", "aaa"), ("B3", "boldplain"), ("C3", "keepme"), ("D3", "ddd"), ("E3", "eee")] {
+        s.execute("cell.set", json!({"cell": cell, "input": txt})).unwrap();
+    }
+    let runs_b3 = rich_bold_split("bold", "plain");
+    let runs_c3 = rich_plain_italic_split("keep", "me");
+    put_rich_on(&mut s, 0, "B3", runs_b3.clone());
+    put_rich_on(&mut s, 0, "C3", runs_c3.clone());
+    s.execute("home.deleteCells", json!({"range": "B3", "shift": "left"})).unwrap();
+    assert_eq!(v(&s, "B3"), Value::text("keepme"));
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "B3").unwrap(), &runs_c3), "runs shift with the cells");
+    assert_eq!(v(&s, "C3"), Value::text("ddd"));
+    assert!(rich_on(&s, 0, "C3").is_none());
+    assert_eq!(v(&s, "E3"), Value::Empty);
+    assert_no_orphan_runs(&s);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "B3").unwrap(), &runs_b3), "undo restores the cells");
+    assert_no_orphan_runs(&s);
+}
+
+/// P0 probe: Remove Duplicates compacts the kept rows up — their runs travel with them,
+/// the removed duplicate's runs go with its row.
+#[test]
+fn rich_path_remove_duplicates_moves_runs_up() {
+    let mut s = s();
+    for (cell, txt) in [("A1", "dupone"), ("A2", "dupone"), ("A3", "uniq"), ("B1", "b-one"), ("B2", "b-two"), ("B3", "b-three")] {
+        s.execute("cell.set", json!({"cell": cell, "input": txt})).unwrap();
+    }
+    let runs_b1 = rich_bold_split("b-", "one");
+    let runs_b3 = rich_bold_split("b-", "three");
+    put_rich_on(&mut s, 0, "B1", runs_b1.clone());
+    put_rich_on(&mut s, 0, "B2", rich_plain_italic_split("b-", "two"));
+    put_rich_on(&mut s, 0, "B3", runs_b3.clone());
+    s.execute("data.removeDuplicates", json!({"range": "A1:B3", "header": false, "columns": ["A"]})).unwrap();
+    assert_eq!(v(&s, "A2"), Value::text("uniq"));
+    assert_eq!(v(&s, "B2"), Value::text("b-three"));
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "B2").unwrap(), &runs_b3), "the kept row's runs move up with it");
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "B1").unwrap(), &runs_b1));
+    assert_eq!(v(&s, "A3"), Value::Empty);
+    assert!(rich_on(&s, 0, "B3").is_none(), "the removed row keeps no runs behind");
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().rich_texts.len(), 2);
+    assert_no_orphan_runs(&s);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&rich_on(&s, 0, "B3").unwrap(), &runs_b3), "undo brings the row back");
+    assert_no_orphan_runs(&s);
 }
 
 /// Insert › Link sorts a target as Excel's dialog does: a sheet reference, a defined name or `#…` is

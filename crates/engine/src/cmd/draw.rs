@@ -1,4 +1,4 @@
-//! Draw tab: pen and eraser tools, ink strokes, Ink to Shape.
+//! Draw tab: pen and eraser tools, ink strokes.
 
 use cella_core::CellRef;
 use cella_model::*;
@@ -15,15 +15,6 @@ pub fn specs() -> Vec<CommandSpec> {
             ok()
         }),
         cmd!("draw.stroke", "Ink Stroke", [], None, "{points: [[x,y],…] in sheet points, color?: hex, width?: 2}", has_doc, stroke),
-        cmd!(
-            "draw.inkToShape",
-            "Ink to Shape",
-            ["Draw", "Convert"],
-            None,
-            "{id?} converts an ink stroke (default: the last) into a rectangle, ellipse, triangle or line",
-            has_doc,
-            ink_to_shape
-        ),
     ]
 }
 
@@ -113,47 +104,4 @@ pub fn ink_width(sh: &Shape) -> f32 {
 
 pub fn ink_points(sh: &Shape) -> Vec<[f32; 2]> {
     parse_points(&sh.text)
-}
-
-fn ink_to_shape(s: &mut Session, p: &Json) -> Result<Json> {
-    let si = s.doc()?.wb.active_sheet;
-    let id = u32_param(p, "id");
-    edit(s, |cx| {
-        let sh = cx.sheet_mut(si)?;
-        let idx = match id {
-            Some(id) => sh.shapes.iter().position(|x| x.id == id && x.kind == ShapeKind::Ink),
-            None => sh.shapes.iter().rposition(|x| x.kind == ShapeKind::Ink),
-        }
-        .ok_or_else(|| bad("draw.inkToShape", "no ink stroke to convert"))?;
-        let ink = sh.shapes.get_mut(idx).ok_or_else(|| bad("draw.inkToShape", "gone"))?;
-        let pts = parse_points(&ink.text);
-        let (w, h) = (ink.anchor.width.max(1.0), ink.anchor.height.max(1.0));
-        let closed = match (pts.first(), pts.last()) {
-            (Some(a), Some(b)) => ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt() < 0.25 * w.max(h),
-            _ => false,
-        };
-        let kind = if !closed {
-            ShapeKind::Line
-        } else {
-            // Corners hugging the bounding box mean a rectangle; one apex at the top a triangle.
-            let near = |cx: f32, cy: f32| pts.iter().any(|q| ((q[0] - cx).powi(2) + (q[1] - cy).powi(2)).sqrt() < 0.15 * w.min(h).max(8.0));
-            let corners = [near(0.0, 0.0), near(w, 0.0), near(0.0, h), near(w, h)].iter().filter(|b| **b).count();
-            let apex = near(w / 2.0, 0.0);
-            if corners >= 3 {
-                ShapeKind::Rectangle
-            } else if apex && near(0.0, h) && near(w, h) {
-                ShapeKind::Triangle
-            } else {
-                ShapeKind::Ellipse
-            }
-        };
-        let color = ink.line;
-        ink.kind = kind;
-        ink.fill = if kind == ShapeKind::Line { color } else { Color::Auto };
-        ink.text = String::new();
-        if kind == ShapeKind::Line && pts.first().zip(pts.last()).is_some_and(|(a, b)| a[1] > b[1]) {
-            // Lines are drawn top-left to bottom-right; keep the stroke direction simple.
-        }
-        Ok(json!({"kind": format!("{kind:?}")}))
-    })
 }

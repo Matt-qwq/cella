@@ -24,6 +24,14 @@ encrypted), hold a real data set (the query pipeline, Parquet, the DAX data mode
 drive every action (MCP, control channel, CLI), and be fast doing it. English and Simplified
 Chinese, deliberately.
 
+> **Scope supersedes the parity reading (2026-12-23):** [product-scope.md](product-scope.md)
+> is the authority for what Cella will and will not surface — a deterministic local engine
+> with AI-controllable interfaces, AI optional and off by default, and no goal of
+> replicating every Excel button. "Measured against Excel only" below stays true as a
+> measurement statement; the percentages in [target-app-parity.md](target-app-parity.md)
+> are coverage instruments, not a completion target, and the eleven UI-hidden / four
+> removed features there are not gaps to close.
+
 - **Measured against Excel only.** The upstream line (`storytold/gridcraft`, forked at v0.11.1) is
   **no longer tracked**: the eighteen-batch adoption round of 11-16 is closed as the last planned
   port, there is no adoption queue and no "parity with upstream" figure, and the histories are not

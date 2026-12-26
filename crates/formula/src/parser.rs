@@ -331,7 +331,7 @@ impl Parser {
             Tok::Sheet(a, b) => {
                 let sheet = match b {
                     Some(b) => SheetSel::Span(a, b),
-                    None => SheetSel::Named(a),
+                    None => SheetSel::from_external_name(&a).or_else(|| SheetSel::from_file_name(&a)).unwrap_or(SheetSel::Named(a)),
                 };
                 match self.next() {
                     Tok::Word(w) => self.reference_from_word(sheet, &w),

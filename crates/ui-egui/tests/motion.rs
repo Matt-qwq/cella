@@ -36,14 +36,35 @@ fn a_big_save_is_announced_then_confirmed() {
     let _ = std::fs::remove_file(&path);
     assert!(h.state().save_is_likely_slow(), "the cell count says the workbook is big");
     h.state_mut().run_or_alert("file.save", json!({"path": path.display().to_string()}));
+    // This is the frame that announces the save: the card is up with this file's count and is
+    // modal. The write runs on a worker, so a fast save may go straight to the toast; no later
+    // frame is required to exist.
     let busy = h.state().busy.clone().expect("the save is announced before it blocks");
     assert_eq!(busy.label, "Saving", "{}", busy.label);
-    assert!(busy.fraction.is_some(), "a save knows it has stages");
-    assert!(!path.exists(), "nothing is written in the frame that announces it");
-    h.step();
+    assert!(busy.modal, "the save card covers the window");
+    assert!(busy.detail.contains("big.xlsx"), "the card names the file: {:?}", busy.detail);
+    assert!(busy.detail.contains("cells"), "the card names what it is writing: {:?}", busy.detail);
+    // A fraction is checked only when one is observed: whether the writer ever reports one is
+    // save_progress.rs's subject, not a requirement on any particular frame here.
+    assert!(busy.fraction.is_none_or(|f| (0.0..=1.0).contains(&f)), "a save's fraction stays a fraction: {:?}", busy.fraction);
+    // Drive frames until the worker answers, within a bound, as save_progress.rs does.
+    let mut frames = 0;
+    while h.state().toast.is_none() && frames < 400 {
+        h.run_steps(1);
+        frames += 1;
+        if let Some(busy) = h.state().busy.as_ref()
+            && let Some(fraction) = busy.fraction
+        {
+            assert!((0.0..=1.0).contains(&fraction), "save progress stays a fraction: {fraction}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(h.state().toast.is_some(), "the save finishes within 400 frames ({frames} run)");
     assert!(h.state().busy.is_none(), "the bar comes down when the file is written");
     assert!(path.exists(), "and the file is there");
-    assert_eq!(h.state().toast.as_ref().map(|t| t.0.as_str()), Some("Saved"));
+    let toast = h.state().toast.as_ref().map(|t| t.0.as_str()).unwrap_or_default();
+    assert!(toast.starts_with("Saved "), "the save is confirmed: {toast:?}");
+    assert!(toast.contains("big.xlsx"), "the toast names the file: {toast:?}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

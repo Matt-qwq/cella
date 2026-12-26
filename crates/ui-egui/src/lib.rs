@@ -13,6 +13,7 @@ mod cell_pictures;
 pub mod chart_format;
 pub mod chartview;
 pub mod chrome;
+pub mod command_fit;
 pub mod control;
 pub mod credits;
 pub mod dialogs;
@@ -28,6 +29,7 @@ pub mod icons;
 pub mod keymap;
 pub mod keytips;
 pub mod lcd;
+mod list_pick;
 pub mod outline;
 pub mod panes;
 pub mod paper_view;
@@ -39,6 +41,7 @@ pub mod tabs;
 pub mod text;
 pub mod text_box;
 pub mod theme;
+pub mod ui_prefs;
 pub mod widgets;
 mod window_ui;
 pub mod wordart;
@@ -53,6 +56,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
 pub use control::{ControlRequest, ControlResponse};
+pub use ui_prefs::{DialogKind, DialogPositions, LogicalPoint, PaneKind, PaneWidths, StatusBarItems, StatusItem};
 pub mod desktop_theme;
 
 /// Persisted UI preferences.
@@ -122,6 +126,13 @@ pub struct UiState {
     /// [`INTERFACE_SCALE_MIN`]..=[`INTERFACE_SCALE_MAX`]; a malformed saved value reads as 100.
     #[serde(deserialize_with = "lenient_interface_scale")]
     pub interface_scale: u16,
+    /// Optional status-bar figures and groups; blocking statuses are never controlled here.
+    pub status_bar_items: StatusBarItems,
+    /// Explicit outer widths of task panes, in logical points; missing families use defaults.
+    pub pane_widths: PaneWidths,
+    /// Last top-left of confirmed dialogs, relative to the viewport content origin; missing
+    /// dialogs keep their existing default placement.
+    pub dialog_positions: DialogPositions,
 }
 
 pub const INTERFACE_SCALE_MIN: u16 = 75;
@@ -218,6 +229,9 @@ impl Default for UiState {
             keytip_invoke: None,
             language: i18n::Language::En,
             interface_scale: 100,
+            status_bar_items: StatusBarItems::default(),
+            pane_widths: PaneWidths::default(),
+            dialog_positions: DialogPositions::default(),
         }
     }
 }
@@ -261,6 +275,125 @@ impl UiState {
         } else {
             "light"
         }
+    }
+
+    /// Whether optional status-bar item `item` is shown.
+    pub fn status_item(&self, item: StatusItem) -> bool {
+        match item {
+            StatusItem::Sum => self.status_bar_items.sum,
+            StatusItem::Average => self.status_bar_items.average,
+            StatusItem::Count => self.status_bar_items.count,
+            StatusItem::NumericalCount => self.status_bar_items.numerical_count,
+            StatusItem::Min => self.status_bar_items.min,
+            StatusItem::Max => self.status_bar_items.max,
+            StatusItem::ViewSwitch => self.status_bar_items.view_switch,
+            StatusItem::Zoom => self.status_bar_items.zoom,
+            StatusItem::Accessibility => self.status_bar_items.accessibility,
+        }
+    }
+
+    /// Shows or hides one optional status-bar item.
+    pub fn set_status_item(&mut self, item: StatusItem, on: bool) {
+        match item {
+            StatusItem::Sum => self.status_bar_items.sum = on,
+            StatusItem::Average => self.status_bar_items.average = on,
+            StatusItem::Count => self.status_bar_items.count = on,
+            StatusItem::NumericalCount => self.status_bar_items.numerical_count = on,
+            StatusItem::Min => self.status_bar_items.min = on,
+            StatusItem::Max => self.status_bar_items.max = on,
+            StatusItem::ViewSwitch => self.status_bar_items.view_switch = on,
+            StatusItem::Zoom => self.status_bar_items.zoom = on,
+            StatusItem::Accessibility => self.status_bar_items.accessibility = on,
+        }
+    }
+
+    /// The six selection statistics in their fixed order: sum, average, count, numerical count,
+    /// minimum, maximum.
+    pub fn status_stats(&self) -> [bool; 6] {
+        let items = &self.status_bar_items;
+        [items.sum, items.average, items.count, items.numerical_count, items.min, items.max]
+    }
+
+    /// Sets the six selection statistics in their fixed order: sum, average, count, numerical
+    /// count, minimum, maximum.
+    pub fn set_status_stats(&mut self, values: [bool; 6]) {
+        let [sum, average, count, numerical_count, min, max] = values;
+        self.status_bar_items.sum = sum;
+        self.status_bar_items.average = average;
+        self.status_bar_items.count = count;
+        self.status_bar_items.numerical_count = numerical_count;
+        self.status_bar_items.min = min;
+        self.status_bar_items.max = max;
+    }
+
+    /// Restores the whole status bar to its default display: `status_bar` on and all nine
+    /// optional items at their defaults. Other preference groups are untouched.
+    pub fn reset_status_bar_items(&mut self) {
+        self.status_bar = true;
+        self.status_bar_items = StatusBarItems::default();
+    }
+
+    /// The stored width of a pane family, or that family's built-in default. This is the
+    /// preference itself, not the window-clamped display width.
+    pub fn pane_width(&self, kind: PaneKind) -> f32 {
+        if let Some(width) = self.pane_widths.get(kind) { width } else { kind.default_width() }
+    }
+
+    /// The width to draw a pane at: the stored width temporarily clamped by the current
+    /// available width and the 220..=520 logical-point range. Never writes the clamped value.
+    pub fn visible_pane_width(&self, kind: PaneKind, available_width: f32) -> f32 {
+        ui_prefs::visible_pane_width(self.pane_width(kind), available_width)
+    }
+
+    /// Remembers a width the user explicitly chose (call only after a drag ends or a reset).
+    /// Non-finite and out-of-range values are ignored.
+    pub fn remember_pane_width(&mut self, kind: PaneKind, outer_width: f32) {
+        if ui_prefs::valid_pane_width(outer_width) {
+            self.pane_widths.insert(kind, outer_width);
+        }
+    }
+
+    /// Forgets one pane family's width; its default applies again.
+    pub fn reset_pane_width(&mut self, kind: PaneKind) {
+        self.pane_widths.remove(kind);
+    }
+
+    /// Forgets every pane width; all families return to their defaults.
+    pub fn reset_pane_widths(&mut self) {
+        self.pane_widths.clear();
+    }
+
+    /// The stored top-left offset of a confirmed dialog, if it has one.
+    pub fn dialog_position(&self, kind: DialogKind) -> Option<LogicalPoint> {
+        self.dialog_positions.get(kind)
+    }
+
+    /// Where to draw a confirmed dialog: its stored offset restored from the viewport content
+    /// origin and clamped inside `safe`. `safe` is already inset by the caller (including any
+    /// title-bar clearance); its margins are not added to the stored offset again. Never writes
+    /// the clamped position back.
+    pub fn visible_dialog_position(
+        &self,
+        kind: DialogKind,
+        content_origin: egui::Pos2,
+        safe: egui::Rect,
+        dialog_size: egui::Vec2,
+    ) -> Option<egui::Pos2> {
+        let point = self.dialog_positions.get(kind)?;
+        Some(ui_prefs::visible_dialog_top_left(point, content_origin, safe, dialog_size))
+    }
+
+    /// Remembers a dialog top-left the user explicitly dragged to. The offset is stored relative
+    /// to `content_origin`; non-finite or implausibly large offsets are ignored.
+    pub fn remember_dialog_position(&mut self, kind: DialogKind, content_origin: egui::Pos2, top_left: egui::Pos2) {
+        if let Some(point) = ui_prefs::relative_dialog_point(content_origin, top_left) {
+            self.dialog_positions.insert(kind, point);
+        }
+    }
+
+    /// Forgets all stored dialog positions; every dialog uses its default placement again.
+    pub fn reset_dialog_positions(&mut self) {
+        self.dialog_positions.clear();
     }
 }
 
@@ -392,6 +525,13 @@ pub struct SheetApp {
     /// which is the point of opening a second one.
     pub views: HashMap<(WindowId, usize), SheetView>,
     pub editor: Option<editor::EditState>,
+    /// The X11 spot-location workaround is active (Linux X11 session): the published IME
+    /// cursor rect's minimum sits at the edit area's bottom edge so the candidate window
+    /// opens below it. Other backends keep the original rect untouched.
+    pub x11_ime_spot: bool,
+    /// This session actually runs on a Wayland IME backend (real display handle, else env
+    /// fallback). Gates the grid's composition-open routing; macOS/Windows are never Wayland.
+    pub wayland_ime: bool,
     pub text_box_editor: Option<text_box::EditState>,
     pub dialog: Option<dialogs::Dialog>,
     /// The File tab's Backstage view, when open (UI-only; replaces the ribbon, grid and tabs).
@@ -430,6 +570,10 @@ pub struct SheetApp {
     /// when the window was started without one.
     pub control_port: Option<u16>,
     pub grid: grid::GridState,
+    /// G: highlight the active cell's visible row and column (View ▸ Show ▸ Focus Cell). Off by
+    /// default; a session-only view toggle, never saved to the workbook, the undo history or the
+    /// journal. Painted by the grid; the command is `view.focusCrosshair`.
+    pub focus_crosshair: bool,
     /// The app's text engine: the one place shaped cell text (bidi, Arabic joining, Indic
     /// reordering) is produced, measured and mapped to caret positions. Shared with the engine's
     /// AutoFit measure, so the width AutoFit fits and the width the grid paints are one number.
@@ -466,10 +610,6 @@ pub struct SheetApp {
     pub format_selection: chart_format::Selection,
     /// The last command F4 repeats, with the params it ran with (see [`repeats_on_f4`]).
     pub last_action: Option<(String, serde_json::Value)>,
-    /// Which figures the status bar shows for a selection, in this order: sum, average, count,
-    /// numerical count, minimum, maximum. Right-clicking the figures changes the set, as in
-    /// Excel and WPS; the default is Excel's (average, count, sum).
-    pub status_stats: [bool; 6],
     /// The system clipboard's text when Cella last copied without publishing to it (a
     /// control-channel or MCP `edit.copy`/`edit.cut`). While the system clipboard still holds this
     /// text, Cella's copy is the newer one and Paste uses it.
@@ -519,6 +659,85 @@ pub struct SheetApp {
     storm_frames: u32,
 }
 
+/// Which display backend winit actually selected, as far as the app can tell
+/// from the real display handle. `Other` means "unknown": fall back to env.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DisplayBackend {
+    X11,
+    Wayland,
+    Other,
+}
+
+/// Map an actual display backend to the X11 IME-spot decision: `Some` when the
+/// backend is known (X11 shifts the spot, Wayland must not), `None` to fall
+/// back to the environment rule.
+pub fn x11_ime_spot_for_backend(backend: DisplayBackend) -> Option<bool> {
+    match backend {
+        DisplayBackend::X11 => Some(true),
+        DisplayBackend::Wayland => Some(false),
+        DisplayBackend::Other => None,
+    }
+}
+
+/// Environment fallback mirroring winit's Linux backend choice: Wayland when
+/// WAYLAND_DISPLAY or WAYLAND_SOCKET is set, else X11 when DISPLAY is set.
+/// Empty strings count as unset (winit filters them out).
+pub fn x11_ime_spot_from_env(
+    display: Option<&std::ffi::OsStr>,
+    wayland_display: Option<&std::ffi::OsStr>,
+    wayland_socket: Option<&std::ffi::OsStr>,
+) -> bool {
+    fn nonempty(value: Option<&std::ffi::OsStr>) -> bool {
+        value.map(|v| !v.is_empty()).unwrap_or(false)
+    }
+    nonempty(display) && !nonempty(wayland_display) && !nonempty(wayland_socket)
+}
+
+#[cfg(target_os = "linux")]
+fn detect_x11_ime_spot() -> bool {
+    x11_ime_spot_from_env(
+        std::env::var_os("DISPLAY").as_deref(),
+        std::env::var_os("WAYLAND_DISPLAY").as_deref(),
+        std::env::var_os("WAYLAND_SOCKET").as_deref(),
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+fn detect_x11_ime_spot() -> bool {
+    false
+}
+
+/// Map an actual display backend to the Wayland-IME decision (the cursor-rect IME
+/// behaviour: on Wayland the opening composition must be routed by the grid, see
+/// `grid::keyboard`). Only an actual Wayland backend counts — macOS/Windows/Web
+/// are not Wayland and must never take that path by negation of the X11 flag.
+pub fn wayland_ime_for_backend(backend: DisplayBackend) -> Option<bool> {
+    match backend {
+        DisplayBackend::Wayland => Some(true),
+        DisplayBackend::X11 => Some(false),
+        DisplayBackend::Other => None,
+    }
+}
+
+/// Environment fallback for the Wayland decision, mirroring winit: Wayland when
+/// WAYLAND_DISPLAY or WAYLAND_SOCKET is set (non-empty). Empty strings count as unset.
+pub fn wayland_ime_from_env(wayland_display: Option<&std::ffi::OsStr>, wayland_socket: Option<&std::ffi::OsStr>) -> bool {
+    fn nonempty(value: Option<&std::ffi::OsStr>) -> bool {
+        value.map(|v| !v.is_empty()).unwrap_or(false)
+    }
+    nonempty(wayland_display) || nonempty(wayland_socket)
+}
+
+#[cfg(target_os = "linux")]
+fn detect_wayland_ime() -> bool {
+    wayland_ime_from_env(std::env::var_os("WAYLAND_DISPLAY").as_deref(), std::env::var_os("WAYLAND_SOCKET").as_deref())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn detect_wayland_ime() -> bool {
+    false
+}
+
 impl SheetApp {
     pub fn new(session: Session, services: Services) -> SheetApp {
         SheetApp {
@@ -527,6 +746,8 @@ impl SheetApp {
             chrome: Chrome::default(),
             views: HashMap::new(),
             editor: None,
+            x11_ime_spot: detect_x11_ime_spot(),
+            wayland_ime: detect_wayland_ime(),
             text_box_editor: None,
             dialog: None,
             backstage: None,
@@ -554,6 +775,7 @@ impl SheetApp {
                 last_font_color: "#C00000".into(),
                 ..Default::default()
             },
+            focus_crosshair: false,
             perf: Perf::default(),
             text: std::sync::Arc::new(text::GridText::new()),
             lcd: lcd::LcdText::new(),
@@ -572,7 +794,6 @@ impl SheetApp {
             selected_chart: None,
             format_selection: chart_format::Selection::Chart,
             last_action: None,
-            status_stats: [true, true, true, false, false, false],
             clipboard_text_at_copy: None,
             cut_text: None,
             tab_run: None,
@@ -705,6 +926,25 @@ impl SheetApp {
             let mut p = params;
             if let Some(obj) = p.as_object_mut() {
                 obj.insert("placeholderTitle".into(), json!(self.ui.language.tr("Chart Title")));
+            }
+            p
+        } else {
+            params
+        };
+        // A sort clicked in the interface asks before sorting only part of the surrounding
+        // data (the engine queues the Sort Warning and sorts nothing yet). The ask is
+        // opt-in by this one parameter: programmatic callers never carry it (the control
+        // channel forces it off, MCP/CLI go straight to the engine), an explicit `range`
+        // already answers the question (the filter menu, the warning's own re-run), and a
+        // caller that set the flag either way keeps its setting.
+        let params = if matches!(id, "data.sortAscending" | "data.sortDescending" | "data.sort")
+            && params.is_object()
+            && params.get("range").is_none()
+            && params.get("warnPartial").is_none()
+        {
+            let mut p = params;
+            if let Some(obj) = p.as_object_mut() {
+                obj.insert("warnPartial".into(), json!(true));
             }
             p
         } else {
@@ -855,15 +1095,23 @@ impl SheetApp {
         if id == "file.exportPdf" && self.services.pick_save.is_some() && params.get("path").and_then(Json::as_str).is_none_or(str::is_empty) {
             return self.export_pdf_with_picker(params);
         }
-        // Recommended Charts with no chart type named (ribbon button, keytip, command search) asks
-        // which chart to insert; programmatic callers of `run` still get the first recommendation.
-        if id == "insert.recommendedCharts" && params.get("type").is_none() {
-            return self.open_dialog("recommendedCharts", json!({}));
+        // The ribbon Charts button (which passes a tab, and no chart type) asks which
+        // chart to insert; keytips and programmatic callers keep running the command.
+        if id == "insert.chart" && params.get("type").is_none() && params.get("tab").is_some() {
+            let tab = params.get("tab").cloned().unwrap_or_else(|| json!("All Charts"));
+            return self.open_dialog("insertChart", json!({"tab": tab}));
         }
         // Move Chart with no sheet named (ribbon path, command search) asks where the chart goes;
         // programmatic callers of `run` still move it straight onto the sheet they named.
         if id == "chart.move" && params.get("sheet").and_then(Json::as_str).is_none_or(str::is_empty) {
             return self.open_dialog("moveChart", json!({}));
+        }
+        // Remove Duplicates from a menu, ribbon button or keytip opens its dialog first,
+        // where checking is the main action and removal needs its own confirm — a menu
+        // click must never delete rows on the spot. Programmatic `run` callers keep the
+        // command's own contract.
+        if id == "data.removeDuplicates" {
+            return self.open_dialog("removeDuplicates", params);
         }
         // A save or an open that will hold the frame — measured slow last time, a workbook big
         // enough that it cannot be quick, or a file whose size says the read will take a while —
@@ -1097,6 +1345,12 @@ impl SheetApp {
             "view.highContrast" => {
                 self.ui.high_contrast = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.high_contrast);
                 Ok(json!({"on": self.ui.high_contrast}))
+            }
+            // G: highlight the active cell's visible row and column. A session-only view toggle:
+            // no workbook, selection, undo or journal change; empty params flip, `on` sets.
+            "view.focusCrosshair" => {
+                self.focus_crosshair = p.get("on").and_then(Json::as_bool).unwrap_or(!self.focus_crosshair);
+                Ok(json!({"on": self.focus_crosshair}))
             }
             "view.darkMode" => {
                 let current = if self.ui.system_theme { self.effective_dark } else { self.ui.dark };
@@ -1348,6 +1602,17 @@ impl SheetApp {
             "backstage" => {
                 let page = params.get("page").and_then(Json::as_str).and_then(backstage::Page::parse).unwrap_or(backstage::Page::Home);
                 self.open_backstage(page);
+            }
+            // Custom Sort from a menu goes through the engine first, without a range: on
+            // only part of the surrounding data it queues the Sort Warning, else the Sort
+            // dialog on the region. The engine's own dialog request always carries the
+            // chosen `range`, so it lands in the arm below and cannot loop back here.
+            "sort" if params.get("range").is_none() => {
+                let mut p = params;
+                if let Some(obj) = p.as_object_mut() {
+                    obj.entry("warnPartial".to_string()).or_insert_with(|| json!(true));
+                }
+                self.run_or_alert("data.sort", p);
             }
             other => self.dialog = dialogs::Dialog::open(self, other, params),
         }
@@ -1605,6 +1870,7 @@ impl SheetApp {
             None => (current.clone(), false),
         };
         let mut ed = editor::EditState::new(d.wb.active_sheet, at, text, replace, from_formula_bar);
+        ed.original_text = current.clone();
         ed.locale = locale;
         if replace && self.ui.autocomplete && !ed.is_formula() {
             ed.completion = editor::column_completion(sh, at, &ed.text);
@@ -1616,6 +1882,14 @@ impl SheetApp {
     /// Commits the edit; `then` moves the selection (dr, dc) afterwards.
     pub fn commit_edit(&mut self, dr: i64, dc: i64, array: bool, fill_selection: bool) -> bool {
         let Some(ed) = self.editor.take() else { return true };
+        // An edit a composition opened still shows uncommitted preedit text: it must never
+        // be committed as cell data. Discard it like a cancel (session untouched); the
+        // routing clears `opened_by_ime` when the real commit lands, before any commit
+        // path can run.
+        if ed.opened_by_ime {
+            self.session.mode = cella_engine::Mode::Ready;
+            return true;
+        }
         self.session.mode = cella_engine::Mode::Ready;
         let text = match &ed.completion {
             Some(full) if full.to_lowercase().starts_with(&ed.text.to_lowercase()) => full.clone(),

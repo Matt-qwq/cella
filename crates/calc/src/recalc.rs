@@ -2617,6 +2617,51 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn external_pure_and_mixed_resolve_from_book_data() {
+        let mut wb = Workbook::new();
+        wb.external_books.push(cella_model::ExternalBook {
+            target: String::new(),
+            sheets: vec![cella_model::ExternalSheet { name: "Src".into(), cells: vec![(CellRef::new(1, 1), Value::Number(42.0))] }],
+        });
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.cells.set(CellRef::new(0, 0), Cell::formula(Formula::new("='[1]Src'!$B$2")));
+        sh.cells.set(CellRef::new(0, 1), Cell::value(Value::Number(1.0)));
+        sh.cells.set(CellRef::new(1, 0), Cell::formula(Formula::new("='[1]Src'!$B$2+B1")));
+        sh.cells.set(CellRef::new(2, 0), Cell::formula(Formula::new("='[1]Src'!$B$9")));
+        sh.cells.set(CellRef::new(3, 0), Cell::formula(Formula::new("=A1+8")));
+        let mut calc = Calc::new();
+        calc.recalc_all(&mut wb);
+        let sh = wb.sheet(0).unwrap();
+        assert_eq!(sh.value(CellRef::new(0, 0)), Value::Number(42.0));
+        assert_eq!(sh.value(CellRef::new(1, 0)), Value::Number(43.0));
+        assert_eq!(sh.value(CellRef::new(2, 0)), Value::Error(CellError::Ref));
+        assert_eq!(sh.value(CellRef::new(3, 0)), Value::Number(50.0), "a local dependent of an external cell");
+    }
+
+    #[test]
+    fn external_saved_result_wins_conflict_until_formula_changes() {
+        let mut wb = Workbook::new();
+        wb.external_books.push(cella_model::ExternalBook {
+            target: String::new(),
+            sheets: vec![cella_model::ExternalSheet { name: "Src".into(), cells: vec![(CellRef::new(1, 1), Value::Number(43.0))] }],
+        });
+        let at = CellRef::new(0, 0);
+        let formula = Formula::new("='[1]Src'!$B$2");
+        let fingerprint = formula.text_at(at).unwrap();
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.cells.set(at, Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(formula)), style: Default::default() });
+        sh.external_caches.insert(at, cella_model::ExternalCellCache { formula: fingerprint, value: Value::Number(42.0) });
+        let mut calc = Calc::new();
+        calc.recalc_all(&mut wb);
+        assert_eq!(wb.sheet(0).unwrap().value(at), Value::Number(42.0), "the saved result wins the conflict");
+        // The formula changes (same reference, new text object): the fingerprint no longer
+        // matches the registration, so only the book data speaks.
+        wb.sheet_mut(0).unwrap().cells.set(at, Cell::formula(Formula::new("='[1]Src'!B2")));
+        calc.recalc_all(&mut wb);
+        assert_eq!(wb.sheet(0).unwrap().value(at), Value::Number(43.0));
+    }
+
+    #[test]
     fn replacing_an_array_formula_drops_its_range() {
         // A legacy (Ctrl+Shift+Enter) array's range is a side table of the graph, so replacing the
         // formula has to take it out: left behind, the plain formula that replaced it was still

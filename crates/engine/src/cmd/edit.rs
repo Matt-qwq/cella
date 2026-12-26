@@ -490,6 +490,14 @@ fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
                         // Flush the prefix before switching to individual writes for this row.
                         let sh = cx.sheet_mut(sheet)?;
                         if bulk && !batch.is_empty() {
+                            // The batch overwrites these cells wholesale: drop their old rich
+                            // runs, as `set_cell` does, or they stay as orphans spelling text
+                            // that is no longer there. Only the batched columns — a neighbour
+                            // this row never writes keeps its runs.
+                            for (col, _) in &batch {
+                                sh.rich_texts.remove(&CellRef::new(at.row, *col));
+                                sh.external_caches.remove(&CellRef::new(at.row, *col));
+                            }
                             sh.set_row_cells(at.row, &mut batch);
                         }
                         bulk = false;
@@ -505,7 +513,14 @@ fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
             if bulk && !batch.is_empty() {
                 let mut batch = std::mem::take(&mut batch);
                 if let Some(r) = start.row.checked_add(ri as u32) {
-                    cx.sheet_mut(sheet)?.set_row_cells(r, &mut batch);
+                    // Same rule as the prefix flush above: the batched cells are overwritten,
+                    // so their old rich runs go with them — and only theirs.
+                    let sh = cx.sheet_mut(sheet)?;
+                    for (col, _) in &batch {
+                        sh.rich_texts.remove(&CellRef::new(r, *col));
+                        sh.external_caches.remove(&CellRef::new(r, *col));
+                    }
+                    sh.set_row_cells(r, &mut batch);
                 }
             }
             if let Some(prof) = profile.as_mut() {
@@ -1043,6 +1058,9 @@ fn slide_together(wb: &cella_model::Workbook, sheet: usize, areas: &[RangeRef]) 
             let Some(to) = c.offset(dr, dc) else { continue };
             let style = src.cell(c).map(|x| x.style).unwrap_or_default();
             dst.set_cell(to, Cell { value: src.value(c), formula: None, style });
+            if let Some(runs) = src.rich_texts.get(&c) {
+                dst.rich_texts.insert(to, runs.clone());
+            }
             if let Some(picture) = src.cell_pictures.get(&c) {
                 dst.cell_pictures.insert(to, picture.clone());
             }
@@ -1361,10 +1379,16 @@ fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         // insertions to build and 8M lookups to read on a thousand-column sheet.
         let mut moved_cells: Vec<(CellRef, Cell)> = Vec::new();
         let mut moved_pictures = std::collections::BTreeMap::new();
+        let mut moved_rich = std::collections::BTreeMap::new();
+        let mut moved_ext = std::collections::BTreeMap::new();
         if cut_move {
             // Remove the source first (contents and formats), and fix references to it.
             let source = cx.sheet_mut(clip.sheet)?;
             moved_pictures = source.cell_pictures.iter().filter(|(c, _)| src.contains(**c)).map(|(c, p)| (*c, p.clone())).collect();
+            // Captured before `take_cells` drops the source entries: a move carries the
+            // segments it took, from the same live sheet the cells themselves come from.
+            moved_rich = source.rich_texts.iter().filter(|(c, _)| src.contains(**c)).map(|(c, r)| (*c, r.clone())).collect();
+            moved_ext = source.external_caches.iter().filter(|(c, _)| src.contains(**c)).map(|(c, v)| (*c, v.clone())).collect();
             let cut_started = probe.then(std::time::Instant::now);
             let taken = source.take_cells(src);
             if let Some(started) = cut_started {
@@ -1392,6 +1416,10 @@ fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         let carry_links = !src_sheet.hyperlinks.is_empty();
         let carry_rules = !src_sheet.validations.is_empty() || cx.wb.sheet(dest_sheet).is_some_and(|sh| !sh.validations.is_empty());
         let takes_pictures = !moved_pictures.is_empty() || !src_sheet.cell_pictures.is_empty();
+        // Runs exist on one side or the other: only then does a cell need its target runs
+        // decided. A paste with no runs anywhere asks nothing per cell.
+        let rich_aware =
+            !src_sheet.rich_texts.is_empty() || !moved_rich.is_empty() || cx.wb.sheet(dest_sheet).is_some_and(|sh| !sh.rich_texts.is_empty());
         // `all` with no operation writes every field of a cell from the source, so the destination's
         // own cell is never read. Decided once, not once per cell.
         let fresh_paste = what == What::All && op == "none" && !link;
@@ -1595,6 +1623,35 @@ fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                                 }
                             }
                         }
+                        // The runs this cell ends with, decided from `new` before it is written
+                        // (the batched write would leave the row's old entries in place, and the
+                        // direct one removes them): Formats and the cell-untouched modes keep the
+                        // target's segments; a linked or formula result carries none; a Values
+                        // paste takes the text without segments; All and its kin carry the source
+                        // snapshot's segments while they still spell the pasted text. An operation
+                        // that left the target's value untouched keeps its segments.
+                        let rich_desired: Option<Option<std::sync::Arc<[cella_model::RichRun]>>> = if rich_aware {
+                            let old_rich = cx.wb.sheet(dest_sheet).and_then(|sh| sh.rich_texts.get(&dest)).cloned();
+                            let src_rich = if cut_move { moved_rich.get(&sc).cloned() } else { src_sheet.rich_texts.get(&sc).cloned() };
+                            let preserve = !link && matches!(what, What::Formats | What::Comments | What::Validation | What::ColumnWidths);
+                            let desired = if preserve {
+                                old_rich
+                            } else if link || new.formula.is_some() {
+                                None
+                            } else if op != "none" && new.value == old.value && new.formula.is_none() && old.formula.is_none() {
+                                old_rich
+                            } else if matches!(what, What::Values | What::ValuesAndNumberFormats) {
+                                None
+                            } else {
+                                match (&src_rich, &new.value) {
+                                    (Some(runs), Value::Text(t)) if cella_model::rich_runs_spell(runs, t) => Some(runs.clone()),
+                                    _ => None,
+                                }
+                            };
+                            Some(desired)
+                        } else {
+                            None
+                        };
                         // The copied cell's validation rule replaces whatever rule the destination had.
                         if carry_rules && !link && matches!(what, What::All | What::AllExceptBorders | What::Validation) {
                             let rule = src_sheet.validations.iter().find(|dv| dv.ranges.iter().any(|r| r.contains(sc))).cloned();
@@ -1609,6 +1666,9 @@ fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                                 sh.validations.push(dv);
                             }
                         }
+                        // A cut carries a pure external cell's saved result with it; a copy
+                        // does not (the destination never had a result of its own in the file).
+                        let carried_ext = if cut_move && new.formula.is_some() { moved_ext.get(&sc).cloned() } else { None };
                         if let Some(prof) = profile.as_mut() {
                             prof.built();
                         }
@@ -1633,6 +1693,28 @@ fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                                 write_cell(&mut cx.wb, dest_sheet, dest, new, new_picture.take(), batch, &mut buf, &mut pics)?;
                             }
                             _ => write_cell(&mut cx.wb, dest_sheet, dest, new, new_picture.take(), batch, &mut buf, &mut pics)?,
+                        }
+                        if let Some(desired) = &rich_desired {
+                            let sh = cx.sheet_mut(dest_sheet)?;
+                            match desired {
+                                Some(runs) => {
+                                    sh.rich_texts.insert(dest, runs.clone());
+                                }
+                                None => {
+                                    sh.rich_texts.remove(&dest);
+                                }
+                            }
+                        }
+                        if cut_move {
+                            let sh = cx.sheet_mut(dest_sheet)?;
+                            match &carried_ext {
+                                Some(ec) => {
+                                    sh.external_caches.insert(dest, ec.clone());
+                                }
+                                None => {
+                                    sh.external_caches.remove(&dest);
+                                }
+                            }
                         }
                         if let Some(picture) = new_picture {
                             cx.sheet_mut(dest_sheet)?.cell_pictures.insert(dest, picture);
@@ -2075,6 +2157,42 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
             }
         }
         for wanted in &ranges {
+            // Comments, hyperlinks and merges can sit on cells the used range does not cover
+            // (a note on a blank cell builds no cell), so their sweep answers to the wanted
+            // range itself rather than the value-clipped one, and runs even when the range
+            // reaches no stored cell. The maps are keyed by cell, so the sweep scans them:
+            // a whole-column range costs a scan, never a per-cell expansion.
+            if matches!(what, "all" | "comments" | "hyperlinks" | "formats") {
+                let reached = cx.wb.sheet(sheet).and_then(|sh| sh.used_range()).and_then(|u| wanted.intersection(&u));
+                let sh = cx.sheet_mut(sheet)?;
+                if matches!(what, "all" | "comments") {
+                    sh.comments.retain(|c, _| !wanted.contains(*c));
+                }
+                if matches!(what, "all" | "hyperlinks") {
+                    sh.hyperlinks.retain(|c, _| !wanted.contains(*c));
+                }
+                if matches!(what, "all" | "formats") {
+                    let mut unmerged = false;
+                    sh.merges.retain(|m| {
+                        let keep = !wanted.contains_range(m);
+                        unmerged |= !keep;
+                        keep
+                    });
+                    if unmerged && let Some(r) = reached {
+                        // An empty merge can block a spill without storing any cells in this
+                        // range. As in Unmerge, retry blocked formula anchors that could reach
+                        // the freed area, scanned only as far as the used area the range reaches.
+                        let reach = RangeRef::new(CellRef::new(0, 0), r.end);
+                        let blocked: Vec<_> = sh
+                            .cells
+                            .iter_range(reach)
+                            .filter(|(_, cell)| cell.formula.is_some() && cell.value == Value::Error(cella_core::CellError::Spill))
+                            .map(|(c, _)| (sheet, c))
+                            .collect();
+                        cx.changed.extend(blocked);
+                    }
+                }
+            }
             let Some(used) = cx.wb.sheet(sheet).and_then(|sh| sh.used_range()) else { continue };
             let Some(r) = wanted.intersection(&used) else { continue };
             // Whether the range spans every stored column: the store's run-level answers (a whole
@@ -2090,7 +2208,13 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
                 // than handed one address per stored cell: building that list was eight million
                 // entries, and it walked the store to find them.
                 let sh = cx.sheet_mut(sheet)?;
-                sh.cell_pictures.retain(|c, _| !r.contains(*c));
+                // The wanted range, not the clipped one: a picture on a blank cell inside
+                // the selection is Clear All's to take even where no stored cell reaches.
+                sh.cell_pictures.retain(|c, _| !wanted.contains(*c));
+                // Runs are content too: the whole-area clear drops them with the cells, as the
+                // per-cell path's `remove_cell` does — otherwise they outlive their text.
+                sh.rich_texts.retain(|c, _| !wanted.contains(*c));
+                sh.external_caches.retain(|c, _| !wanted.contains(*c));
                 sh.cells = cella_model::CellStore::default();
                 cx.structural = true;
             } else if what == "contents"
@@ -2108,6 +2232,9 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
                 // the collectors are also why it held a second copy of the sheet's cells.
                 let sh = cx.sheet_mut(sheet)?;
                 sh.clear_contents_keeping_formats();
+                // Every content in the range is gone, so its runs go too (see Clear All above).
+                sh.rich_texts.retain(|c, _| !r.contains(*c));
+                sh.external_caches.retain(|c, _| !r.contains(*c));
                 cx.structural = true;
                 continue;
             } else if what == "formats" && spans_columns && !formula_readers {
@@ -2161,32 +2288,8 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
                     _ => {}
                 }
             }
-            if matches!(what, "all" | "comments") {
-                sh.comments.retain(|c, _| !r.contains(*c));
-            }
-            if matches!(what, "all" | "hyperlinks") {
-                sh.hyperlinks.retain(|c, _| !r.contains(*c));
-            }
-            if matches!(what, "all" | "formats") {
-                let mut unmerged = false;
-                sh.merges.retain(|m| {
-                    let keep = !r.contains_range(m);
-                    unmerged |= !keep;
-                    keep
-                });
-                if unmerged {
-                    // An empty merge can block a spill without storing any cells in this range.
-                    // As in Unmerge, retry blocked formula anchors that could reach the freed area.
-                    let reach = RangeRef::new(CellRef::new(0, 0), r.end);
-                    let blocked: Vec<_> = sh
-                        .cells
-                        .iter_range(reach)
-                        .filter(|(_, cell)| cell.formula.is_some() && cell.value == Value::Error(cella_core::CellError::Spill))
-                        .map(|(c, _)| (sheet, c))
-                        .collect();
-                    cx.changed.extend(blocked);
-                }
-            }
+            // Comments, hyperlinks and merges were swept against the wanted range above,
+            // before the value clipping: they can live where no stored cell reaches.
         }
         Ok(Json::Null)
     })

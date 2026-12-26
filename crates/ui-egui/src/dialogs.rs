@@ -25,11 +25,13 @@ mod external_data;
 mod find;
 mod format_cells;
 mod insert_function;
+mod list_source;
 mod macros;
 mod names;
 mod paste;
 pub(crate) mod show;
 mod spelling;
+pub(crate) mod sql_window;
 mod zoom;
 
 pub(crate) use show::build_params;
@@ -134,6 +136,18 @@ pub struct Dialog {
     pub tab: String,
     pub search: String,
     pub list_index: usize,
+    /// Command search: the explicitly chosen result (click or arrow). `None` means only the
+    /// unique-exact default Enter rule applies; a stale index never runs a different command.
+    search_selected: Option<String>,
+    /// Command search: the query the selection above belongs to.
+    search_query: String,
+    /// Command search: the user explicitly chose a result (click or arrow) for this query. If
+    /// that result then disappears, Enter must not fall back to the default exact match.
+    search_explicit: bool,
+    /// Command search: an IME composition is active; Enter commits text and Esc cancels it.
+    search_composing: bool,
+    /// Command search: Quick Analysis panel state, replacing the result list in the same dialog.
+    quick_analysis: Option<command_search::QuickState>,
     pub result: Option<Json>,
     /// "Show password" is ticked: password fields show their text.
     pub show_password: bool,
@@ -142,14 +156,178 @@ pub struct Dialog {
     focus_first_field: bool,
     picture_inbox: Option<crate::Inbox>,
     picture_target: Option<(u64, usize)>,
+    /// Data Validation: the document and worksheet the dialog was opened on, as
+    /// `(document uid, worksheet name, document revision)` — see
+    /// `current_validation_identity`. The name, not the sheet index: deleting a sheet
+    /// shifts every later sheet down an index, so the index alone (`SheetApp::view_key`)
+    /// would happily write to the different sheet that lands at the same index. The
+    /// revision is the conservative third leg: it moves on every real workbook edit
+    /// (cell writes, sheet insert/delete/move/rename, undo/redo) but not on view-only
+    /// commands, so merely switching away and back still confirms while any change made
+    /// behind the dialog — including delete-and-recreate under the same name — refuses
+    /// and asks for a reopen, because the locked target range names no sheet.
+    validation_target: Option<(u64, String, u64)>,
+    /// Data Validation: the same identity captured when a range pick began, kept after the
+    /// pick finishes so a source picked on another worksheet cannot be submitted onto this
+    /// dialog's worksheet after switching back. Cleared when a sheet switch cancels a pick.
+    validation_pick_target: Option<(u64, String, u64)>,
+    /// Sort / Sort Warning: the scope locked when the dialog opened — the validation
+    /// identity plus the selection's A1 text at that moment. The locked ranges name no
+    /// sheet, so a confirm after a document/worksheet switch, a workbook change or a
+    /// selection move would sort the same A1 area somewhere else; `sort_scope_error`
+    /// refuses those confirms (cancelling never does).
+    pub(crate) sort_scope: Option<(u64, String, u64, String)>,
     /// The dialog this one was opened from (Name Manager › New…): it comes back when this closes.
     back: Option<Box<Dialog>>,
     focus_initialized: bool,
+    /// Whether this open has already applied its remembered or default position. The window's
+    /// egui area memory survives closing it, so a reopen must override it once (including after
+    /// reset); later frames keep the user's drag.
+    position_initialized: bool,
+    /// The current position came from a stored preference or a drag. If that preference is reset
+    /// while the dialog stays open, it returns to its default placement on the next frame.
+    position_from_preference: bool,
+    /// The window position where the current title-bar drag began. A drag that the safe area
+    /// clamps completely must not overwrite the remembered position with the unchanged spot.
+    drag_origin: Option<egui::Pos2>,
+    /// Format Cells: the typed style the active cell had when the dialog opened. OK compares the
+    /// draft against it so an untouched single cell writes nothing, and a Number-page-only change
+    /// sends just `num_fmt` instead of overwriting a mixed selection's fonts and fills.
+    format_original_style: Option<cella_engine::model::Style>,
+    /// Format Cells: the user explicitly changed a control on a page other than Number. Merely
+    /// browsing those pages does not set it.
+    format_other_touched: bool,
+    /// Format Cells: the user explicitly picked a category or preset, or edited the format code on
+    /// the Number page. Merely opening the dialog does not set it.
+    format_number_touched: bool,
+    /// Data Validation (list): the Source mode — true for the manual comma list, false for a cell
+    /// range reference. UI-only: never sent to the command.
+    pub(crate) list_manual: bool,
+    /// Whether `build_params` normalizes the list Source from the dialog's mode (true only for a
+    /// dialog opened through the dialog builder; a bare `Dialog::form` keeps its values as-is).
+    pub(crate) list_normalize: bool,
+    /// Data Validation: every selected area the dialog was opened on (A1 form, comma-joined,
+    /// sheet not included), locked while the dialog is open so a later selection change cannot
+    /// write the rule elsewhere.
+    pub(crate) vrange: Option<String>,
+    /// Data Validation (list): a validation error to show under the dialog body and keep the
+    /// dialog open (OK was pressed with an invalid Source / empty list). UI-only.
+    pub(crate) list_error: Option<&'static str>,
+    /// Data Validation: the Pick range button was pressed this frame (handled at the top of the
+    /// next `show`, where the list_pick module takes over the dialog).
+    pub(crate) pick_requested: bool,
+    /// Data Validation: the cell-range picker in progress (owned by `crate::list_pick`).
+    pub(crate) list_pick: Option<crate::list_pick::Pick>,
+}
+
+/// The identity a Data Validation dialog locks when it opens (and a range pick when it
+/// begins): document uid, worksheet name and the document revision. Names are unique
+/// within a workbook, so a deletion that moves a different sheet into the opened sheet's
+/// index never matches; the revision then refuses any same-name replacement and any other
+/// change made while the dialog was open. View-only commands (sheet activation, selection)
+/// do not move the revision, so switching away and back still matches.
+pub(crate) fn current_validation_identity(app: &SheetApp) -> Option<(u64, String, u64)> {
+    let doc = app.session.active()?;
+    let sheet = doc.wb.sheet(doc.wb.active_sheet)?;
+    Some((doc.uid, sheet.name.clone(), doc.revision))
+}
+
+/// Why a captured validation identity no longer matches the current one, as a
+/// translatable static string (shown through `list_error`; translated by the control
+/// channel): a different document/worksheet asks for the original sheet back, the same
+/// worksheet after the workbook moved on asks for a reopen. `None` while it still
+/// matches, and for a dialog that never locked an identity (a bare form in tests).
+pub(crate) fn validation_identity_error(captured: &Option<(u64, String, u64)>, current: &Option<(u64, String, u64)>) -> Option<&'static str> {
+    let (uid, name, _) = captured.as_ref()?;
+    match current.as_ref() {
+        Some((u, n, _)) if u == uid && n == name => {
+            if captured == current {
+                None
+            } else {
+                Some("The worksheet changed after this dialog was opened. Cancel and reopen the dialog to continue.")
+            }
+        }
+        _ => Some("Return to the worksheet this dialog was opened on, or cancel."),
+    }
+}
+
+/// Why a Sort / Sort Warning confirm must refuse: the document or worksheet changed, the
+/// workbook moved (the revision leg), or the selection is no longer the one the dialog
+/// opened on. The locked ranges name no sheet, so confirming then would sort the same A1
+/// area under whatever sheet is active now. `None` while everything still matches, and
+/// for a dialog that never locked a scope (a bare custom dialog in tests). Cancelling
+/// never consults this: Esc/Cancel stay available on a stale dialog, and direct command
+/// calls never come through here at all.
+pub(crate) fn sort_scope_error(d: &Dialog, app: &SheetApp) -> Option<&'static str> {
+    let (uid, sheet, revision, selection) = d.sort_scope.as_ref()?;
+    let captured = Some((*uid, sheet.clone(), *revision));
+    if let Some(e) = validation_identity_error(&captured, &current_validation_identity(app)) {
+        return Some(e);
+    }
+    let now = app.session.active().map(|doc| doc.selection.current().a1());
+    if now.as_deref() != Some(selection.as_str()) {
+        return Some("The selection changed after this dialog was opened. Cancel and reopen the dialog to continue.");
+    }
+    None
 }
 
 impl Dialog {
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Validates the dialog's fields that need it before OK (shared by the in-window OK and the
+    /// control channel's `ui.dialog.confirm`). Returns the translated-error static string; the
+    /// dialog stays open and shows it under the body. Only Data Validation's list Source is
+    /// checked today; clearing (a `clear: true`) is a real command and not blocked.
+    ///
+    /// This only checks the draft: it never rewrites it. Encoding the Source (manual quotes,
+    /// a reference's leading `=`) happens exactly once, in `build_params` on the params clone
+    /// — rewriting the draft here made a second visit re-encode the already-encoded text
+    /// (a manual list came back with its quotes as items and could never confirm again).
+    pub(crate) fn validate(&mut self) -> Result<(), &'static str> {
+        self.list_error = None;
+        if self.name == "dataValidation" && self.values.get("type").and_then(Json::as_str) == Some("list") {
+            let raw = self.values.get("formula1").and_then(Json::as_str).unwrap_or("");
+            if let Err(e) = list_source::parse_source(raw, self.list_manual) {
+                self.list_error = Some(e);
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    /// The one submit path every OK goes through (the in-window buttons and the control
+    /// channel's `ui.dialog.confirm` alike): refuse while a range pick owns the dialog
+    /// (including one requested but not yet begun), refuse after the document or worksheet
+    /// switched away from the one this dialog was opened on, refuse a source that was
+    /// picked on another worksheet even after switching back, then check the draft and
+    /// build the command params. Refusals return the translatable static string (shown
+    /// inline here, translated by the control channel) and leave the dialog — draft
+    /// included — untouched for another try. Merely switching away and back (no pick, no
+    /// workbook change) still confirms; any change behind the dialog refuses and asks for
+    /// a reopen instead of overwriting it.
+    pub(crate) fn submit_params(&mut self, app: &SheetApp) -> Result<Json, &'static str> {
+        if self.list_pick.is_some() || self.pick_requested {
+            let e = "Finish picking a range or cancel the pick before confirming.";
+            self.list_error = Some(e);
+            return Err(e);
+        }
+        if self.name == "dataValidation" && self.validation_target.is_some() {
+            if let Some(e) = validation_identity_error(&self.validation_target, &current_validation_identity(app)) {
+                self.list_error = Some(e);
+                return Err(e);
+            }
+            if self.validation_pick_target.is_some() && self.validation_pick_target != self.validation_target {
+                // Picked on another worksheet, submitted after coming back: the current
+                // sheet matches again, so the switched-sheet message would mislead.
+                let e = "The picked range is on another worksheet. Pick the range again on this worksheet, or cancel.";
+                self.list_error = Some(e);
+                return Err(e);
+            }
+        }
+        self.validate()?;
+        Ok(build_params(self))
     }
 
     /// Sets a form value. In Zoom, a Magnification choice is also the percentage `view.zoom`
@@ -183,11 +361,36 @@ impl Dialog {
         // Data Validation's fields follow its Allow choice (Source for a list, bounds for a
         // number): without this the form kept the fields it opened with while the rule changed.
         if self.name == "dataValidation" && matches!(key, "type" | "operator") {
+            let old_kind = self.values.get("type").and_then(Json::as_str).unwrap_or("any").to_string();
             self.values.insert(key.into(), value);
             let kind = self.values.get("type").and_then(Json::as_str).unwrap_or("any").to_string();
+            // Crossing into or out of List starts the Source/bounds empty: a number bound
+            // must not intrude as a list source, and list text must not become a bound.
+            // Switching between two non-list kinds keeps the entered formula, as before.
+            if key == "type" && kind != old_kind && (kind == "list" || old_kind == "list") {
+                self.values.remove("formula1");
+                self.values.remove("formula2");
+                self.list_manual = true;
+                self.list_error = None;
+            }
             let op = self.values.get("operator").and_then(Json::as_str).unwrap_or("between").to_string();
             self.fields = data_validation_fields(&kind, &op);
             return;
+        }
+        // A programmatic `ui.dialog.set {field: "formula1", value}` may hand the list Source as
+        // a stored reference (A1:D3 / =A1:D3) or as already-quoted/raw list text; pick the
+        // matching Source mode so OK stores exactly what was set (legacy callers keep working).
+        if self.name == "dataValidation"
+            && key == "formula1"
+            && let Some(raw) = value.as_str()
+        {
+            let trimmed = raw.trim();
+            let looks_manual = trimmed.starts_with('"') || trimmed.contains(',');
+            if looks_manual {
+                self.list_manual = true;
+            } else if list_source::parse_source(trimmed, false).is_ok() {
+                self.list_manual = false;
+            }
         }
         self.values.insert(key.into(), value);
     }
@@ -202,13 +405,33 @@ impl Dialog {
             tab: String::new(),
             search: String::new(),
             list_index: 0,
+            search_selected: None,
+            search_query: String::new(),
+            search_explicit: false,
+            search_composing: false,
+            quick_analysis: None,
             result: None,
             show_password: false,
             focus_first_field: true,
             picture_inbox: None,
             picture_target: None,
+            validation_target: None,
+            validation_pick_target: None,
+            sort_scope: None,
             back: None,
             focus_initialized: false,
+            position_initialized: false,
+            position_from_preference: false,
+            drag_origin: None,
+            format_original_style: None,
+            format_other_touched: false,
+            format_number_touched: false,
+            list_manual: true,
+            list_normalize: false,
+            vrange: None,
+            list_error: None,
+            pick_requested: false,
+            list_pick: None,
         }
     }
 
@@ -222,22 +445,43 @@ impl Dialog {
             tab: String::new(),
             search: String::new(),
             list_index: 0,
+            search_selected: None,
+            search_query: String::new(),
+            search_explicit: false,
+            search_composing: false,
+            quick_analysis: None,
             result: None,
             show_password: false,
             focus_first_field: false,
             picture_inbox: None,
             picture_target: None,
+            validation_target: None,
+            validation_pick_target: None,
+            sort_scope: None,
             back: None,
             focus_initialized: false,
+            position_initialized: false,
+            position_from_preference: false,
+            drag_origin: None,
+            format_original_style: None,
+            format_other_touched: false,
+            format_number_touched: false,
+            list_manual: true,
+            list_normalize: false,
+            vrange: None,
+            list_error: None,
+            pick_requested: false,
+            list_pick: None,
         }
     }
 
     pub fn open(app: &mut SheetApp, name: &str, params: Json) -> Option<Dialog> {
         let sel = app.session.active().map(|d| d.selection.current().a1()).unwrap_or_default();
+        let sort_sel = sel.clone();
         let active = app.session.active().map(|d| d.selection.active.a1()).unwrap_or_default();
         let p = |k: &str| params.get(k).cloned().unwrap_or(Json::Null);
         use Field::*;
-        let d = match name {
+        let mut d = match name {
             "insertCells" => Dialog::form(
                 "insertCells",
                 "Insert",
@@ -595,10 +839,14 @@ impl Dialog {
                 json!({"tab": true, "comma": true, "destination": active}),
             ),
             "removeDuplicates" => {
-                let range = remove_duplicates_range(app, &sel);
-                let fields = remove_duplicates_fields(app, &range, true);
-                let values = remove_duplicates_values(&fields, &range, true);
-                Dialog::form("removeDuplicates", "Remove Duplicates", "data.removeDuplicates", fields, values)
+                // The dialog's command is the read-only check; removal is the form's separate
+                // armed confirm. A caller that names a range/header opens it prefilled.
+                let range =
+                    p("range").as_str().filter(|r| !r.trim().is_empty()).map(str::to_string).unwrap_or_else(|| remove_duplicates_range(app, &sel));
+                let header = p("header").as_bool().unwrap_or(true);
+                let fields = remove_duplicates_fields(app, &range, header);
+                let values = remove_duplicates_values(&fields, &range, header);
+                Dialog::form("removeDuplicates", "Remove Duplicates", "data.checkDuplicates", fields, values)
             }
             "advancedFilter" => {
                 let list = app
@@ -773,8 +1021,36 @@ impl Dialog {
                 let defs = validation_defaults(app);
                 let ty = p("type").as_str().map(str::to_string).unwrap_or_else(|| defs["type"].as_str().unwrap_or("any").to_string());
                 let op = defs["operator"].as_str().unwrap_or("between").to_string();
+                let mut defs = defs;
+                // A stored list rule's Source reads back into the field: a quoted literal
+                // (manual list) loses its outer quotes, a stored reference keeps its text
+                // without `=`, and an unrecognised source stays as shown (List mode). With
+                // no list rule stored — a plain cell, or a number/date rule this entry point
+                // opens as a list — the Source starts empty in manual mode: the old rule's
+                // formula1 is a bound for its own kind, never a list source. Non-list rules
+                // keep formula1 as-is.
+                let mut list_manual = true;
+                if ty == "list" {
+                    let stored_is_list = defs.get("type").and_then(Json::as_str) == Some("list");
+                    let stored = if stored_is_list { defs.get("formula1").and_then(Json::as_str).unwrap_or("").to_string() } else { String::new() };
+                    let (shown, manual) = list_source::source_fields(&stored);
+                    list_manual = manual;
+                    if let Some(m) = defs.as_object_mut() {
+                        // The Source key is always present on a list dialog (empty when
+                        // nothing is stored): its field opens blank, never pre-filled.
+                        m.insert("formula1".into(), json!(shown));
+                        m.remove("formula2");
+                    }
+                }
                 let mut d = Dialog::form("dataValidation", "Data Validation", "data.validation", data_validation_fields(&ty, &op), defs);
                 d.values.insert("type".into(), json!(ty));
+                d.list_manual = list_manual;
+                d.list_normalize = true;
+                // Lock every selected area and the document/worksheet the dialog was opened
+                // on: a later selection change cannot move the rule, and a sheet switch is
+                // refused at confirm instead of writing the sheetless range elsewhere.
+                d.vrange = app.session.active().map(|doc| doc.selection.a1());
+                d.validation_target = current_validation_identity(app);
                 d
             }
             "cfQuick" => {
@@ -834,7 +1110,9 @@ impl Dialog {
                 let mut d = Dialog::custom("formatCells", "Format Cells", json!({}));
                 d.tab = p("tab").as_str().unwrap_or("Number").to_string();
                 if let Ok(st) = app.session.run("cell.get", json!({})) {
-                    d.values.insert("style".into(), st["style"].clone());
+                    let style = st["style"].clone();
+                    d.format_original_style = serde_json::from_value(style.clone()).ok();
+                    d.values.insert("style".into(), style);
                 }
                 d
             }
@@ -877,10 +1155,36 @@ impl Dialog {
                 json!({"kind": "blanks"}),
             ),
             "sort" => {
-                // Seed "Sort by" from the column the user is actually in (#1906).
+                // Seed "Sort by" from the column the user is actually in (#1906). The range
+                // and header the engine picked (the surrounding region, or the side of the
+                // Sort Warning the user chose) ride along: the dialog sorts that range and
+                // starts its header tick where the engine guessed it.
                 let col = app.session.active().map(|d| cella_engine::core::col_to_letters(d.selection.active.col)).unwrap_or_else(|| "A".into());
-                Dialog::custom("sort", "Sort", json!({"header": true, "levels": [{"column": col, "order": "asc"}]}))
+                let mut d = Dialog::custom(
+                    "sort",
+                    "Sort",
+                    json!({"header": p("header").as_bool().unwrap_or(true), "levels": [{"column": col, "order": "asc"}]}),
+                );
+                if let Some(range) = p("range").as_str() {
+                    d.values.insert("range".into(), json!(range));
+                }
+                d
             }
+            // Asked before an interactive sort of only part of the surrounding data: the
+            // pending command and both ranges come from the engine, expanding is the
+            // default, and cancelling runs nothing at all.
+            "sortWarning" => Dialog::custom(
+                "sortWarning",
+                "Sort Warning",
+                json!({
+                    "expand": true,
+                    "command": p("command"),
+                    "pending": p("pending"),
+                    "selectionRange": p("selectionRange"),
+                    "expandedRange": p("expandedRange"),
+                    "multiBlock": p("multiBlock"),
+                }),
+            ),
             "sqlQuery" => Dialog::custom("sqlQuery", "SQL", json!({"to": "Query", "at": "A1"})),
             "compareRanges" => Dialog::form(
                 "compareRanges",
@@ -913,18 +1217,10 @@ impl Dialog {
                 };
                 d
             }
-            "recommendedCharts" => {
-                // Insert › Recommended Charts: chart types for the selected data, with previews.
-                let recs = match app.session.run("insert.chartRecommendations", json!({})) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        app.message = Some(("Insert Chart".into(), crate::clean_error(&e)));
-                        return None;
-                    }
-                };
-                let mut d = Dialog::custom("recommendedCharts", "Insert Chart", json!({}));
-                d.tab = if p("tab").as_str() == Some("All Charts") { "All Charts".into() } else { "Recommended Charts".into() };
-                d.result = Some(recs);
+            "insertChart" => {
+                // Insert › Charts: every chart type for the selected data, with previews.
+                let mut d = Dialog::custom("insertChart", "Insert Chart", json!({}));
+                d.tab = "All Charts".into();
                 select_chart(&mut d, 0);
                 d
             }
@@ -1067,6 +1363,12 @@ impl Dialog {
             }
             _ => return None,
         };
+        // Sort and its warning lock the document, worksheet, revision and selection they
+        // opened on: their ranges name no sheet, so a confirm after any of those moved
+        // would sort somewhere else (see `sort_scope_error`).
+        if matches!(d.name.as_str(), "sort" | "sortWarning") {
+            d.sort_scope = current_validation_identity(app).map(|(uid, sheet, revision)| (uid, sheet, revision, sort_sel.clone()));
+        }
         Some(d)
     }
 }
@@ -1146,6 +1448,23 @@ mod tests {
     }
 
     #[test]
+    fn remove_duplicates_opens_on_check_not_delete_dupes7291() {
+        // The dialog's own command is the read-only check: confirming it can only report.
+        // Deletion is reached only through the form's explicit armed confirm.
+        let mut session = cella_engine::Session::default();
+        session.new_workbook();
+        session.execute("selection.set", json!({"range": "B2:C5"})).unwrap();
+        let mut app = SheetApp::new(session, Default::default());
+        let dialog = Dialog::open(&mut app, "removeDuplicates", json!({})).unwrap();
+        assert_eq!(dialog.command, Some("data.checkDuplicates"));
+        // A menu-style caller that names its area opens the same dialog prefilled with it.
+        let named = Dialog::open(&mut app, "removeDuplicates", json!({"range": "D2:E6", "header": false})).unwrap();
+        assert_eq!(named.command, Some("data.checkDuplicates"));
+        assert_eq!(named.values.get("range"), Some(&json!("D2:E6")));
+        assert_eq!(named.values.get("header"), Some(&json!(false)));
+    }
+
+    #[test]
     fn data_validation_opens_on_the_rule_of_the_active_cell() {
         let mut session = cella_engine::Session::default();
         session.new_workbook();
@@ -1177,5 +1496,65 @@ mod tests {
         let list = Dialog::open(&mut app, "dataValidation", json!({"type": "list"})).unwrap();
         assert_eq!(list.values["type"], "list");
         assert!(list.fields.iter().any(|f| matches!(f, Field::Text { key, .. } if *key == "formula1")));
+    }
+
+    #[test]
+    fn validate_does_not_rewrite_the_draft_source() {
+        let mut session = cella_engine::Session::default();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        let mut d = Dialog::open(&mut app, "dataValidation", json!({"type": "list"})).unwrap();
+        d.set_value("formula1", json!("a,b"));
+        d.validate().unwrap();
+        assert_eq!(d.values["formula1"], "a,b", "validate checks the draft, it does not encode it");
+        d.validate().unwrap();
+        assert_eq!(d.values["formula1"], "a,b", "a second validate sees the same draft");
+        d.set_value("formula1", json!("=D1:D3"));
+        assert!(!d.list_manual, "a reference source selects cell-range mode");
+        d.validate().unwrap();
+        assert_eq!(d.values["formula1"], "=D1:D3", "the leading = stays in the draft until build_params");
+    }
+
+    #[test]
+    fn list_dialog_on_a_plain_cell_opens_on_an_empty_manual_source() {
+        let mut session = cella_engine::Session::default();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        let d = Dialog::open(&mut app, "dataValidation", json!({"type": "list"})).unwrap();
+        assert_eq!(d.values["type"], "list");
+        assert!(d.list_manual, "an empty list starts as manual entry, not cell range");
+        assert_eq!(d.values.get("formula1").cloned(), Some(json!("")), "the Source opens present but empty");
+    }
+
+    #[test]
+    fn a_number_rule_does_not_leak_into_a_list_opened_on_it() {
+        let mut session = cella_engine::Session::default();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.run("data.validation", json!({"range": "A1", "type": "whole", "operator": "greater", "formula1": "5"})).unwrap();
+        let list = Dialog::open(&mut app, "dataValidation", json!({"type": "list"})).unwrap();
+        assert_eq!(list.values["type"], "list");
+        assert!(list.list_manual, "the list starts manual and empty");
+        assert_eq!(list.values.get("formula1").cloned(), Some(json!("")), "the bound `5` is not a list source");
+        // The plain opener still shows the number rule exactly as stored.
+        let whole = Dialog::open(&mut app, "dataValidation", json!({})).unwrap();
+        assert_eq!(whole.values["type"], "whole");
+        assert_eq!(whole.values["formula1"], "5");
+    }
+
+    #[test]
+    fn switching_allow_across_list_clears_the_other_kinds_formula() {
+        let mut session = cella_engine::Session::default();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.run("data.validation", json!({"range": "A1", "type": "whole", "operator": "greater", "formula1": "5"})).unwrap();
+        let mut d = Dialog::open(&mut app, "dataValidation", json!({})).unwrap();
+        assert_eq!(d.values["type"], "whole");
+        d.set_value("type", json!("list"));
+        assert!(d.list_manual, "switching to List defaults to manual entry");
+        assert_eq!(d.values.get("formula1").cloned(), None, "the old bound does not become the Source");
+        d.set_value("formula1", json!("a,b"));
+        d.set_value("type", json!("whole"));
+        assert_eq!(d.values.get("formula1").cloned(), None, "the list text does not become a number bound");
     }
 }

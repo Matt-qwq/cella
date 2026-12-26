@@ -28,7 +28,7 @@ pub fn specs() -> Vec<CommandSpec> {
             None,
             "{range?, style: \"TableStyleMedium2\", header?}",
             has_doc,
-            insert_table
+            format_as_table
         ),
         cmd!("table.totalRow", "Total Row", ["Table", "Table Style Options"], None, "{table?, on?: bool}", has_doc, |s, p| table_flag(
             s, p, "totals"
@@ -287,6 +287,58 @@ fn cut_by_header_row(sh: &cella_model::Sheet, r: RangeRef) -> bool {
         let inside_columns = m.end.col >= r.start.col && m.start.col <= r.end.col;
         inside_columns && (straddles_columns || (m.start.row < r.start.row && m.end.row >= r.start.row))
     })
+}
+
+/// Home > Format as Table with its target already inside one table is that table's restyle:
+/// the gallery sends only `style`, and the caller's own target -- an explicit range, or the
+/// selection as it stands, before `block` expands a single cell to its current region --
+/// lies wholly in the table, so only its `style` changes (name, columns, filter and totals
+/// stay). A target meeting a table any other way keeps the create path's refusal (the UI
+/// translates that message); a target meeting none builds a new table as `insert.table` does.
+/// `insert.table` itself never restyles: creating over any part of a table is refused.
+fn format_as_table(s: &mut Session, p: &Json) -> Result<Json> {
+    let sheet = target_sheet(s, p)?;
+    let target = if p.get("range").is_some() || p.get("cell").is_some() {
+        target_range(s, p)?
+    } else {
+        let d = s.doc()?;
+        if sheet == d.wb.active_sheet {
+            d.selection.current()
+        } else {
+            // No selection of the named sheet to judge; leave it to the create path.
+            return insert_table(s, p);
+        }
+    };
+    let restyle: Option<(usize, String, String)> = {
+        let d = s.doc()?;
+        let hits: Vec<usize> =
+            d.wb.sheet(sheet)
+                .map(|sh| sh.tables.iter().enumerate().filter(|(_, t)| t.range.intersects(&target)).map(|(i, _)| i).collect())
+                .unwrap_or_default();
+        if hits.is_empty() {
+            None
+        } else if hits.len() == 1 {
+            let ti = hits.first().copied().unwrap_or_default();
+            match d.wb.sheet(sheet).and_then(|sh| sh.tables.get(ti)) {
+                Some(t) if t.range.contains_range(&target) => Some((ti, t.name.clone(), t.range.a1())),
+                _ => return Err(EngineError::Other("A table can't overlap another table.".into())),
+            }
+        } else {
+            return Err(EngineError::Other("A table can't overlap another table.".into()));
+        }
+    };
+    match restyle {
+        Some((ti, name, range)) => {
+            let style = str_param(p, "style").unwrap_or("TableStyleMedium2").to_string();
+            edit(s, |cx| {
+                if let Some(t) = cx.sheet_mut(sheet)?.tables.get_mut(ti) {
+                    t.style = style.clone();
+                }
+                Ok(json!({"table": name, "range": range}))
+            })
+        }
+        None => insert_table(s, p),
+    }
 }
 
 fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
@@ -1963,7 +2015,7 @@ fn insert_link(s: &mut Session, p: &Json) -> Result<Json> {
         } else {
             sh.set_style(at, link_style);
         }
-        sh.hyperlinks.insert(at, Hyperlink { target: target.clone(), tooltip: tooltip.clone(), external });
+        sh.hyperlinks.insert(at, Hyperlink { target: target.clone(), tooltip: tooltip.clone(), display: None, external });
         cx.touch(sheet, at);
         Ok(Json::Null)
     })

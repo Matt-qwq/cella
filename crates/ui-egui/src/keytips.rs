@@ -24,6 +24,9 @@ pub enum Action {
 pub struct KeyTips {
     prefix: Option<String>,
     alt_armed: bool,
+    // The tips were already up when this Alt hold began, so letting go hides them (a second
+    // tap, as Excel toggles); a hold that raised them itself latches them on release instead.
+    alt_hide_on_release: bool,
     // Left Alt is down: Alt+H (held, as Excel allows) types keytip letters.
     alt_held: bool,
     // Keep consuming a held mnemonic after its action closes keytips.
@@ -38,6 +41,7 @@ impl KeyTips {
     pub fn clear(&mut self) {
         self.prefix = None;
         self.alt_armed = false;
+        self.alt_hide_on_release = false;
         self.alt_held = false;
         self.held.clear();
     }
@@ -45,6 +49,7 @@ impl KeyTips {
     fn toggle(&mut self) {
         self.prefix = if self.prefix.is_some() { None } else { Some(String::new()) };
         self.alt_armed = false;
+        self.alt_hide_on_release = false;
     }
 
     /// Remove only handled events before any text editors or the grid see them.
@@ -70,7 +75,13 @@ impl KeyTips {
                     if command_modifier(*m) || (mac && m.alt) {
                         self.clear();
                     } else if m.shift {
+                        // Shift during a hold that raised the tips takes them back down;
+                        // tips latched before the hold stay up (Shift only disarms the tap).
+                        if self.alt_armed && !self.alt_hide_on_release && self.prefix.as_deref() == Some("") {
+                            self.prefix = None;
+                        }
                         self.alt_armed = false;
+                        self.alt_hide_on_release = false;
                     }
                 }
                 Event::Key { key: Key::AltLeft, pressed, repeat, modifiers, .. } if !mac && !command_modifier(*modifiers) && !modifiers.shift => {
@@ -78,15 +89,40 @@ impl KeyTips {
                     if *pressed {
                         if !repeat {
                             self.alt_armed = true;
+                            if self.prefix.is_none() {
+                                // Raise the tips on the press itself, so holding Alt keeps
+                                // them up; letting go latches them for the next key.
+                                self.prefix = Some(String::new());
+                                self.alt_hide_on_release = false;
+                            } else {
+                                // Already up: this tap hides them on release, as Excel does.
+                                self.alt_hide_on_release = true;
+                            }
                         }
                         handled = true;
                     } else if self.alt_armed {
-                        self.toggle();
+                        self.alt_armed = false;
+                        if self.alt_hide_on_release {
+                            self.prefix = None;
+                        }
+                        self.alt_hide_on_release = false;
                         handled = true;
                     }
                 }
                 Event::Key { key, pressed, repeat, modifiers, .. } => {
+                    // Shift pressed during an Alt hold that raised the tips cancels the raise
+                    // (the ModifiersChanged arm covers platforms that report it that way);
+                    // any other key just disarms the release toggle/latch.
+                    if matches!(key, Key::ShiftLeft | Key::ShiftRight)
+                        && *pressed
+                        && self.alt_armed
+                        && !self.alt_hide_on_release
+                        && self.prefix.as_deref() == Some("")
+                    {
+                        self.prefix = None;
+                    }
                     self.alt_armed = false;
+                    self.alt_hide_on_release = false;
                     // A letter typed with left Alt held continues a sequence (Alt+H, O, A), as
                     // in Excel; any other Alt combination cancels keytips.
                     let alt_letter =

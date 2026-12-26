@@ -53,9 +53,25 @@ pub(super) fn view(app: &mut SheetApp, ui: &mut Ui) {
         if formula_bar.clicked() || invoke(app, "view.formulaBar") {
             act(app, "view.formulaBar", json!({"on": !bar}));
         }
+        // The first cell of the group's lower row: at 640 px the band's first page still shows it,
+        // so the F10 W B badge is discoverable. The tip is the label because the band uses one text
+        // for the tooltip and the accessible name, and this button must be named "Status Bar".
+        let status_bar = g.cell(Cell::new(Icon::Settings, "view.statusBarMenu").row(1).label(lang.tr("Status Bar")).caret());
+        let invoked = invoke(app, "view.statusBarMenu");
+        crate::tabs::status_menu(g.ui(), app, &status_bar, invoked);
         let heads = g.cell(Cell::new(Icon::Sheet, "view.headings").row(1).label(lang.tr("Headings")).on(flags.1).tip("Headings"));
         if heads.clicked() || invoke(app, "view.headings") {
             act(app, "view.headings", json!({"on": !flags.1}));
+        }
+        // G: highlight the active cell's visible row and column. The ribbon shows the short name
+        // ("Focus Cell" / "行列高亮"); the tooltip/accessible name is the long name ("Highlight
+        // Active Row and Column" / "高亮当前行列") as asked by the G design brief.
+        let focus = app.focus_crosshair;
+        let focus_cell = g.cell(
+            Cell::new(Icon::Gridlines, "view.focusCrosshair").row(1).label(lang.tr("Focus Cell")).on(focus).tip("Highlight Active Row and Column"),
+        );
+        if focus_cell.clicked() || invoke(app, "view.focusCrosshair") {
+            act(app, "view.focusCrosshair", json!({"on": !focus}));
         }
         let hc = app.ui.high_contrast;
         let contrast = g.cell(Cell::new(Icon::Appearance, "view.highContrast").row(1).label(lang.tr("High Contrast")).on(hc).tip("High Contrast"));

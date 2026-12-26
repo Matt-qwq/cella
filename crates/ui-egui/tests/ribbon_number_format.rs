@@ -157,9 +157,15 @@ fn the_number_format_dropdown_entries_apply_their_format_code() {
     // entry, format code, and the text the grid must then draw (None: a date, whose day number
     // depends on the epoch and is not the point here).
     let cases = [
+        ("General", "General", Some("1234.5")),
+        ("Number", "0.00", Some("1234.50")),
         ("Currency", "\"$\"#,##0.00", Some("$1,234.50")),
         ("Percentage", "0.00%", Some("123450.00%")),
         ("Short Date", "m/d/yyyy", None),
+        ("Long Date", "[$-F800]dddd, mmmm dd, yyyy", None),
+        ("Time", "[$-F400]h:mm:ss AM/PM", Some("12:00:00 PM")),
+        ("Fraction", "# ?/?", Some("1234 1/2")),
+        ("Scientific", "0.00E+00", Some("1.23E+03")),
         ("Text", "@", Some("1234.5")),
     ];
     for (entry, want, text) in cases {
@@ -171,10 +177,9 @@ fn the_number_format_dropdown_entries_apply_their_format_code() {
         if let Some(text) = text {
             assert!(shows(&h, text), "clicking {entry} changes what the cell shows to {text}: {:?}", painted(&h));
         }
-        // The combo's face names the format's kind, which is the entry's name unless the kind
-        // groups several entries ("m/d/yyyy" is the Date kind, shown as Date).
-        let face = format!("{:?}", cella_engine::display::number_format(want).kind());
-        assert!(h.query_by_role_and_label(Role::ComboBox, &face).is_some(), "the combo shows the kind {face} afterwards");
+        // The combo's face names the entry the cell now carries — the stored code resolves to
+        // its dropdown entry (Short Date, not the grouped Date kind), as Excel's box does.
+        assert!(h.query_by_role_and_label(Role::ComboBox, entry).is_some(), "the combo shows {entry} afterwards");
     }
 }
 
@@ -198,4 +203,40 @@ fn format_cells_number_tab_applies_the_chosen_category() {
     h.run_steps(4);
     assert_eq!(code(&h), "0.00%", "OK applies the Percentage category");
     assert!(shows(&h, "123450.00%"), "the cell shows 1234.5 as 123450.00 percent: {:?}", painted(&h));
+}
+
+/// Audit N1 (22 号残留): a format no dropdown entry owns — a file's datetime code (Date
+/// kind), or a custom code in an entry's kind ("0.000" is Number-shaped) — must survive
+/// opening the dropdown and pressing Enter: no row is implicitly selected, so Enter applies
+/// nothing. An explicit arrow pick still applies. A code-matched entry (Time/Scientific as
+/// the dropdown applies them) keeps Enter harmless too: it re-applies its own code.
+#[test]
+fn enter_without_choosing_keeps_a_format_no_entry_owns() {
+    for (custom, face) in [("yyyy-mm-dd hh:mm:ss", "Date"), ("0.000", "Number")] {
+        let mut h = harness("1234.5");
+        h.state_mut().run("home.numberFormat", json!({"range": "A1", "code": custom})).unwrap();
+        h.run_steps(3);
+        assert_eq!(code(&h), custom);
+        h.get_by_role_and_label(Role::ComboBox, face).click();
+        h.run_steps(6);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(code(&h), custom, "Enter without choosing must not rewrite {custom}");
+        // Explicit navigation chooses: ArrowDown selects the first row, Enter applies it.
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(code(&h), "General", "an explicit arrow pick still applies");
+    }
+    for (applied, face) in [("[$-F400]h:mm:ss AM/PM", "Time"), ("0.00E+00", "Scientific")] {
+        let mut h = harness("1234.5");
+        h.state_mut().run("home.numberFormat", json!({"range": "A1", "code": applied})).unwrap();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::ComboBox, face).click();
+        h.run_steps(6);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(code(&h), applied, "Enter on the matched current entry ({face}) changes nothing");
+    }
 }

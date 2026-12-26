@@ -1219,14 +1219,6 @@
    "note": ""
   },
   {
-   "seq": "NJ",
-   "kind": "command",
-   "target": "insert.object",
-   "pending": true,
-   "excel": "Object",
-   "note": "insert.object missing; reserved until the command lands"
-  },
-  {
    "seq": "NM1T",
    "kind": "command",
    "target": "insert.picture",
@@ -1296,26 +1288,11 @@
    "note": "Pie (kind TBD)"
   },
   {
-   "seq": "NR",
-   "kind": "command",
-   "target": "insert.recommendedCharts",
-   "excel": "Recommended Charts",
-   "note": ""
-  },
-  {
    "seq": "NSA",
    "kind": "control",
    "target": "insert.chart.statistic",
    "excel": "Statistical Chart",
    "note": "Statistical chart (kind TBD)"
-  },
-  {
-   "seq": "NSC",
-   "kind": "command",
-   "target": "insert.screenshot",
-   "pending": true,
-   "excel": "Screenshot Menu",
-   "note": "Screenshot; reserved until the command lands"
   },
   {
    "seq": "NSD",
@@ -1335,13 +1312,6 @@
    "kind": "command",
    "target": "insert.shape",
    "excel": "Shapes",
-   "note": ""
-  },
-  {
-   "seq": "NSP",
-   "kind": "command",
-   "target": "insert.recommendedPivotTables",
-   "excel": "Recommended PivotTables",
    "note": ""
   },
   {
@@ -1912,14 +1882,6 @@
    "note": "IN FLIGHT: vangel76 PR #325; reserved until the command lands"
   },
   {
-   "seq": "AFE",
-   "kind": "command",
-   "target": "data.analyzeData",
-   "pending": true,
-   "excel": "Analyze Data",
-   "note": "AI feature GAP; reserved until the command lands"
-  },
-  {
    "seq": "AFF",
    "kind": "command",
    "target": "edit.flashFill",
@@ -2313,14 +2275,6 @@
    "note": "reserved until the command lands"
   },
   {
-   "seq": "RL",
-   "kind": "command",
-   "target": "review.translate",
-   "pending": true,
-   "excel": "Translate",
-   "note": "feature gap; reserved until the command lands"
-  },
-  {
    "seq": "RN",
    "kind": "command",
    "target": "review.nextComment",
@@ -2365,14 +2319,6 @@
    "target": "review.protectWorkbook",
    "excel": "Protect Workbook",
    "note": ""
-  },
-  {
-   "seq": "RRS",
-   "kind": "command",
-   "target": "review.smartLookup",
-   "pending": true,
-   "excel": "Smart Lookup",
-   "note": "feature gap; reserved until the command lands"
   },
   {
    "seq": "RS",
@@ -2426,6 +2372,12 @@
    "target": "view.arrangeAll",
    "excel": "Arrange All",
    "note": ""
+  },
+  {
+   "seq": "WB",
+   "kind": "control",
+   "target": "view.statusBarMenu",
+   "note": "Cella-only: opens the status bar items menu"
   },
   {
    "seq": "WC",
@@ -2686,12 +2638,6 @@
    "target": "table.style",
    "excel": "Table: table style",
    "note": ""
-  },
-  {
-   "seq": "JIS",
-   "kind": "command",
-   "target": "draw.inkToShape",
-   "excel": "Ink to Shape"
   },
   {
    "seq": "JIE",

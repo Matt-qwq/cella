@@ -63,6 +63,9 @@ struct RowState {
     /// Cells whose formula arrived without dynamic-array metadata (see
     /// [`crate::array_formula::apply_legacy`]): rewritten once names and tables are loaded.
     legacy: Vec<CellRef>,
+    /// A formula on this part mentions an external reference: gates the reader's
+    /// external-cache registration scan (see `Sheet::has_external_refs`).
+    saw_external: bool,
 }
 /// The read-only half of [`Ctx`] that row decoding needs: shared strings, cell formats, value
 /// metadata and the date system. Nothing here mutates, so row chunks can share one — that is what
@@ -70,6 +73,7 @@ struct RowState {
 /// document order.
 pub(crate) struct DecodeCtx<'a> {
     sst: &'a [Arc<str>],
+    sst_rich: &'a std::collections::BTreeMap<usize, Arc<[cella_model::RichRun]>>,
     xf_map: &'a [cella_model::StyleId],
     pictures: &'a [Option<Arc<cella_model::CellPicture>>],
     date_system: DateSystem,
@@ -184,8 +188,14 @@ pub(crate) fn read_sheet_with_progress(
     let (root, warn, rows_read, dropped, legacy) = match streamed {
         Streamed::Rows(r) => r,
         Streamed::Whole(bytes) => {
-            let dc =
-                DecodeCtx { sst: &cx.sst, xf_map: &cx.xf_map, pictures: &cx.cell_pictures, date_system: cx.date_system, known: plan.known_function };
+            let dc = DecodeCtx {
+                sst: &cx.sst,
+                sst_rich: &cx.sst_rich,
+                xf_map: &cx.xf_map,
+                pictures: &cx.cell_pictures,
+                date_system: cx.date_system,
+                known: plan.known_function,
+            };
             read_rows(&bytes, &dc, &mut sheet, default_height, name, plan, progress)
         }
     };
@@ -671,12 +681,14 @@ fn decode_rows(
                 for mut chunk in decoded {
                     *rows_read += chunk.rows_read;
                     *dropped += chunk.dropped;
+                    sheet.has_external_refs |= chunk.saw_external;
                     warn.extend(std::mem::take(&mut chunk.warn));
                     legacy.append(&mut chunk.legacy);
                     apply_chunk(sheet, chunk);
                 }
             }
             legacy.append(&mut st.legacy);
+            sheet.has_external_refs |= st.saw_external;
             return;
         }
     }
@@ -705,6 +717,7 @@ fn decode_rows(
     }
     *rows_read += st.rows - rows_before;
     *dropped += st.dropped - dropped_before;
+    sheet.has_external_refs |= st.saw_external;
     legacy.append(&mut st.legacy);
 }
 /// One cell after decoding: either a value/formula cell, or a picture with its style (a picture
@@ -716,6 +729,8 @@ struct DecodedCell {
     picture: Option<Arc<cella_model::CellPicture>>,
     /// For a dynamic array's anchor, the range the file says its result spilled into.
     spill: Option<RangeRef>,
+    /// The cell's rich-text runs, when its string (inline or shared) carried formatted segments.
+    rich: Option<Arc<[cella_model::RichRun]>>,
 }
 /// Rows decoded off one slice of the part: packed into bands on the thread that decoded them, with
 /// the row settings, pictures and stray cells (a `<c>` whose reference names another row) that the
@@ -725,11 +740,15 @@ struct Chunk {
     rows: Vec<(u32, Option<LineInfo>)>,
     pictures: Vec<(CellRef, Arc<cella_model::CellPicture>, cella_model::StyleId)>,
     strays: Vec<(CellRef, Cell)>,
+    /// Rich-text runs decoded in this slice, applied to the sheet with the chunk.
+    rich: Vec<(CellRef, Arc<[cella_model::RichRun]>)>,
     rows_read: u64,
     dropped: u64,
     warn: Vec<String>,
     /// Legacy formula cells of this chunk (see [`RowState::legacy`]).
     legacy: Vec<CellRef>,
+    /// A formula in this chunk mentions an external reference (see `RowState::saw_external`).
+    saw_external: bool,
 }
 /// How many threads to read rows on: the machine's parallelism, capped so a big sheet does not
 /// spawn more workers than it can keep fed.
@@ -834,10 +853,12 @@ fn decode_chunk(bytes: &[u8], dc: &DecodeCtx<'_>, default_height: f32) -> Chunk 
         rows: Vec::new(),
         pictures: Vec::new(),
         strays: Vec::new(),
+        rich: Vec::new(),
         rows_read: 0,
         dropped: 0,
         warn: Vec::new(),
         legacy: Vec::new(),
+        saw_external: false,
     };
     let mut st = RowState::default();
     let mut row: Option<(u32, Option<LineInfo>, Vec<DecodedCell>)> = None;
@@ -884,6 +905,7 @@ fn decode_chunk(bytes: &[u8], dc: &DecodeCtx<'_>, default_height: f32) -> Chunk 
     }
     chunk.dropped += st.dropped;
     chunk.legacy = std::mem::take(&mut st.legacy);
+    chunk.saw_external = st.saw_external;
     chunk
 }
 /// What a streaming read produced: the rows it could decode, or — when the part turned out not to
@@ -908,8 +930,8 @@ fn stream_rows(
     // The reader borrows the package; the decode context borrows the shared strings and the
     // formats. Two disjoint halves of `cx`, which is what lets the inflating thread take the first
     // and this thread keep the second.
-    let Ctx { pkg, sst, xf_map, cell_pictures, date_system, .. } = cx;
-    let dc = DecodeCtx { sst, xf_map, pictures: cell_pictures, date_system: *date_system, known: plan.known_function };
+    let Ctx { pkg, sst, sst_rich, xf_map, cell_pictures, date_system, .. } = cx;
+    let dc = DecodeCtx { sst, sst_rich, xf_map, pictures: cell_pictures, date_system: *date_system, known: plan.known_function };
     let Some(reader) = pkg.open_part(part)? else {
         return Ok(Streamed::Whole(Vec::new()));
     };
@@ -1166,11 +1188,17 @@ fn apply_chunk(sheet: &mut Sheet, chunk: Chunk) {
     for (at, cell) in chunk.strays {
         sheet.cells.set(at, cell);
     }
+    for (at, rich) in chunk.rich {
+        sheet.rich_texts.insert(at, rich);
+    }
 }
 /// Packs one decoded row into the chunk's bands, keeping aside what the sheet holds itself.
 fn pack_row(chunk: &mut Chunk, batch: &mut Vec<(u32, Cell)>, r: u32, info: Option<LineInfo>, cells: Vec<DecodedCell>) {
     chunk.rows.push((r, info));
     for d in cells {
+        if let Some(rich) = d.rich {
+            chunk.rich.push((d.at, rich));
+        }
         if let Some(picture) = d.picture {
             chunk.pictures.push((d.at, picture, d.style));
             continue;
@@ -1267,6 +1295,9 @@ fn cell(dc: &DecodeCtx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &crate::row
     if let Some(range) = d.spill {
         sheet.spill_ranges.insert(pos, range);
     }
+    if let Some(rich) = d.rich {
+        sheet.rich_texts.insert(pos, rich);
+    }
     if let Some(picture) = d.picture {
         sheet.set_picture(d.at, picture);
         sheet.set_style(d.at, d.style);
@@ -1291,10 +1322,16 @@ fn row_end(sheet: &mut Sheet, st: &mut RowState) {
 fn decode_cell(dc: &DecodeCtx<'_>, warn: &mut Vec<String>, st: &mut RowState, c: &crate::rows::CellAttrs<'_>, pos: CellRef) -> Option<DecodedCell> {
     let style = dc.style(c.s.and_then(|v| v.trim().parse::<u32>().ok()));
     let v = c.v;
+    // Rich runs of this cell's string, taken from the shared string it references or from its own
+    // inline string. They travel beside the value and land in `Sheet::rich_texts` on apply.
+    let mut rich: Option<Arc<[cella_model::RichRun]>> = None;
     let value = match c.t.unwrap_or("n") {
         "s" => match v.and_then(|v| v.trim().parse::<usize>().ok()) {
             Some(i) => match dc.sst.get(i) {
-                Some(s) => Value::Text(s.clone()),
+                Some(s) => {
+                    rich = dc.sst_rich.get(&i).cloned();
+                    Value::Text(s.clone())
+                }
                 None => {
                     warn.push("some cells refer to missing shared strings".into());
                     Value::Empty
@@ -1304,6 +1341,12 @@ fn decode_cell(dc: &DecodeCtx<'_>, warn: &mut Vec<String>, st: &mut RowState, c:
         },
         "str" => v.map(|v| Value::text(xml::decode_xstring(v))).unwrap_or(Value::Empty),
         "inlineStr" => {
+            if let Some(is) = c.inline {
+                let runs = xml::rich_runs(is);
+                if xml::rich_is_formatted(&runs) {
+                    rich = Some(Arc::from(runs.into_boxed_slice()));
+                }
+            }
             c.inline.map(|is| Value::text(xml::rich_text(is))).or_else(|| v.map(|v| Value::text(xml::decode_xstring(v)))).unwrap_or(Value::Empty)
         }
         "b" => v.map(|v| Value::Bool(matches!(v.trim(), "1" | "true" | "TRUE"))).unwrap_or(Value::Empty),
@@ -1344,7 +1387,7 @@ fn decode_cell(dc: &DecodeCtx<'_>, warn: &mut Vec<String>, st: &mut RowState, c:
         if c.f.is_some() {
             warn.push("formula-generated cell pictures were imported as static pictures; their formulas were not retained".into());
         }
-        return Some(DecodedCell { at: pos, style, cell: None, picture: Some(picture), spill: None });
+        return Some(DecodedCell { at: pos, style, cell: None, picture: Some(picture), spill: None, rich: None });
     }
     let dynamic = c.cm;
     let (formula, spill) = match c.f.as_ref().and_then(|f| read_formula(warn, st, f, pos, dynamic, dc.known)) {
@@ -1359,7 +1402,7 @@ fn decode_cell(dc: &DecodeCtx<'_>, warn: &mut Vec<String>, st: &mut RowState, c:
         st.legacy.push(pos);
     }
     let value = if formula.is_none() && st.derived.iter().any(|r| r.contains(pos) && r.start != pos) { Value::Empty } else { value };
-    Some(DecodedCell { at: pos, style, cell: Some(Cell { value, formula: formula.map(Arc::new), style }), picture: None, spill })
+    Some(DecodedCell { at: pos, style, cell: Some(Cell { value, formula: formula.map(Arc::new), style }), picture: None, spill, rich })
 }
 /// The formula and, for a dynamic array that spills into more than its anchor, the file's `ref`
 /// range.
@@ -1375,6 +1418,11 @@ fn read_formula(
     // export as dynamic), so saving never turns the formula into a legacy one.
     let mut unwrapped = false;
     let (fm, spill) = read_formula_text(warn, st, f, pos, dynamic, known, &mut unwrapped)?;
+    // Cheap pre-screen on the file text: an external sheet name always contains `[`, so
+    // bracket-free formulas (the overwhelming majority) never build a tree just for this.
+    if !st.saw_external && f.text.contains('[') && fm.text_tree_at(pos).is_some_and(|e| cella_formula::has_external_ref(&e)) {
+        st.saw_external = true;
+    }
     let dynamic = dynamic || unwrapped;
     Some((Formula { dynamic, ..fm }, spill))
 }

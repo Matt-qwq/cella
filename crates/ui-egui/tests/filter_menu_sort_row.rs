@@ -1,6 +1,6 @@
-//! The filter menu's sort row fits its popup: the two directions are icon buttons and only the
-//! colour sort is labelled, as in WPS. Three labelled items ran past the 288 px popup and the
-//! frame cut the last one ("颜色排序" ended under the rounded corner).
+//! The filter menu's sort row fits and shows its two directions as words, not only two arrows:
+//! "升序" / "降序" (English "A→Z" / "Z→A") sit beside their icons and the colour sort keeps its
+//! label. All three stay inside the popup in both languages.
 
 use cella_engine::Session;
 use cella_engine::core::CellRef;
@@ -46,18 +46,18 @@ fn open_filter_menu(language: Language) -> Harness {
 
 #[test]
 fn the_sort_row_fits_the_popup_in_both_languages() {
-    for (language, ascending, descending, colour, cancel) in [
-        (Language::Zh, "↑  升序排序", "↓  降序排序", "颜色排序", "取消"),
-        (Language::En, "↑  Sort Ascending", "↓  Sort Descending", "Colour Sort", "Cancel"),
-    ] {
+    for (language, ascending, descending, colour, ok) in
+        [(Language::Zh, "升序", "降序", "按填充色排序", "确定"), (Language::En, "A→Z", "Z→A", "Sort by Fill Colour", "OK")]
+    {
         let h = open_filter_menu(language);
-        // Cancel sits at the popup's right edge, one margin in: nothing may reach past it.
-        let body_right = h.get_by_label(cancel).rect().right();
+        // OK is the rightmost action, one margin in: nothing may reach past it.
+        let body_right = h.get_by_label(ok).rect().right();
         let colour = h.get_by_label(colour).rect();
         assert!(colour.right() <= body_right, "{language:?}: the colour sort ends at {} but the popup ends at {body_right}", colour.right());
         for label in [ascending, descending] {
             let rect = h.get_by_label(label).rect();
-            assert!(rect.width() <= 24.0, "{label}: a direction is an icon button, not a labelled one ({} px)", rect.width());
+            assert!(rect.width() > 24.0, "{label}: the direction is shown as a word, not only an icon ({} px)", rect.width());
+            assert!(rect.right() <= body_right, "{label}: the direction ends at {} but the popup ends at {body_right}", rect.right());
         }
     }
 }

@@ -18,23 +18,29 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
     let prefix = app.keytips.prefix().unwrap_or_default().to_string();
     let mut band = Band::new(ui, &prefix);
 
-    // The report this tab works on, and the connections behind it.
+    // The report this tab works on, and the connections behind it: two pair columns, so
+    // all four verbs carry their words and both rows share their edges inside the band's
+    // usual double-row height. (This group used to be one tall PivotTable cell with three
+    // bare icons stranded in the bottom row: nothing to read, and the top row empty.)
     band.group(|g| {
-        let label = lang.tr("PivotTable");
-        let pivot = g.cell(Cell::new(Icon::PivotTable, "insert.pivotTable").label(label).primary().tip("PivotTable"));
+        let ((pivot, _), (queries, _)) = g.pair(
+            Cell::new(Icon::PivotTable, "insert.pivotTable").label(lang.tr("PivotTable")).tip("PivotTable"),
+            Cell::new(Icon::Table, "data.queriesConnections").row(1).label(lang.tr("Queries & Connections")).tip("Queries & Connections"),
+        );
         if pivot.clicked() {
             act(app, "insert.pivotTable", json!({}));
         }
-        let queries = g.cell(Cell::new(Icon::Table, "data.queriesConnections").row(1).tip("Queries & Connections"));
         if queries.clicked() {
             app.grid.pane = Some("queries".into());
         }
-        let refresh = g.cell(Cell::new(Icon::Redo, "data.refreshAll").row(1).tip("Refresh All"));
+        // The workbook's links to other files: listed, not edited (Cella keeps them as written).
+        let ((refresh, _), (links, _)) = g.pair(
+            Cell::new(Icon::Redo, "data.refreshAll").label(lang.tr("Refresh All")).tip("Refresh All"),
+            Cell::new(Icon::Link, "links.list").row(1).label(lang.tr("Edit Links")).tip("Edit Links"),
+        );
         if refresh.clicked() {
             act(app, "data.refreshAll", json!({}));
         }
-        // The workbook's links to other files: listed, not edited (Cella keeps them as written).
-        let links = g.cell(Cell::new(Icon::Link, "links.list").row(1).tip("Edit Links"));
         if links.clicked() {
             app.open_dialog("editLinks", json!({}));
         }

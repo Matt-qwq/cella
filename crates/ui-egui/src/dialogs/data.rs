@@ -33,6 +33,14 @@ pub(super) fn validation_defaults(app: &SheetApp) -> Json {
     v["inputMessage"] = json!(dv.input_message);
     v["errorTitle"] = json!(dv.error_title);
     v["errorMessage"] = json!(dv.error_message);
+    // Only a stock list rule edited as a list carries its prompt/error visibility: the
+    // optional showInput/showError command params are backfilled from the stored rule
+    // so OK does not silently turn a silenced prompt/alert back on. Fresh and non-list
+    // rules carry neither key and keep the command's default.
+    if dv.kind == cella_engine::model::ValidationKind::List {
+        v["showInput"] = json!(dv.show_input);
+        v["showError"] = json!(dv.show_error);
+    }
     v
 }
 
@@ -79,7 +87,11 @@ pub(super) fn data_validation_fields(kind: &str, operator: &str) -> Vec<Field> {
     let two_bounds = matches!(operator, "between" | "notBetween");
     match kind {
         "list" => {
-            fields.push(Text { key: "formula1", label: "Source:" });
+            // The Source leads a list rule: the mode buttons are drawn above the form, so
+            // the Source sits directly under them and stays in view in short windows
+            // (at 320x210 the Allow combo below it is the part that scrolls away). Every
+            // other kind keeps Allow first, as before.
+            fields.insert(0, Text { key: "formula1", label: "Source:" });
             fields.push(Check { key: "ignoreBlank", label: "Ignore blank" });
             fields.push(Check { key: "dropdown", label: "In-cell dropdown" });
         }
@@ -154,14 +166,102 @@ pub(super) fn data_validation_fields(kind: &str, operator: &str) -> Vec<Field> {
 }
 
 pub(super) fn data_validation_form(ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
-    let kind = d.values.get("type").and_then(Json::as_str).unwrap_or("any");
-    let operator = d.values.get("operator").and_then(Json::as_str).unwrap_or("between");
-    d.fields = data_validation_fields(kind, operator);
+    // Owned copies: borrowing `kind`/`operator` out of `d.values` while the body closure
+    // mutates `d` is the borrow error (E0500) this form used to fail to compile with.
+    let kind = d.values.get("type").and_then(Json::as_str).unwrap_or("any").to_string();
+    let operator = d.values.get("operator").and_then(Json::as_str).unwrap_or("between").to_string();
+    d.fields = data_validation_fields(&kind, &operator);
     // The rule type decides how many controls the form shows (Any value has four, a whole-number
     // rule eight). Reserve the tallest rule's height so switching Allow between List and a number
     // changes the fields, not the dialog's size. Excel's Data Validation is one fixed box too.
-    let body = ui.spacing().interact_size.y * 4.0 + 320.0;
-    reserve_height(ui, body, |ui| form_fields(ui, d));
+    let body = ui.spacing().interact_size.y * 4.0 + 340.0;
+    // The body scrolls; OK/Cancel below never do. The viewport budget is the window height
+    // minus the fixed chrome around the body (the header row and its gap, the frame margins,
+    // the footer row), floored so a sliver stays scrollable at 320x210. On a tall window the
+    // budget exceeds the reserved body and the dialog keeps its usual size.
+    let screen = ui.ctx().content_rect();
+    // Compact at narrow/short windows (320x210 logical points is the measured case): the
+    // mode row then also carries Pick range and uses compact buttons, so Source and Pick
+    // stay on screen instead of below the scroll fold.
+    let compact = screen.width() < 400.0 || screen.height() < 400.0;
+    let footer = super::show::BUTTON_GAP + ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+    // A refusal's reason is drawn below the scroll body, above OK/Cancel (never inside the
+    // scroll area, where at narrow heights it sat hundreds of pixels below the fold and a
+    // refused OK looked dead). Its wrapped height at the actual width is measured here and
+    // budgeted out of the scroll viewport, so the buttons are never squeezed off screen;
+    // with no error showing the budget is exactly what it was.
+    let error_allowance = d.list_error.map_or(0.0, |err| {
+        let mut job = egui::text::LayoutJob::default();
+        job.wrap.max_width = ui.available_width().max(1.0);
+        job.append(
+            crate::widgets::tr(ui, err),
+            0.0,
+            egui::text::TextFormat::simple(crate::theme::ui_font(13.0), crate::theme::Tokens::get(ui.ctx()).danger),
+        );
+        ui.painter().layout_job(job).size().y + ui.spacing().item_spacing.y
+    });
+    let viewport_floor = if d.list_error.is_some() { 24.0 } else { 48.0 };
+    let viewport = (screen.height() - (38.0 + 28.0 + footer) - error_allowance).max(viewport_floor);
+    egui::ScrollArea::vertical().id_salt("data_validation_body").max_height(viewport).auto_shrink([true, true]).show(ui, |ui| {
+        // Keep the right edge clear of the scroll bar, as Format Cells does.
+        let gutter = ui.spacing().scroll.bar_width + ui.spacing().scroll.bar_inner_margin;
+        ui.set_max_width((ui.available_width() - gutter).max(0.0));
+        reserve_height(ui, body, |ui| {
+            if kind.as_str() == "list" {
+                // Source mode above the list fields: manual comma list or cell range
+                // reference. UI-only state on the Dialog; never a command value. The
+                // shared dialog button is the mode switch (the active mode is primary);
+                // no raw radio widget is drawn here.
+                let manual = d.list_manual;
+                // In a compact window the mode row also carries Pick range (compact
+                // buttons, so the English labels fit one row at 320 wide); on a tall
+                // window Pick keeps its own row below, as before.
+                let mode_button = |ui: &mut egui::Ui, label: &str, primary: bool| {
+                    if compact {
+                        crate::widgets::text_button_compact(ui, label, primary, true)
+                    } else {
+                        super::show::dialog_button(ui, label, primary, true)
+                    }
+                };
+                ui.horizontal(|ui| {
+                    if compact {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                    }
+                    // Switching mode invalidates the last refusal's reason: the same
+                    // text now parses the other way, so the stale error clears here.
+                    if mode_button(ui, crate::widgets::tr(ui, "Manual entry"), manual).clicked() && !manual {
+                        d.list_manual = true;
+                        d.list_error = None;
+                    }
+                    if mode_button(ui, crate::widgets::tr(ui, "Cell range"), !manual).clicked() && manual {
+                        d.list_manual = false;
+                        d.list_error = None;
+                    }
+                    if compact && !d.list_manual && mode_button(ui, crate::widgets::tr(ui, "Pick range"), false).clicked() {
+                        d.pick_requested = true;
+                    }
+                });
+                if !compact && !d.list_manual {
+                    ui.horizontal(|ui| {
+                        if super::show::dialog_button(ui, crate::widgets::tr(ui, "Pick range"), false, true).clicked() {
+                            d.pick_requested = true;
+                        }
+                    });
+                }
+            }
+            // Editing the Source invalidates the last refusal's reason, whatever it
+            // was (bad list text, a switched sheet): clear it as the text changes and
+            // let the next OK re-derive it against the current sheet and text.
+            let source_before = d.values.get("formula1").cloned();
+            form_fields(ui, d);
+            if d.values.get("formula1") != source_before.as_ref() {
+                d.list_error = None;
+            }
+        });
+    });
+    if let Some(err) = d.list_error {
+        ui.label(egui::RichText::new(crate::widgets::tr(ui, err)).color(crate::theme::Tokens::get(ui.ctx()).danger));
+    }
     ok_cancel(ui, confirm, open);
 }
 
@@ -191,13 +291,16 @@ pub(super) fn sort(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confir
     ui.checkbox(&mut header, crate::widgets::tr(ui, "My list has headers"));
     d.values.insert("header".into(), json!(header));
     let mut levels: Vec<Json> = d.values.get("levels").and_then(Json::as_array).cloned().unwrap_or_default();
+    // The range this dialog was opened on (the Sort Warning's choice, or the region the
+    // engine picked), when it has one: its columns are the offer, labelled from its first row.
+    let chosen = d.values.get("range").and_then(Json::as_str).and_then(|r| cella_engine::core::RangeRef::parse(cella_engine::core::split_sheet(r).1));
     // Columns of the region around the active cell, labelled with their header (or first value).
     let columns: Vec<(String, String)> = app
         .session
         .active()
         .and_then(|d| {
             let sh = d.wb.active()?;
-            let region = cella_engine::selection::current_region(sh, d.selection.active);
+            let region = chosen.unwrap_or_else(|| cella_engine::selection::current_region(sh, d.selection.active));
             Some(
                 (region.start.col..=region.end.col)
                     .map(|c| {
@@ -280,7 +383,74 @@ pub(super) fn sort(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confir
     let mut open = true;
     ok_cancel(ui, confirm, &mut open);
     if *confirm {
-        app.run_or_alert("data.sort", json!({"header": header, "keys": levels}));
+        // Stale scope (sheet/document switched, workbook changed, selection moved since
+        // open): refuse instead of sorting the locked range wherever it now lands.
+        if let Some(e) = super::sort_scope_error(d, app) {
+            app.message = Some((d.title.clone(), crate::widgets::tr(ui, e).to_string()));
+            open = false;
+        } else {
+            // The range the dialog opened on: sorting it, never whatever the selection has
+            // drifted to since (the Sort Warning's choice is the whole point of carrying it).
+            let mut params = json!({"header": header, "keys": levels});
+            if let Some(range) = d.values.get("range").and_then(Json::as_str).filter(|r| !r.is_empty()) {
+                params["range"] = json!(range);
+            }
+            app.run_or_alert("data.sort", params);
+        }
+    }
+    if !open {
+        *confirm = true;
+    }
+}
+
+/// The Sort Warning: an interactive sort was asked for on only part of the surrounding
+/// data, so nothing has been sorted yet. Expanding to the surrounding data is the default
+/// (Enter takes it); continuing with the current selection is the other choice; Cancel
+/// runs nothing. Confirming re-runs the pending command — its key column or levels intact
+/// — with the chosen range named, which the engine sorts without asking again (for Custom
+/// Sort that re-run opens the Sort dialog on the chosen range).
+pub(super) fn sort_warning(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool) {
+    let selection = d.values.get("selectionRange").and_then(Json::as_str).unwrap_or_default().to_string();
+    let expanded = d.values.get("expandedRange").and_then(Json::as_str).unwrap_or_default().to_string();
+    ui.label(crate::widgets::tr(
+        ui,
+        "The selection is only part of the surrounding data. Sorting only the selected cells can split rows that belong together.",
+    ));
+    if d.values.get("multiBlock").and_then(Json::as_bool) == Some(true) {
+        ui.label(
+            crate::widgets::tr(ui, "The selection spans more than one block of data, separated by blank rows or columns. Expanding sorts everything in {expanded} together, including the blocks on both sides of the blank lines.")
+                .replace("{expanded}", &expanded),
+        );
+    }
+    let mut expand = d.values.get("expand").and_then(Json::as_bool).unwrap_or(true);
+    ui.radio_value(
+        &mut expand,
+        true,
+        crate::widgets::tr(ui, "Expand the selection to {expanded} and sort all of the surrounding data").replace("{expanded}", &expanded),
+    );
+    ui.radio_value(&mut expand, false, crate::widgets::tr(ui, "Sort only the selected cells ({selection})").replace("{selection}", &selection));
+    d.values.insert("expand".into(), json!(expand));
+    let mut open = true;
+    ok_cancel(ui, confirm, &mut open);
+    if *confirm {
+        // Stale scope: the locked ranges name no sheet, so confirming after a switch
+        // would sort them on the now-active sheet. Refuse; cancel still just closes.
+        if let Some(e) = super::sort_scope_error(d, app) {
+            app.message = Some((d.title.clone(), crate::widgets::tr(ui, e).to_string()));
+            open = false;
+        } else {
+            let command = d.values.get("command").and_then(Json::as_str).filter(|c| !c.is_empty()).unwrap_or("data.sort").to_string();
+            let chosen = if expand { &expanded } else { &selection };
+            let mut params = d.values.get("pending").cloned().unwrap_or_else(|| json!({}));
+            if !params.is_object() {
+                params = json!({});
+            }
+            if let Some(obj) = params.as_object_mut() {
+                obj.remove("warnPartial");
+                obj.insert("range".into(), json!(chosen));
+            }
+            app.run_or_alert(&command, params);
+        }
     }
     if !open {
         *confirm = true;
@@ -436,84 +606,4 @@ pub(super) fn compare_ranges(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dial
         app.run_or_alert("data.compareRanges", Json::Object(params));
     }
     let _ = picking_here;
-}
-
-/// The SQL dialog: a query over the workbook's sheets, with the tables it can name listed under it.
-pub(super) fn sql_dialog(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, open: &mut bool) {
-    let lang = crate::i18n::current(ui.ctx());
-    let mut sql = d.values.get("sql").and_then(Json::as_str).unwrap_or_default().to_string();
-    if sql.is_empty() {
-        sql = "SELECT * FROM Sheet1".to_string();
-    }
-    ui.label(lang.tr("Query (each sheet's used range is a table named after the sheet):"));
-    if ui.add(egui::TextEdit::multiline(&mut sql).desired_rows(6).desired_width(520.0).code_editor()).changed() {
-        d.values.insert("sql".into(), json!(sql));
-    }
-    let sheets: Vec<String> = app.session.active().map(|doc| doc.wb.sheets.iter().map(|s| s.name.clone()).collect()).unwrap_or_default();
-    ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new(lang.tr("Tables:")).small().weak());
-        for name in &sheets {
-            ui.label(egui::RichText::new(name).small().monospace());
-        }
-    });
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.label(lang.tr("Result sheet:"));
-        let mut to = d.values.get("to").and_then(Json::as_str).unwrap_or("Query").to_string();
-        if ui.add(egui::TextEdit::singleline(&mut to).desired_width(160.0)).changed() {
-            d.values.insert("to".into(), json!(to));
-        }
-        ui.label(lang.tr("at"));
-        let mut at = d.values.get("at").and_then(Json::as_str).unwrap_or("A1").to_string();
-        if ui.add(egui::TextEdit::singleline(&mut at).desired_width(56.0)).changed() {
-            d.values.insert("at".into(), json!(at));
-        }
-    });
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.label(lang.tr("Save as:"));
-        let mut name = d.values.get("name").and_then(Json::as_str).unwrap_or_default().to_string();
-        if ui.add(egui::TextEdit::singleline(&mut name).desired_width(160.0)).changed() {
-            d.values.insert("name".into(), json!(name));
-        }
-        ui.label(egui::RichText::new(lang.tr("a saved query refreshes with the sheet it reads")).small().weak());
-    });
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        let run = ui.add(egui::Button::new(format!(" {} ", lang.tr("Run"))).fill(crate::theme::Tokens::get(ui.ctx()).accent));
-        if run.clicked() {
-            let mut params = d.values.clone();
-            params.retain(|k, v| matches!(k.as_str(), "sql" | "to" | "at") || (k == "name" && v.as_str().is_some_and(|n| !n.trim().is_empty())));
-            match app.run("data.sqlQuery", Json::Object(params)) {
-                Ok(r) => {
-                    d.values.insert("error".into(), Json::Null);
-                    d.values.insert("done".into(), json!(format!("{} {} × {}", r["rows"], lang.tr("rows"), r["sheet"].as_str().unwrap_or_default())));
-                }
-                Err(e) => {
-                    d.values.insert("error".into(), json!(e));
-                }
-            }
-        }
-        if ui.button(format!(" {} ", lang.tr("Refresh saved"))).clicked() {
-            match app.run("data.sqlRefresh", json!({})) {
-                Ok(r) => {
-                    d.values.insert("error".into(), Json::Null);
-                    d.values.insert("done".into(), json!(format!("{} refreshed", r["refreshed"])));
-                }
-                Err(e) => {
-                    d.values.insert("error".into(), json!(e));
-                }
-            }
-        }
-        if ui.button(format!(" {} ", lang.tr("Close"))).clicked() {
-            *open = false;
-        }
-    });
-    if let Some(err) = d.values.get("error").and_then(Json::as_str) {
-        ui.add_space(4.0);
-        ui.colored_label(crate::theme::Tokens::get(ui.ctx()).danger, err);
-    } else if let Some(done) = d.values.get("done").and_then(Json::as_str) {
-        ui.add_space(4.0);
-        ui.label(egui::RichText::new(done).small().weak());
-    }
 }

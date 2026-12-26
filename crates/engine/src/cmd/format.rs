@@ -237,23 +237,54 @@ fn with(p: &Json, key: &str, v: Json) -> Json {
     Json::Object(m)
 }
 
-/// The one style every **blank** cell of `r` reads through its row and column line styles, when
-/// there is one — the answer a range-level style has to be able to give (gaps §32).
+/// The one style every **blank** cell of `r` reads, when there is one — the answer a range-level
+/// style has to be able to give (gaps §32), and the base a band over `r` must derive from.
 ///
-/// A row style beats a column style, so the rectangle is uniform when every row of the range carries
-/// the same style; with no row styles it is uniform when every column carries the same style, or
-/// none does. `None` is "the patch would land differently per cell", which keeps the per-cell cap.
+/// That is the whole precedence of `Sheet::blank_style`, proved
+/// uniform over the rectangle instead of assumed: the newest style band meeting `r` wins for the
+/// blanks it covers, so it is uniform only when that band covers all of `r` (a newer band meeting
+/// part of `r` answers differently there, and this stays `None`). With no band meeting `r`, a row
+/// style (the line map's, or the one a filter-hidden row parked) beats a column style, so the
+/// rectangle is uniform when every row carries the same effective style; with no row styles it is
+/// uniform when every column carries the same style, or none does. `None` is "the patch would land
+/// differently per cell", which keeps the per-cell path.
 fn line_style_of(sh: &cella_model::Sheet, r: RangeRef) -> Option<StyleId> {
+    for b in sh.style_bands.iter().rev() {
+        if b.range.intersects(&r) {
+            return b.range.contains_range(&r).then_some(b.style);
+        }
+    }
+    // A row's effective style is its line style, else the one its filter-hidden parked entry
+    // saved (exactly `blank_style`'s precedence). Rows only in the saved map are counted in the
+    // second loop; a row in both was already counted with its line style winning.
     let mut rows_with = 0u32;
     let mut row_style: Option<StyleId> = None;
-    for info in sh.rows.range(r.start.row..=r.end.row).map(|(_, i)| i) {
-        if let Some(st) = info.style {
-            rows_with += 1;
-            match row_style {
-                None => row_style = Some(st),
-                Some(s) if s == st => {}
-                Some(_) => return None,
-            }
+    let track = |rows_with: &mut u32, row_style: &mut Option<StyleId>, st: StyleId| match row_style {
+        None => {
+            *rows_with += 1;
+            *row_style = Some(st);
+            true
+        }
+        Some(s) if *s == st => {
+            *rows_with += 1;
+            true
+        }
+        Some(_) => false,
+    };
+    for (row, info) in sh.rows.range(r.start.row..=r.end.row) {
+        let st = info.style.or_else(|| sh.filter_hidden.saved().get(&row).and_then(|i| i.style));
+        if let Some(st) = st
+            && !track(&mut rows_with, &mut row_style, st)
+        {
+            return None;
+        }
+    }
+    for (row, info) in sh.filter_hidden.saved().range(r.start.row..=r.end.row) {
+        if sh.rows.get(row).is_none()
+            && let Some(st) = info.style
+            && !track(&mut rows_with, &mut row_style, st)
+        {
+            return None;
         }
     }
     if let Some(st) = row_style {
@@ -278,15 +309,80 @@ fn line_style_of(sh: &cella_model::Sheet, r: RangeRef) -> Option<StyleId> {
     }
 }
 
+/// Most by-id slots [`StyleCache`] will ever hold. A derived-style cache is per command, and its
+/// ids come from the interned table the command itself reads — but an id past this bound (a
+/// table a long session grew, or a corrupt one) goes to the overflow map instead of sizing the
+/// vector, so the cache's memory is capped by construction, never by trust in the ids.
+const STYLE_CACHE_CAP: usize = 8192;
+
+/// Per-command derived-style cache: one `derive` per distinct base style, then the answer is
+/// reused for every cell carrying it. Ids below [`STYLE_CACHE_CAP`] index a vector (no hashing
+/// a cell at a time); ids at or past it fall back to a map, same answers, bounded memory.
+struct StyleCache {
+    by_id: Vec<Option<StyleId>>,
+    overflow: std::collections::HashMap<StyleId, StyleId>,
+}
+
+impl StyleCache {
+    fn new() -> Self {
+        StyleCache { by_id: Vec::new(), overflow: std::collections::HashMap::new() }
+    }
+
+    fn derive(&mut self, styles: &mut StyleTable, id: StyleId, f: &impl Fn(&mut Style)) -> StyleId {
+        let slot = id.0 as usize;
+        if slot < STYLE_CACHE_CAP {
+            if slot >= self.by_id.len() {
+                self.by_id.resize(slot + 1, None);
+            }
+            if let Some(v) = self.by_id[slot] {
+                return v;
+            }
+            let v = styles.derive(id, |st| f(st));
+            self.by_id[slot] = Some(v);
+            v
+        } else {
+            *self.overflow.entry(id).or_insert_with(|| styles.derive(id, |st| f(st)))
+        }
+    }
+}
+
 /// Applies `f` to the style of every targeted cell (whole rows/columns set the line format too).
 pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> Result<Json> {
+    apply_style_ex(s, p, f, false)
+}
+
+/// `region` with `cut` taken out of it: up to four strips (above/below run the region's whole
+/// width, left/right only the cut rows), the same decomposition `clip_style_bands` uses.
+fn rect_subtract(region: RangeRef, cut: RangeRef) -> Vec<RangeRef> {
+    let Some(inter) = region.intersection(&cut) else { return vec![region] };
+    let (s, e) = (region.start, region.end);
+    let mut out = Vec::with_capacity(4);
+    let mut push = |a: CellRef, z: CellRef| {
+        if a.row <= z.row && a.col <= z.col {
+            out.push(RangeRef::new(a, z));
+        }
+    };
+    push(s, CellRef::new(inter.start.row.saturating_sub(1), e.col));
+    push(CellRef::new(inter.end.row.saturating_add(1), s.col), e);
+    push(CellRef::new(inter.start.row, s.col), CellRef::new(inter.end.row, inter.start.col.saturating_sub(1)));
+    push(CellRef::new(inter.start.row, inter.end.col.saturating_add(1)), CellRef::new(inter.end.row, e.col));
+    out
+}
+
+/// [`apply_style`] with the row-fit decision made by the caller. `never_fit` is only for a
+/// caller that can prove, from what `f` is, that no row's automatic height can change — today
+/// the pure horizontal alignments and the pure fill, which set one field (`align.h`, `fill`)
+/// that `auto_row_height` never reads. Anything naming a font, wrap, rotation or a merged
+/// style stays on the fitting path: guessing from a partial field list is how a row that
+/// should grow stops growing.
+fn apply_style_ex(s: &mut Session, p: &Json, f: impl Fn(&mut Style), never_fit: bool) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let ranges = target_ranges(s, p)?;
     if s.doc()?.wb.sheet(sheet).is_some_and(|sh| sh.protection.as_ref().is_some_and(|pr| !pr.format_cells)) {
         return Err(EngineError::Other("The cell or chart you're trying to change is on a protected sheet.".into()));
     }
     edit(s, |cx| {
-        let mut cache: std::collections::HashMap<StyleId, StyleId> = std::collections::HashMap::new();
+        let mut cache = StyleCache::new();
         for r in &ranges {
             let full_rows = r.is_full_rows();
             let full_cols = r.is_full_cols();
@@ -299,59 +395,162 @@ pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> 
                         let info = if full_rows && !full_cols { sh.and_then(|s| s.rows.get(&line)) } else { sh.and_then(|s| s.cols.get(&line)) };
                         info.and_then(|i| i.style).unwrap_or_default()
                     };
-                    let new = *cache.entry(cur).or_insert_with(|| cx.wb.styles.derive(cur, &f));
+                    let new = cache.derive(&mut cx.wb.styles, cur, &f);
                     let sh = cx.sheet_mut(sheet)?;
                     let map = if full_rows && !full_cols { &mut sh.rows } else { &mut sh.cols };
                     map.entry(line).or_default().style = Some(new);
+                }
+                // Blanks a band already covers keep reading the band — it beats the line style
+                // blank_style answers with — so a whole-line format also lays a derived band over
+                // every strip where an existing band meets these lines: one band per piece,
+                // derived from the band that answered there, newest band first so a newer
+                // band's piece keeps its own derivation (claimed regions are subtracted from the
+                // older ones). No band meets the lines, no work; stored cells below are derived
+                // from their own styles exactly as before, and the parts of a band outside the
+                // lines are never touched.
+                {
+                    let strip = if full_rows && !full_cols {
+                        RangeRef::new(CellRef::new(r.start.row, 0), CellRef::new(r.end.row, cella_core::MAX_COLS - 1))
+                    } else if full_cols && !full_rows {
+                        RangeRef::new(CellRef::new(0, r.start.col), CellRef::new(cella_core::MAX_ROWS - 1, r.end.col))
+                    } else {
+                        RangeRef::all()
+                    };
+                    let bands: Vec<(usize, RangeRef, StyleId)> = cx
+                        .wb
+                        .sheet(sheet)
+                        .map(|sh| {
+                            sh.style_bands
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(i, b)| b.range.intersection(&strip).map(|inter| (i, inter, b.style)))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let mut claimed: Vec<RangeRef> = Vec::new();
+                    let mut overlays: Vec<(RangeRef, StyleId, usize)> = Vec::new();
+                    for (idx, inter, style) in bands.iter().rev() {
+                        let mut regions = vec![*inter];
+                        for cut in &claimed {
+                            regions = regions.into_iter().flat_map(|reg| rect_subtract(reg, *cut)).collect();
+                            if regions.is_empty() {
+                                break;
+                            }
+                        }
+                        for region in regions {
+                            let derived = cache.derive(&mut cx.wb.styles, *style, &f);
+                            if derived != *style {
+                                overlays.push((region, derived, *idx));
+                            }
+                            claimed.push(region);
+                        }
+                    }
+                    for (region, derived, src) in overlays {
+                        let sh = cx.sheet_mut(sheet)?;
+                        // A band wholly inside the strip and older than the band this overlay
+                        // derives from was already shadowed there; dropping it keeps repeated
+                        // whole-line formats from stacking bands. Newer bands stay: their own
+                        // overlay (pushed earlier above) still answers their piece.
+                        let mut i = 0usize;
+                        sh.style_bands.retain(|b| {
+                            let drop_old = i < src && region.contains_range(&b.range);
+                            i += 1;
+                            !drop_old
+                        });
+                        sh.style_bands.push(cella_model::StyleBand { range: region, style: derived });
+                    }
                 }
                 // Existing cells in those lines.
                 let cells: Vec<(CellRef, StyleId)> =
                     cx.wb.sheet(sheet).map(|sh| sh.cells.iter_range(*r).map(|(c, x)| (c, x.style)).collect()).unwrap_or_default();
                 for (c, st) in &cells {
-                    let new = *cache.entry(*st).or_insert_with(|| cx.wb.styles.derive(*st, &f));
+                    let new = cache.derive(&mut cx.wb.styles, *st, &f);
                     cx.sheet_mut(sheet)?.set_style(*c, new);
                 }
                 // Formatting touched these cells: re-fit their rows (Excel auto-fits).
-                cx.fit_rows.extend(cells.iter().map(|(c, _)| (sheet, c.row)));
-                continue;
-            }
-            if r.count() > MAX_CELL_STYLES {
-                // One style a rectangle instead of a cell a blank (gaps §32, slice 2 of
-                // plan/STYLE-BANDS.md): the cap is an interaction budget, and a rectangle whose
-                // unmade cells all read the same line style is one answer, not {count} of them.
-                let base = cx.wb.sheet(sheet).and_then(|sh| line_style_of(sh, *r));
-                let Some(base) = base else {
-                    return Err(bad(
-                        "format",
-                        format!(
-                            "selection too large to format cell by cell: {} cells, and the limit is {MAX_CELL_STYLES}; \
-                             format whole rows or columns (one style each), or split the range",
-                            r.count()
-                        ),
-                    ));
-                };
-                let band = *cache.entry(base).or_insert_with(|| cx.wb.styles.derive(base, &f));
-                cx.sheet_mut(sheet)?.style_bands.push(cella_model::StyleBand { range: *r, style: band });
-                // A stored cell keeps its own style (it beats the band), so it is derived one by
-                // one — exactly what the per-cell path gives it.
-                let cells: Vec<(CellRef, StyleId)> =
-                    cx.wb.sheet(sheet).map(|sh| sh.cells.iter_range(*r).map(|(c, x)| (c, x.style)).collect()).unwrap_or_default();
-                for (c, st) in cells {
-                    let new = *cache.entry(st).or_insert_with(|| cx.wb.styles.derive(st, &f));
-                    if new != st {
-                        cx.sheet_mut(sheet)?.set_style(c, new);
-                    }
+                if !never_fit {
+                    cx.fit_rows.extend(cells.iter().map(|(c, _)| (sheet, c.row)));
                 }
                 continue;
             }
-            if r.height() <= 100_000 {
-                cx.fit_rows.extend((r.start.row..=r.end.row).map(|row| (sheet, row)));
+            // One style a rectangle instead of a cell a blank (gaps §32, slice 2 of
+            // plan/STYLE-BANDS.md): the cap is an interaction budget, and a rectangle whose
+            // unstored cells all read one style is one answer, not {count} of them. Past the cap
+            // that is the only way through; below it, a large rectangle takes the same band
+            // because the per-cell walk materialised a stored cell for every blank — 300k cells
+            // of stored blanks for one alignment click, each one copied into the undo snapshot
+            // the click pushed. The band carries the blanks; stored cells keep their own style
+            // (it beats the band), so they are derived exactly as the per-cell path derives them.
+            let count = r.count();
+            let base = cx.wb.sheet(sheet).and_then(|sh| line_style_of(sh, *r));
+            if count > MAX_CELL_STYLES && base.is_none() {
+                return Err(bad(
+                    "format",
+                    format!(
+                        "selection too large to format cell by cell: {} cells, and the limit is {MAX_CELL_STYLES}; \
+                         format whole rows or columns (one style each), or split the range",
+                        count
+                    ),
+                ));
             }
+            let chart = cx.wb.sheet(sheet).is_some_and(|sh| sh.is_chart_sheet());
+            if let Some(base) = base.filter(|_| count > MAX_CELL_STYLES || (count >= MIN_BAND_CELLS && !chart)) {
+                let band = cache.derive(&mut cx.wb.styles, base, &f);
+                if band != base {
+                    let sh = cx.sheet_mut(sheet)?;
+                    // No identical-band shortcut: an older band with this range and the derived
+                    // style can sit shadowed under the newer covering band `base` came from, and
+                    // skipping the push then would leave the blanks reading `base` — the new
+                    // style never lands. The retain prunes every band wholly inside, the push
+                    // replaces them; re-applying the same style derives band == base above and
+                    // never reaches here, so bands still do not stack.
+                    sh.style_bands.retain(|b| !r.contains_range(&b.range));
+                    sh.style_bands.push(cella_model::StyleBand { range: *r, style: band });
+                }
+                // Stored cells only, written a row at a time: one band lookup a row instead of a
+                // get+set pair a cell, and the clones `iter_range` already made are the write-back.
+                let cells: Vec<(CellRef, cella_model::Cell)> = cx.wb.sheet(sheet).map(|sh| sh.cells.iter_range(*r).collect()).unwrap_or_default();
+                let mut row_buf: Vec<(u32, cella_model::Cell)> = Vec::new();
+                let mut buf_row: Option<u32> = None;
+                for (c, mut cell) in cells {
+                    let new = cache.derive(&mut cx.wb.styles, cell.style, &f);
+                    if new == cell.style {
+                        continue;
+                    }
+                    if buf_row != Some(c.row) {
+                        if let Some(row) = buf_row.take()
+                            && !row_buf.is_empty()
+                        {
+                            cx.sheet_mut(sheet)?.set_row_cells(row, &mut row_buf);
+                        }
+                        buf_row = Some(c.row);
+                        if !never_fit {
+                            cx.fit_rows.push((sheet, c.row));
+                        }
+                    }
+                    cell.style = new;
+                    row_buf.push((c.col, cell));
+                }
+                if let Some(row) = buf_row.take()
+                    && !row_buf.is_empty()
+                {
+                    cx.sheet_mut(sheet)?.set_row_cells(row, &mut row_buf);
+                }
+                continue;
+            }
+            let mut last_fit_row: Option<u32> = None;
             for c in r.iter() {
                 let st = cx.wb.sheet(sheet).map(|sh| sh.style_id(c)).unwrap_or_default();
-                let new = *cache.entry(st).or_insert_with(|| cx.wb.styles.derive(st, &f));
+                let new = cache.derive(&mut cx.wb.styles, st, &f);
                 if new != st {
                     cx.sheet_mut(sheet)?.set_style(c, new);
+                    // Only a row a stored cell changed can have a new automatic height; fitting
+                    // every row of the rectangle re-walked each one's cells for nothing (and,
+                    // where the walk materialised blanks, found the blanks it had just made).
+                    if !never_fit && last_fit_row != Some(c.row) {
+                        cx.fit_rows.push((sheet, c.row));
+                        last_fit_row = Some(c.row);
+                    }
                 }
             }
         }
@@ -372,6 +571,15 @@ pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> 
 /// Whole **rows and columns** do not come here: the line-style path above stores one style a row or a
 /// column, so "select all, bold" on a full sheet is a 16,384-column walk, not 17 billion cells.
 const MAX_CELL_STYLES: u64 = 4_000_000;
+
+/// Rectangles at least this large take one style band instead of a stored cell a blank, when
+/// every blank in them reads one style (see the band branch in `apply_style`). 65,536 cells is
+/// where the per-cell walk stops being a sub-millisecond detail: past it, materialising the
+/// blanks costs more than the band's one push plus the stored cells' own derives, and every
+/// stored blank is also copied into the undo snapshot and expanded again by the file writer.
+/// Below it, ordinary selections keep their per-cell cells, so a save or a structural edit has
+/// no band to expand for a range nobody will format twice.
+const MIN_BAND_CELLS: u64 = 65_536;
 
 /// The style of the active cell (what toggles read).
 pub(crate) fn active_style(s: &Session) -> Result<Style> {
@@ -458,7 +666,7 @@ fn font_color(s: &mut Session, p: &Json) -> Result<Json> {
 
 fn fill_color(s: &mut Session, p: &Json) -> Result<Json> {
     let c = color_param(p.get("color")).ok_or_else(|| bad("home.fillColor", "missing or invalid `color`"))?;
-    apply_style(s, p, |st| st.fill = if c == Color::Auto { Fill::default() } else { Fill::solid(c) })
+    apply_style_ex(s, p, |st| st.fill = if c == Color::Auto { Fill::default() } else { Fill::solid(c) }, true)
 }
 
 fn border_style(name: &str) -> BorderStyle {
@@ -668,7 +876,7 @@ fn halign(s: &mut Session, p: &Json, a: HAlign) -> Result<Json> {
     // Clicking the alignment the cell already has leaves it alone, the way Excel does: the button
     // is a choice of one of three, not a toggle, so pressing the pressed one is a no-op. (It used
     // to fall back to General, which looked like a stray click had wiped the formatting.)
-    apply_style(s, p, |st| st.align.h = a)
+    apply_style_ex(s, p, |st| st.align.h = a, true)
 }
 
 fn valign(s: &mut Session, p: &Json, a: VAlign) -> Result<Json> {
@@ -1338,12 +1546,14 @@ fn hide(s: &mut Session, p: &Json, rows: bool, on: bool) -> Result<Json> {
     let (si, lines) = line_targets(s, p, rows)?;
     edit(s, |cx| {
         let sh = cx.sheet_mut(si)?;
-        // A row a filter covers is the filter's, not the line map's: a file stores a hidden row
-        // one way only and the reader gives the ones inside a filter's range back to its bitmap,
-        // so a line-info entry here would differ from the sheet the same file reopens as.
-        // (Found by the command-sequence fuzz: a filter over a selection, then `home.hideRows` on
-        // rows inside it, and the save/reload comparison saw the rows differ.)
-        let by_filter = if on && rows { rows_a_filter_covers(sh, &lines) } else { Vec::new() };
+        // A row the filter is already hiding belongs to its bitmap: no line-map entry, and any
+        // line info it carried is parked with the bitmap (found by the command-sequence fuzz:
+        // a filter over a selection, then `home.hideRows` on rows inside it). A row the filter is
+        // still showing and the command hides by hand is not the filter's: it stays in the
+        // ordinary line map, so Clear Filter keeps it hidden, Unhide Rows can show it, and the
+        // filter menu does not mistake it for a filtered row.
+        let by_filter =
+            if on && rows { rows_a_filter_covers(sh, &lines).into_iter().filter(|i| sh.filter_hidden.contains(*i)).collect() } else { Vec::new() };
         if !by_filter.is_empty() {
             let mut hidden: Vec<u32> = sh.filter_hidden.rows().collect();
             let mut saved = sh.filter_hidden.take_saved();
@@ -1391,6 +1601,10 @@ fn hide(s: &mut Session, p: &Json, rows: bool, on: bool) -> Result<Json> {
                 sh.filter_hidden.retain(|row| !released.contains(&row));
                 for (row, info) in saved {
                     if released.contains(&row) {
+                        // Unhide Rows shows the row even if the filter still covers it: the row's
+                        // parked hand-hidden flag is cleared with the release.
+                        let mut info = info;
+                        info.hidden = false;
                         sh.rows.insert(row, info);
                     } else {
                         sh.filter_hidden.save(row, info);
@@ -1481,6 +1695,281 @@ mod tests {
         assert!(d.wb.styles.get(sh.style_id(blank)).font.bold, "a blank reads the band");
         assert!(sh.cells.get(blank).is_none(), "and nothing was stored for it");
         assert!(d.wb.styles.get(sh.style_id(CellRef::parse("A1").unwrap())).font.bold, "the stored cell was derived as before");
+    }
+
+    #[test]
+    fn a_large_blank_rectangle_aligns_as_one_band_and_undoes_as_one() {
+        // 300k blanks (问题18/19 的量级): one alignment click is one band, not 300k stored
+        // cells — and one undo step, restoring the default with nothing stored anywhere.
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        s.execute("home.alignRight", json!({"range": "A1:AD10000"})).unwrap();
+        let right = |s: &crate::Session| {
+            let d = s.doc().unwrap();
+            let sh = d.wb.sheet(0).unwrap();
+            let c = CellRef::parse("AD10000").unwrap();
+            (
+                sh.style_bands.len(),
+                sh.cells.iter_range(cella_core::RangeRef::parse("A1:AD10000").unwrap()).count(),
+                sh.cells.get(c).is_none(),
+                d.wb.styles.get(sh.style_id(c)).align.h,
+            )
+        };
+        assert_eq!(right(&s), (1, 0, true, cella_model::HAlign::Right), "one band, no stored blanks, blanks read Right");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(right(&s).3, cella_model::HAlign::General, "undo took the alignment back");
+        assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().style_bands.len(), 0, "and the band with it");
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(right(&s), (1, 0, true, cella_model::HAlign::Right), "redo put the one band back");
+    }
+
+    #[test]
+    fn a_banded_fill_then_an_alignment_derives_from_the_band() {
+        // The second pass over a banded rectangle derives from the band's style — fill kept,
+        // alignment added — and replaces the band instead of stacking a second one on it.
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        s.execute("home.fillColor", json!({"range": "A1:AD10000", "color": "#FFFF00"})).unwrap();
+        s.execute("home.alignCenter", json!({"range": "A1:AD10000"})).unwrap();
+        let d = s.doc().unwrap();
+        let sh = d.wb.sheet(0).unwrap();
+        assert_eq!(sh.style_bands.len(), 1, "one band replaced the other, not stacked on it");
+        let c = CellRef::parse("C3").unwrap();
+        let st = d.wb.styles.get(sh.style_id(c));
+        assert_eq!(st.align.h, cella_model::HAlign::Center);
+        assert_eq!(st.fill, Fill::solid(Color::from_hex("#FFFF00").unwrap()), "the fill the band carried survives the alignment");
+        assert!(sh.cells.get(c).is_none(), "the blank is still only the band");
+        // And the band reaches the file: a save expands it to cells, and the alignment and the
+        // fill both survive the reopen on a cell that was never stored.
+        let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+        s.execute("file.open", json!({"name": "banded-fill.xlsx", "base64": saved["base64"]})).unwrap();
+        let d = s.doc().unwrap();
+        let sh = d.wb.sheet(0).unwrap();
+        assert!(sh.style_bands.is_empty(), "the file carries cells, not a band");
+        let st = d.wb.styles.get(sh.style_id(c));
+        assert_eq!(st.align.h, cella_model::HAlign::Center, "the alignment survived the save");
+        assert_eq!(st.fill, Fill::solid(Color::from_hex("#FFFF00").unwrap()), "and so did the fill");
+    }
+
+    #[test]
+    fn dense_values_survive_a_banded_alignment_and_its_undo() {
+        // 300×300 stored values: a banded alignment rewrites styles row-wise and touches no
+        // value; undo and redo move only the styles.
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        for chunk in 0..3u32 {
+            let vals: Vec<Vec<f64>> = (0..100).map(|i| vec![(chunk * 100 + i + 1) as f64; 300]).collect();
+            s.execute("range.setValues", json!({"range": format!("A{}", chunk * 100 + 1), "values": vals})).unwrap();
+        }
+        let last = CellRef::new(299, 299).a1();
+        let sample = |s: &crate::Session| {
+            let d = s.doc().unwrap();
+            let sh = d.wb.sheet(0).unwrap();
+            let c = CellRef::parse("A1").unwrap();
+            (sh.cells.get(c).map(|x| x.value), d.wb.styles.get(sh.style_id(c)).align.h)
+        };
+        s.execute("home.alignRight", json!({"range": format!("A1:{last}")})).unwrap();
+        assert_eq!(sample(&s), (Some(cella_core::Value::Number(1.0)), cella_model::HAlign::Right), "value kept, style aligned");
+        assert!(s.doc().unwrap().wb.sheet(0).unwrap().cells.get(CellRef::new(299, 299)).is_some(), "every value still stored");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(sample(&s), (Some(cella_core::Value::Number(1.0)), cella_model::HAlign::General), "undo: value and old style");
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(sample(&s).1, cella_model::HAlign::Right, "redo realigns");
+    }
+
+    #[test]
+    fn non_uniform_blank_rows_stay_per_cell_and_correct() {
+        // Rows carrying different line styles make the blanks non-uniform: no band may cover
+        // them, and the per-cell path still lands each row's own style plus the alignment.
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        s.execute("home.formatCells", json!({"range": "1:1", "style": {"font": {"bold": true}}})).unwrap();
+        s.execute("home.formatCells", json!({"range": "2:2", "style": {"font": {"italic": true}}})).unwrap();
+        s.execute("home.alignCenter", json!({"range": "A1:AD3000"})).unwrap();
+        let d = s.doc().unwrap();
+        let sh = d.wb.sheet(0).unwrap();
+        assert!(sh.style_bands.is_empty(), "no band over non-uniform blanks");
+        let at = |a: &str| {
+            let c = CellRef::parse(a).unwrap();
+            let st = d.wb.styles.get(sh.style_id(c));
+            (st.font.bold, st.font.italic, st.align.h)
+        };
+        assert_eq!(at("B1"), (true, false, cella_model::HAlign::Center), "row 1: bold kept, centred");
+        assert_eq!(at("B2"), (false, true, cella_model::HAlign::Center), "row 2: italic kept, centred");
+        assert_eq!(at("B3"), (false, false, cella_model::HAlign::Center), "row 3: centred only");
+    }
+
+    #[test]
+    fn banded_font_size_fits_stored_rows_only_and_keeps_manual_heights() {
+        // The fit narrowing, locked in: a banded font-size pass grows a row that holds a stored
+        // cell, leaves a blank-only row at the default height (its blanks carry the size only
+        // through the band, which no row fit reads), and never overrides a manual height.
+        // Undo restores the automatic height and the old size; the manual height was never
+        // part of the format, so it stays.
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+        s.execute("cell.set", json!({"cell": "A3", "input": "y"})).unwrap();
+        {
+            let d = s.doc_mut().unwrap();
+            let wb = std::sync::Arc::make_mut(&mut d.wb);
+            wb.sheet_mut(0).unwrap().rows.insert(2, LineInfo { size: Some(99.0), custom: true, ..Default::default() });
+        }
+        s.execute("home.fontSize", json!({"range": "A1:AD3000", "size": 30})).unwrap();
+        let heights = |s: &crate::Session| {
+            let d = s.doc().unwrap();
+            let sh = d.wb.sheet(0).unwrap();
+            (sh.row_height(0), sh.row_height(1), sh.row_height(2), sh.default_row_height)
+        };
+        let (h1, h2, h3, def) = heights(&s);
+        assert!(h1 > def, "the stored row grew for its 30pt cell: {h1} vs default {def}");
+        assert_eq!(h2, def, "the blank-only row stayed at the default height");
+        assert_eq!(h3, 99.0, "the manual height kept");
+        s.execute("edit.undo", json!({})).unwrap();
+        let (h1, h2, h3, def) = heights(&s);
+        assert_eq!(h1, def, "undo restored the automatic height");
+        assert_eq!(h2, def);
+        assert_eq!(h3, 99.0, "the manual height survives undoing the format");
+        let d = s.doc().unwrap();
+        let sh = d.wb.sheet(0).unwrap();
+        assert_eq!(d.wb.styles.get(sh.style_id(CellRef::parse("A1").unwrap())).font.size, cella_model::DEFAULT_FONT_SIZE, "and the size itself");
+    }
+
+    #[test]
+    fn pure_alignment_and_fill_do_not_refit_rows() {
+        // A horizontal alignment and a pure fill set fields no automatic height reads, so they
+        // must not refit: a stale automatic height a fit would clear stays exactly as it was,
+        // through both commands and both undos (the fit decision is the caller's, made once).
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+        {
+            let d = s.doc_mut().unwrap();
+            let wb = std::sync::Arc::make_mut(&mut d.wb);
+            wb.sheet_mut(0).unwrap().rows.insert(0, LineInfo { size: Some(99.0), custom: false, ..Default::default() });
+        }
+        s.execute("home.alignRight", json!({"range": "A1:AD3000"})).unwrap();
+        let sh = s.doc().unwrap().wb.sheet(0).unwrap().clone();
+        assert_eq!(sh.row_height(0), 99.0, "pure alignment left the row height alone");
+        assert_eq!(s.doc().unwrap().wb.styles.get(sh.style_id(CellRef::parse("A1").unwrap())).align.h, cella_model::HAlign::Right);
+        s.execute("home.fillColor", json!({"range": "A1:AD3000", "color": "#FFFF00"})).unwrap();
+        let d = s.doc().unwrap();
+        let sh = d.wb.sheet(0).unwrap();
+        assert_eq!(sh.row_height(0), 99.0, "pure fill left the row height alone");
+        assert_eq!(d.wb.styles.get(sh.style_id(CellRef::parse("A1").unwrap())).fill, Fill::solid(Color::from_hex("#FFFF00").unwrap()));
+        s.execute("edit.undo", json!({})).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+        let d = s.doc().unwrap();
+        let sh = d.wb.sheet(0).unwrap();
+        assert_eq!(sh.row_height(0), 99.0, "undoing both kept the height");
+        let st = d.wb.styles.get(sh.style_id(CellRef::parse("A1").unwrap()));
+        assert_eq!((st.align.h, st.fill), (cella_model::HAlign::General, Fill::default()), "and took both formats back");
+    }
+
+    #[test]
+    fn style_cache_never_indexes_an_untrusted_id() {
+        // The by-id cache is capped: a huge id goes to the overflow map and derives from the
+        // clamped style the table itself answers, never sizing the vector by the id's say-so.
+        let mut styles = cella_model::StyleTable::default();
+        let mut cache = StyleCache::new();
+        let bold = |st: &mut Style| st.font.bold = true;
+        let huge = StyleId(1_000_000);
+        let a = cache.derive(&mut styles, huge, &bold);
+        assert_eq!(cache.derive(&mut styles, huge, &bold), a, "the overflow answer is cached too");
+        assert!(styles.get(a).font.bold, "derived from the clamped base");
+        assert!(cache.by_id.len() <= STYLE_CACHE_CAP, "the vector stayed within its cap: {}", cache.by_id.len());
+        let c = cache.derive(&mut styles, StyleId::DEFAULT, &bold);
+        assert_eq!(c, a, "the same clamped base derives the same style on the by-id path");
+        assert_eq!(cache.derive(&mut styles, StyleId::DEFAULT, &bold), c, "and caches there");
+    }
+
+    #[test]
+    fn whole_column_format_over_a_band_reaches_the_blanks() {
+        // A band's blanks answer with the band, which beats the column line style — so formatting
+        // the whole column must lay its derivation over the covered strip, or the blanks stay
+        // red under a blue column. The neighbouring column keeps the band untouched.
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+        let red = Fill::solid(Color::from_hex("#FF0000").unwrap());
+        let blue = Fill::solid(Color::from_hex("#0000FF").unwrap());
+        let fill_at = |s: &crate::Session, a: &str| {
+            let d = s.doc().unwrap();
+            let sh = d.wb.sheet(0).unwrap();
+            d.wb.styles.get(sh.style_id(CellRef::parse(a).unwrap())).fill
+        };
+        s.execute("home.fillColor", json!({"range": "A1:B40000", "color": "#FF0000"})).unwrap();
+        assert_eq!(fill_at(&s, "A1"), red);
+        assert_eq!(fill_at(&s, "B1"), red);
+        s.execute("home.fillColor", json!({"range": "A:A", "color": "#0000FF"})).unwrap();
+        assert_eq!(fill_at(&s, "A1"), blue, "the column's blanks took the blue, band or not");
+        assert_eq!(fill_at(&s, "A40000"), blue);
+        assert_eq!(fill_at(&s, "B1"), red, "the neighbouring column kept the band's red");
+        assert_eq!(fill_at(&s, "B40000"), red);
+        let d = s.doc().unwrap();
+        let sh = d.wb.sheet(0).unwrap();
+        assert_eq!(
+            sh.cells.get(CellRef::parse("A1").unwrap()).map(|c| c.value),
+            Some(cella_core::Value::Number(1.0)),
+            "the stored value rode through both formats"
+        );
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(fill_at(&s, "A1"), red, "undoing the column format brings the band's red back");
+        assert_eq!(fill_at(&s, "B1"), red);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(fill_at(&s, "A1"), Fill::default(), "and undoing the band format clears it");
+        assert_eq!(fill_at(&s, "B1"), Fill::default());
+    }
+
+    #[test]
+    fn whole_row_format_over_a_band_reaches_the_blanks() {
+        // The row twin of the column case: the covered strip of the formatted row takes the new
+        // derivation, the rows above and below keep the band exactly as it was.
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        let red = Fill::solid(Color::from_hex("#FF0000").unwrap());
+        let green = Fill::solid(Color::from_hex("#00FF00").unwrap());
+        let fill_at = |s: &crate::Session, a: &str| {
+            let d = s.doc().unwrap();
+            let sh = d.wb.sheet(0).unwrap();
+            d.wb.styles.get(sh.style_id(CellRef::parse(a).unwrap())).fill
+        };
+        s.execute("home.fillColor", json!({"range": "A1:B40000", "color": "#FF0000"})).unwrap();
+        s.execute("home.fillColor", json!({"range": "2:2", "color": "#00FF00"})).unwrap();
+        assert_eq!(fill_at(&s, "A2"), green, "row 2's covered blanks took the green");
+        assert_eq!(fill_at(&s, "B2"), green);
+        assert_eq!(fill_at(&s, "A1"), red, "row 1 kept the band");
+        assert_eq!(fill_at(&s, "A3"), red, "and so did row 3");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(fill_at(&s, "A2"), red, "undo restores the band's answer on row 2");
+    }
+
+    #[test]
+    fn a_shadowed_identical_band_does_not_block_a_rectangle_format() {
+        // The dedup that must not skip: an older band with the very style about to be derived
+        // sits shadowed under a newer covering band. Skipping the push because the derived
+        // style already exists somewhere in the list would leave the blanks reading the newer
+        // band — the format never lands.
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        {
+            let d = s.doc_mut().unwrap();
+            let wb = std::sync::Arc::make_mut(&mut d.wb);
+            let red = wb.styles.derive(StyleId::DEFAULT, |st| st.fill = Fill::solid(Color::from_hex("#FF0000").unwrap()));
+            let centered_red = wb.styles.derive(red, |st| st.align.h = HAlign::Center);
+            let rect = RangeRef::parse("A1:AD3000").unwrap();
+            let sh = wb.sheet_mut(0).unwrap();
+            sh.style_bands.push(cella_model::StyleBand { range: rect, style: centered_red });
+            sh.style_bands.push(cella_model::StyleBand { range: rect, style: red });
+        }
+        s.execute("home.alignCenter", json!({"range": "A1:AD3000"})).unwrap();
+        let d = s.doc().unwrap();
+        let sh = d.wb.sheet(0).unwrap();
+        let c = CellRef::parse("C3").unwrap();
+        let st = d.wb.styles.get(sh.style_id(c));
+        assert_eq!(st.align.h, HAlign::Center, "the alignment landed despite the shadowed identical band");
+        assert_eq!(st.fill, Fill::solid(Color::from_hex("#FF0000").unwrap()), "derived from the covering band, fill kept");
+        assert_eq!(sh.style_bands.len(), 1, "the shadowed bands were pruned, not stacked");
     }
 
     #[test]
@@ -1644,5 +2133,47 @@ mod tests {
             let c = CellRef::parse(at).unwrap();
             assert!(d.wb.styles.get(sh.style_id(c)).font.bold, "{at} is bold");
         }
+    }
+
+    /// 22 号: the ribbon dropdown's eleven names, applied exactly as the ribbon applies them
+    /// (`home.numberFormat` with `format` and no range, over the selection), must store the
+    /// entry's code and change what the cell shows — Time and Scientific included. The Text
+    /// entry keeps a long leading-zero entry as text, digit for digit, never coerced via f64.
+    #[test]
+    fn every_dropdown_name_stores_its_code_and_shows_its_text() {
+        let flat = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        for (name, input, shown) in [
+            ("General", "1234.567", "1234.567"),
+            ("Number", "1234.567", "1234.57"),
+            ("Currency", "1234.567", "$1,234.57"),
+            ("Accounting", "1234.567", "$ 1,234.57"),
+            ("Short Date", "46023", "1/1/2026"),
+            ("Long Date", "46023", "Thursday, January 01, 2026"),
+            ("Time", "0.5", "12:00:00 PM"),
+            ("Percentage", "0.125", "12.50%"),
+            ("Fraction", "1.5", "1 1/2"),
+            ("Scientific", "1234567.89", "1.23E+06"),
+            ("Text", "1234.567", "1234.567"),
+        ] {
+            let mut s = crate::Session::new();
+            s.new_workbook();
+            s.execute("cell.set", json!({"cell": "A1", "input": input})).unwrap();
+            s.execute("selection.set", json!({"range": "A1"})).unwrap();
+            s.execute("home.numberFormat", json!({"format": name})).unwrap();
+            let d = s.doc().unwrap();
+            let sh = d.wb.active().unwrap();
+            let at = CellRef::parse("A1").unwrap();
+            assert_eq!(d.wb.styles.get(sh.style_id(at)).num_fmt.as_str(), format_code_for(name), "{name} stores its code");
+            assert_eq!(flat(&crate::display::cell_text(&d.wb, sh, at)), shown, "{name} shows {shown}");
+        }
+        // Text format first, then a long number with leading zeros: it stays the text it was
+        // typed as (no f64 round trip, no lost zeros, no lost precision).
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        s.execute("home.numberFormat", json!({"range": "A1", "format": "Text"})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": "007123456789012345678"})).unwrap();
+        let got = s.execute("cell.get", json!({"cell": "A1"})).unwrap();
+        assert_eq!(got["type"], "text", "the long leading-zero entry stays text: {got}");
+        assert_eq!(got["text"], "007123456789012345678");
     }
 }

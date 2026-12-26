@@ -48,14 +48,17 @@ fn the_filter_menu_speaks_chinese() {
     let h = open_filter_menu(cella_ui_egui::i18n::Language::Zh);
     // The WPS-shaped menu: flat sort rows, a search box, select-all and invert over the list,
     // and OK/Cancel at the foot. (The search placeholder is a hint, not an accessible node.)
-    for label in ["↑  升序排序", "↓  降序排序", "全选", "反选", "清除筛选", "确定", "取消"] {
+    for label in ["升序", "降序", "全选", "反选", "确定", "取消", "本列未筛选"] {
         assert!(h.query_all_by_label(label).next().is_some(), "the filter menu should show {label}");
     }
     assert!(h.query_by_label("Clear Filter").is_none(), "no English left in the menu");
+    assert!(h.query_by_label("A→Z").is_none(), "the English direction label is translated");
 }
 
 #[test]
 fn the_filter_menu_follows_an_english_ui() {
     let h = open_filter_menu(cella_ui_egui::i18n::Language::En);
-    assert!(h.query_by_label("Clear Filter").is_some(), "an English UI keeps the English menu");
+    for label in ["A→Z", "Z→A", "Column unfiltered"] {
+        assert!(h.query_by_label(label).is_some(), "an English UI keeps the English menu: {label}");
+    }
 }

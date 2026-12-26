@@ -75,11 +75,25 @@ pub(super) fn paste_special(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialo
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let ok = super::show::dialog_button(ui, "OK", true, true);
-            if ok.clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
-                *confirm = true;
+            // A freshly opened dialog confirms Enter through its default OK. The first sizing frame
+            // can ignore a focus request, so keep asking until OK really has focus; after that a
+            // click on another control wins, and the letter mnemonics still read the options.
+            if !d.focus_initialized {
+                if ok.has_focus() {
+                    d.focus_initialized = true;
+                } else {
+                    ok.request_focus();
+                }
             }
             ui.add_space(8.0);
             let cancel = super::show::dialog_button(ui, "Cancel", false, true);
+            // Only OK's own activation confirms. Enter on Paste Link already ran that button's
+            // action above and must not be treated as an OK click in the same frame; Enter on
+            // Cancel cancels, and other focused controls keep their own click.
+            let cancel_takes_enter = cancel.has_focus() || cancel.clicked();
+            if ok.clicked() && !cancel_takes_enter {
+                *confirm = true;
+            }
             if cancel.clicked() {
                 *open = false;
             }
@@ -87,7 +101,7 @@ pub(super) fn paste_special(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialo
     });
 }
 
-/// Paste Special's legacy mnemonics select options; Enter still performs the paste.
+/// Paste Special's legacy mnemonics select options; Enter on the focused OK still pastes.
 pub(super) fn paste_special_shortcuts(d: &mut Dialog, ctx: &egui::Context) {
     if ctx.text_edit_focused() {
         return;

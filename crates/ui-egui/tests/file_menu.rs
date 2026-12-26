@@ -141,7 +141,7 @@ fn file_options_opens_the_options_page_and_pages_are_reachable_by_command() {
     // The back arrow returns to the sheet too.
     h.state_mut().run("ui.backstage", serde_json::json!({})).unwrap();
     h.run_steps(2);
-    click(&mut h, "Back");
+    click(&mut h, "Back to worksheet");
     assert!(h.state().backstage.is_none());
 }
 

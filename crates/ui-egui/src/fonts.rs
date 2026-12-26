@@ -339,6 +339,48 @@ fn face_key(face: &Face) -> String {
     format!("fnt-src:{}:{}", face.path.display(), face.index)
 }
 
+/// Weight of the regular face (CSS `font-weight: 400`).
+const REGULAR_WEIGHT: f32 = 400.0;
+
+/// The `wght` coordinate that puts a variable face at the regular weight, or `None` when the face
+/// has no weight axis or already defaults to it.
+///
+/// Answered from the axes a face reports, so it is tested with fake axes on a machine that has no
+/// variable font: one `wght` axis defaulting to Thin (100) pins to 400; an axis at Regular or heavier
+/// is left alone, so a bold face is never lightened by accident. The range comes from the file, so a
+/// non-finite or reversed range is refused rather than clamped: `f32::clamp` panics on both, and a
+/// NaN coordinate must never reach the shaper.
+fn regular_weight_coord(axes: &[egui::epaint::text::FontVariationAxis]) -> Option<f32> {
+    let axis = axes.iter().find(|a| a.tag == egui::epaint::text::Tag::new(b"wght"))?;
+    if axis.default >= REGULAR_WEIGHT {
+        return None;
+    }
+    let (min, max) = (axis.range.min, axis.range.max);
+    if !min.is_finite() || !max.is_finite() || min > max {
+        return None;
+    }
+    Some(REGULAR_WEIGHT.clamp(min, max))
+}
+
+/// Pin an interface fallback face that is variable and lighter than regular to the regular weight.
+///
+/// Fedora's `google-noto-sans-cjk-vf-fonts` ships one variable collection whose five TTC faces
+/// (JP 0, KR 1, SC 2, TC 3, HK 4) default to the **Thin** instance: `wght` defaults to 100 and the
+/// OS/2 weight class is 100, while the style name reads Regular. Loading face 2 for the Chinese
+/// fallback therefore drew every interface label as a hairline beside regular-weight Latin, and the
+/// static `NotoSansCJK-Regular.ttc` that face 2 would have given was never reached because the
+/// variable file is found first. epaint cannot select a named instance, but `FontTweak::coords` sets
+/// the axis, which is the static Regular face's weight.
+///
+/// A static face, and a variable face at regular or heavier, are left alone, so a machine with the
+/// static collection and a bold fallback keep exactly the faces they loaded before. Only interface
+/// fallback faces are pinned: a workbook font is drawn at the weight its own name asks for.
+pub fn pin_regular_weight(fd: &mut egui::FontData) -> Option<f32> {
+    let weight = regular_weight_coord(&fd.variation_axes())?;
+    fd.tweak.coords = egui::epaint::text::VariationCoords::new([(b"wght", weight)]);
+    Some(weight)
+}
+
 /// One role family [`bind_faces`] bound to font data, and what the painter must fake for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoundRole {
@@ -755,6 +797,87 @@ mod tests {
         assert_eq!(fonts.font_data.len(), egui::FontDefinitions::default().font_data.len() + 2, "both files loaded once");
         assert!(bound.iter().any(|r| r.key == role_key("Calibri", true, true)));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A tiny sfnt with one `wght` axis, which is all [`egui::FontData::variation_axes`] reads.
+    fn variable_weight_font(min: f32, default: f32, max: f32) -> Vec<u8> {
+        fn be(v: &mut Vec<u8>, x: u16) {
+            v.extend_from_slice(&x.to_be_bytes());
+        }
+        fn fixed(v: &mut Vec<u8>, x: f32) {
+            v.extend_from_slice(&((x * 65536.0).round() as i32).to_be_bytes());
+        }
+        // fvar: version, axes array offset (16 = this header), reserved, one 20-byte axis,
+        // no named instances.
+        let mut fvar: Vec<u8> = 0x0001_0000u32.to_be_bytes().to_vec();
+        for x in [16u16, 2, 1, 20, 0, 0] {
+            be(&mut fvar, x);
+        }
+        fvar.extend(b"wght");
+        fixed(&mut fvar, min);
+        fixed(&mut fvar, default);
+        fixed(&mut fvar, max);
+        be(&mut fvar, 0); // flags: not hidden
+        be(&mut fvar, 256); // axis name id, absent from the name table
+        let mut font: Vec<u8> = 0x0001_0000u32.to_be_bytes().to_vec();
+        for x in [1u16, 16, 0, 0] {
+            be(&mut font, x);
+        }
+        font.extend(b"fvar");
+        font.extend(0u32.to_be_bytes()); // checksum
+        font.extend(28u32.to_be_bytes()); // one table directory record in front
+        font.extend((fvar.len() as u32).to_be_bytes());
+        font.extend(fvar);
+        font
+    }
+
+    fn weight_axis(min: f32, default: f32, max: f32) -> egui::epaint::text::FontVariationAxis {
+        egui::epaint::text::FontVariationAxis {
+            tag: egui::epaint::text::Tag::new(b"wght"),
+            name: None,
+            range: egui::Rangef::new(min, max),
+            default,
+            hidden: false,
+        }
+    }
+
+    /// The Fedora Noto Sans CJK case: the collection's SC face defaults to Thin (`wght` 100), so
+    /// every Chinese interface label drew as a hairline beside regular-weight Latin. The face has to
+    /// be pinned to Regular, the weight the static collection would have given.
+    #[test]
+    fn a_variable_face_with_a_thin_default_is_pinned_to_the_regular_weight() {
+        let mut fd = egui::FontData::from_owned(variable_weight_font(100.0, 100.0, 900.0));
+        let axes = fd.variation_axes();
+        assert_eq!(axes.len(), 1, "the fixture has the one axis the helper looks for");
+        assert_eq!(axes[0].tag, egui::epaint::text::Tag::new(b"wght"));
+        assert_eq!(axes[0].default, 100.0);
+        assert_eq!(pin_regular_weight(&mut fd), Some(400.0));
+        assert_eq!(fd.tweak.coords.as_ref(), &[(egui::epaint::text::Tag::new(b"wght"), 400.0)][..]);
+    }
+
+    /// A static file has no axes, and a variable file at Regular or heavier needs no coordinate: all
+    /// load exactly as before, so a machine with the static collection and a bold fallback are
+    /// untouched.
+    #[test]
+    fn a_static_face_or_one_not_lighter_than_regular_is_left_alone() {
+        let mut static_face = egui::FontData::from_owned(epaint_default_fonts::UBUNTU_LIGHT.to_vec());
+        assert_eq!(pin_regular_weight(&mut static_face), None);
+        assert!(static_face.tweak.coords.as_ref().is_empty());
+        for default in [400.0, 500.0, 700.0] {
+            let mut fd = egui::FontData::from_owned(variable_weight_font(100.0, default, 900.0));
+            assert_eq!(pin_regular_weight(&mut fd), None, "default {default} is not lighter than regular");
+            assert!(fd.tweak.coords.as_ref().is_empty());
+        }
+    }
+
+    /// A range read from a damaged file must not panic the caller: a non-finite or reversed range
+    /// is refused, so epaint is never handed a coordinate the font cannot take.
+    #[test]
+    fn a_hostile_axis_range_is_refused_without_panicking() {
+        assert_eq!(regular_weight_coord(&[weight_axis(300.0, 300.0, 350.0)]), Some(350.0), "the face's range caps the pin");
+        assert_eq!(regular_weight_coord(&[weight_axis(700.0, 500.0, 300.0)]), None, "a reversed range is refused, never a panic");
+        assert_eq!(regular_weight_coord(&[weight_axis(f32::NAN, f32::NAN, f32::NAN)]), None, "a NaN range is refused");
+        assert_eq!(regular_weight_coord(&[]), None, "no axis, nothing to pin");
     }
 
     /// On a Windows machine with Malgun Gothic, the real file carries its Korean name.

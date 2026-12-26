@@ -83,6 +83,11 @@ pub fn fill(cx: &mut Ctx, sheet: usize, src: RangeRef, target: RangeRef, mode: F
     let lanes: Vec<u32> = if vertical { (src.start.col..=src.end.col).collect() } else { (src.start.row..=src.end.row).collect() };
     let src_len = if vertical { src.height() } else { src.width() };
     let mut writes: Vec<(CellRef, Option<Cell>)> = Vec::new();
+    // The targets that share their seed's segments, sparse like `pictures`: a fill of plain
+    // values carries no extra entry per cell. Formats fill never appears here (it writes
+    // through `cells.set`, which leaves the target's segments alone), and every other write
+    // goes through `set_cell_reporting`, which drops the target's old segments itself.
+    let mut rich_carries: Vec<(CellRef, std::sync::Arc<[cella_model::RichRun]>)> = Vec::new();
     let mut pictures = Vec::new();
     for lane in lanes {
         let src_cells: Vec<(CellRef, Option<Cell>)> = (0..src_len)
@@ -91,6 +96,9 @@ pub fn fill(cx: &mut Ctx, sheet: usize, src: RangeRef, target: RangeRef, mode: F
                 (c, sh.cell(c))
             })
             .collect();
+        // Each seed's segments, taken with the seed cells before any write lands: a target
+        // matches its segments by seed position, never by looking its text up.
+        let src_rich: Vec<Option<std::sync::Arc<[cella_model::RichRun]>>> = src_cells.iter().map(|(c, _)| sh.rich_texts.get(c).cloned()).collect();
         let targets: Vec<CellRef> = if vertical {
             let rows: Vec<u32> =
                 if forward { (src.end.row + 1..=target.end.row).collect() } else { (target.start.row..src.start.row).rev().collect() };
@@ -154,6 +162,17 @@ pub fn fill(cx: &mut Ctx, sheet: usize, src: RangeRef, target: RangeRef, mode: F
             if let Some(picture) = sh.cell_pictures.get(&sc) {
                 pictures.push((*t, picture.clone()));
             }
+            // The matched seed's segments travel only while the filled text is still the
+            // seed's text: a series step rewrites the words, and a formula result has no
+            // segments to carry. Values-only fill takes the text without segments.
+            if mode != FillMode::ValuesOnly
+                && cell.formula.is_none()
+                && let Some(runs) = src_rich.get(src_i).and_then(|r| r.as_ref())
+                && let Value::Text(text) = &cell.value
+                && cella_model::rich_runs_spell(runs, text)
+            {
+                rich_carries.push((*t, runs.clone()));
+            }
             writes.push((*t, if cell.is_blank() { None } else { Some(cell) }));
         }
     }
@@ -181,6 +200,11 @@ pub fn fill(cx: &mut Ctx, sheet: usize, src: RangeRef, target: RangeRef, mode: F
         }
     }
     sh.cell_pictures.extend(pictures);
+    // After the writes: `set_cell_reporting` dropped each target's old segments, so the
+    // carried seed segments land on the cells that took the seed's text.
+    for (c, runs) in rich_carries {
+        sh.rich_texts.insert(c, runs);
+    }
     if !touched_a_formula {
         cx.formulas_unchanged = true;
     }

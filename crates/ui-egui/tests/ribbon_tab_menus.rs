@@ -326,6 +326,48 @@ fn table_design_is_labelled() {
 }
 
 #[test]
+fn page_layout_theme_names_follow_the_language_but_serialize_in_english_ribbon1226() {
+    // The seven built-in theme names are display text: in Chinese the menu reads the
+    // translations, but the command still carries the serialized English name, so a
+    // workbook saved from a Chinese menu keeps `theme.name = "Ocean"`.
+    let mut session = Session::new();
+    session.new_workbook();
+    let mut h = harness_with("Page Layout", session, |app| app.ui.language = Language::Zh);
+    let at = open(&mut h, "主题", 0);
+    let ocean_row = row_rect(&h, at, "海洋");
+    for shown in ["工艺", "板岩", "草甸", "余烬", "兰花", "石墨"] {
+        let _ = row_rect(&h, at, shown);
+    }
+    let node = h.query_all_by_label("海洋").find(|n| (n.rect().top() - ocean_row.top()).abs() < 0.5).expect("the Ocean row is a clickable node");
+    node.click();
+    h.run_steps(3);
+    let applied = h.state().session.journal.iter().rev().find(|(id, _)| id == "pageLayout.theme").expect("choosing the row ran pageLayout.theme");
+    assert_eq!(applied.1.get("name").and_then(|n| n.as_str()), Some("Ocean"), "the serialized theme name stays English");
+}
+
+#[test]
+fn data_pivot_group_is_two_labelled_aligned_rows_ribbon1226() {
+    // The Data tab's report group used to be one tall PivotTable cell over three bare
+    // icons in the bottom row only: no words, and nothing in the top row to align with.
+    // All four now carry their verb and sit in two pair columns inside the same band
+    // height, so both rows share edges the way the Data tools group does.
+    let h = harness("Data");
+    for tip in ["PivotTable", "Queries & Connections", "Refresh All", "Edit Links"] {
+        let w = h.get_by_label(tip).rect().width();
+        assert!(w > BARE_ICON + 20.0, "Data > {tip}: {w} px wide, which is still a bare icon");
+    }
+    let pivot = h.get_by_label("PivotTable").rect();
+    let refresh = h.get_by_label("Refresh All").rect();
+    let queries = h.get_by_label("Queries & Connections").rect();
+    let links = h.get_by_label("Edit Links").rect();
+    assert_eq!(pivot.top(), refresh.top(), "the top row is level");
+    assert_eq!(queries.top(), links.top(), "the bottom row is level");
+    assert!(queries.top() > pivot.bottom() - 0.5, "the second row sits under the first, inside the band");
+    assert_eq!((pivot.left(), pivot.width()), (queries.left(), queries.width()), "the first column shares one edge");
+    assert_eq!((refresh.left(), refresh.width()), (links.left(), links.width()), "the second column shares one edge");
+}
+
+#[test]
 fn page_layout_menus_draw_the_shared_rows() {
     let tab = "Page Layout";
     check_menu(

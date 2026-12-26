@@ -358,6 +358,23 @@ fn kinds() {
     assert_eq!(NumberFormat::parse("\"hello\"").kind(), FormatKind::Custom);
 }
 
+/// The exact codes the ribbon dropdown applies (`cmd::format::format_code_for`): the `[$-…]`
+/// locale tags must not change the kind the box names, and the representative values render
+/// as Excel shows them (22 号: 时间、科学计数).
+#[test]
+fn dropdown_codes_are_the_kinds_the_ribbon_names() {
+    assert_eq!(NumberFormat::parse("[$-F400]h:mm:ss AM/PM").kind(), FormatKind::Time);
+    assert_eq!(NumberFormat::parse("[$-F800]dddd, mmmm dd, yyyy").kind(), FormatKind::Date);
+    assert_eq!(f("[$-F400]h:mm:ss AM/PM", 0.5), "12:00:00 PM");
+    assert_eq!(f("[$-F400]h:mm:ss AM/PM", 0.0), "12:00:00 AM");
+    assert_eq!(f("[$-F400]h:mm:ss AM/PM", 0.75), "6:00:00 PM");
+    assert_eq!(f("[$-F800]dddd, mmmm dd, yyyy", 46023.0), "Thursday, January 01, 2026");
+    assert_eq!(f("0.00E+00", 1234567.89), "1.23E+06");
+    assert_eq!(f("0.00E+00", 0.0000123), "1.23E-05");
+    assert_eq!(f("0.00E+00", 0.0), "0.00E+00");
+    assert_eq!(f("0.00E+00", -1234567.89), "-1.23E+06");
+}
+
 #[test]
 fn builtins() {
     assert_eq!(builtin_format(0), Some("General"));

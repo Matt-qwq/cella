@@ -102,10 +102,10 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui) {
     // Charts: the dialog on top, the six families under it, each one click from its menu.
     band.group(|g| {
         let label = lang.tr("Charts");
-        let charts = g.cell(Cell::new(Icon::Chart, "insert.recommendedCharts").label(label).primary().tip("Recommended Charts"));
+        let charts = g.cell(Cell::new(Icon::Chart, "insert.chart").label(label).primary().tip("Insert Chart"));
         if charts.clicked() {
             // Menu-style: with no chart type, run_or_alert opens the Insert Chart dialog.
-            act(app, "insert.recommendedCharts", json!({}));
+            act(app, "insert.chart", json!({"tab": "All Charts"}));
         }
         // Three families on each row, each named beside its glyph like every other control in the
         // band: six bare icons said nothing about what they insert.

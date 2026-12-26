@@ -67,3 +67,36 @@ fn the_agent_dialog_speaks_chinese() {
     // tooltip now, so it is in the tree too and also reads 复制: count the dialog's own.
     assert_eq!(h.query_all_by_label("复制").count(), 6, "the dialog's copy buttons and the ribbon's Copy read Chinese");
 }
+
+#[test]
+fn the_agent_dialog_wraps_long_commands_on_a_narrow_window_ribbon1226() {
+    // At 430 px wide the dialog itself must shrink (its frame used to stay 520 px), and
+    // the long command lines must wrap onto several lines inside it instead of being
+    // truncated behind a hover tooltip: the full text has to be readable where it sits.
+    let keep = std::sync::mpsc::channel();
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(430.0, 900.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+        },
+        {
+            let mut session = Session::new();
+            session.new_workbook();
+            let mut app = SheetApp::new(session, Default::default());
+            app.control_port = Some(7979);
+            app.control_rx = Some(keep.1);
+            app.open_dialog("agents", serde_json::json!({}));
+            app
+        },
+    );
+    h.run_steps(4);
+    for line in [
+        "cella-cli run --in book.xlsx --cmd 'home.bold={\"range\":\"A1:C1\"}' --out book.xlsx",
+        "{\"id\":1,\"method\":\"engine.execute\",\"params\":{\"command\":\"cell.set\",\"params\":{\"cell\":\"B2\",\"input\":\"=SUM(A1:A9)\"}}}}",
+    ] {
+        let rect = h.query_by_label(line).unwrap_or_else(|| panic!("the dialog should show {line}")).rect();
+        assert!(rect.height() > 20.0, "{line}: one truncated line tall, not wrapped: {rect:?}");
+        assert!(rect.right() <= 430.0, "{line}: runs past the narrow window: {rect:?}");
+    }
+}

@@ -7,12 +7,57 @@ use egui::{Align2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::json;
 
 use crate::SheetApp;
+use crate::StatusItem;
 use crate::grid::{PendingStats, STATS_SYNC_CELLS};
 use crate::icons::{self, Icon};
 use crate::theme::{self, Tokens};
 
 /// Space a chart sheet's tab gives its chart glyph before the name, in screen points.
 const TAB_GLYPH: f32 = 16.0;
+
+/// The active tab's rule is a full statement; a grouped member gets a hairline of the same ink so
+/// the two states read as one family without the group claiming to be the active sheet.
+const ACTIVE_TAB_RULE: f32 = 2.5;
+const GROUP_TAB_RULE: f32 = 1.0;
+
+fn tab_rule_width(active: bool, grouped: bool) -> Option<f32> {
+    if active {
+        Some(ACTIVE_TAB_RULE)
+    } else if grouped {
+        Some(GROUP_TAB_RULE)
+    } else {
+        None
+    }
+}
+
+/// Which edge of the tab viewport the active tab is hiding behind, if it is out of view at all.
+/// True is the left edge. Used by the strip's one affordance for getting back to it.
+fn reveal_side(active: Option<Rect>, viewport: Rect) -> Option<bool> {
+    let active = active?;
+    if active.left() < viewport.left() {
+        Some(true)
+    } else if active.right() > viewport.right() {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// How many of the status bar's figures fit in the budget: the caller passes them in the order it
+/// is willing to lose them, so the last optional figure goes first when the window narrows.
+fn figures_that_fit(widths: &[f32], gap: f32, budget: f32) -> usize {
+    let mut used = 0.0;
+    let mut shown = 0usize;
+    for (i, w) in widths.iter().enumerate() {
+        let next = if i == 0 { *w } else { gap + *w };
+        if used + next > budget {
+            break;
+        }
+        used += next;
+        shown += 1;
+    }
+    shown
+}
 
 /// The rename field asks for focus only while it has not got it yet. Asking again on the frame it lost focus (Enter or a click elsewhere)
 /// would keep the field focused after it is closed, so the keyboard stayed stuck in the sheet name.
@@ -155,8 +200,12 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
         ui.painter().line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0, t.ribbon_border));
         let body = |ui: &mut Ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
+            // A narrow bar gives the tabs the four points the outer margins used to take; the
+            // navigation buttons and New sheet are fixed so they stay reachable.
+            let narrow = ui.available_width() < 760.0;
+            let pad = if narrow { 4.0 } else { 8.0 };
             if view.show_sheet_tabs {
-                ui.add_space(8.0);
+                ui.add_space(pad);
                 if crate::widgets::icon_button(ui, Icon::Left, t.text_dim, app.ui.language.tr("Previous sheet"), vec2(24.0, 24.0)).clicked() {
                     app.run_or_alert("sheet.previous", json!({}));
                 }
@@ -173,7 +222,7 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                 {
                     activate_sheet(app, i);
                 }
-                ui.add_space(8.0);
+                ui.add_space(pad);
             }
             let Some(d) = app.session.active() else { return };
             // No tabs: the strip has no cells, so it takes no room and the horizontal scroll
@@ -196,13 +245,23 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
             // allow browsing other tabs without snapping back on every frame.
             let reveal_key = egui::Id::unique((d.uid, d.wb.active_sheet, &sheets, tabs_width.to_bits()));
             let reveal_id = ui.scope_id().with("worksheet_tabs_reveal");
+            let reveal_now = ui.scope_id().with("worksheet_tabs_reveal_now");
             let reveal_active = ui.ctx().data_mut(|data| {
-                let changed = data.get_temp::<egui::Id>(reveal_id) != Some(reveal_key);
+                // The edge affordance sets this flag instead of removing the key: removing a
+                // temporary value asks for Default, which Id does not implement.
+                let asked = data.get_temp::<bool>(reveal_now).unwrap_or(false);
+                data.insert_temp(reveal_now, false);
+                let changed = asked || data.get_temp::<egui::Id>(reveal_id) != Some(reveal_key);
                 data.insert_temp(reveal_id, reveal_key);
                 changed
             });
             let strip_layout =
                 if mirror { egui::Layout::right_to_left(egui::Align::Center) } else { egui::Layout::left_to_right(egui::Align::Center) };
+            // Where the active tab was painted this frame, in screen points: after the scroll area
+            // we can tell whether it is inside the viewport and offer the way back to it in a slot
+            // of the bar's own, beside the strip rather than over a tab.
+            let mut active_rect: Option<Rect> = None;
+            let mut reveal: Option<bool> = None;
             ui.allocate_ui_with_layout(vec2(tabs_width, 30.0), strip_layout, |ui| {
                 // Translate vertical wheel movement into horizontal
                 // worksheet-tab scrolling.
@@ -215,7 +274,7 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                     0.0
                 };
 
-                egui::ScrollArea::horizontal()
+                let out = egui::ScrollArea::horizontal()
                     .id_salt("worksheet_tabs_horizontal")
                     .auto_shrink([true, false])
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -229,6 +288,10 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                             ui.spacing_mut().item_spacing.x = 0.0;
                             for (i, name, color, active, chart_sheet) in sheets {
                                 let renaming = app.grid.renaming_tab == Some(i);
+                                let grouped = app.grid.sheet_group.contains(&i);
+                                // The active tab is the only bold one: a group member is told by
+                                // its tint, its accent outline and its hairline, so grouping a
+                                // tab does not widen it and move the tabs beside it.
                                 let font = if active { theme::ui_bold(13.0) } else { theme::ui_font(13.0) };
                                 let tw = ui.painter().layout_no_wrap(name.clone(), font.clone(), t.text).size().x;
                                 // A chart sheet (one chart, no cells) is marked like Excel marks it,
@@ -243,7 +306,9 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                 // member then share one top edge, and the click target is exactly
                                 // the surface drawn (not a point above it that has no tab).
                                 let surface = Rect::from_min_max(pos2(r.left(), r.top() - 2.0), r.max);
-                                let grouped = app.grid.sheet_group.contains(&i);
+                                if active {
+                                    active_rect = Some(surface);
+                                }
                                 let resp = ui.interact(surface, ui.scope_id().with(("sheet_tab", i)), Sense::click_and_drag());
                                 // The tab's name is what a screen reader reads for it; a chart
                                 // sheet says so, as its glyph does on screen.
@@ -256,25 +321,26 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                     ui.painter().rect_filled(surface, 4.0, t.tab_active);
                                     ui.painter().rect_stroke(surface, 4.0, Stroke::new(1.0, t.ribbon_border), StrokeKind::Inside);
                                 } else if grouped {
-                                    // A member of a Ctrl-click group: the selected surface, tinted,
-                                    // with the accent rule the active tab carries. The tint is what
-                                    // tells "moves with the active sheet" from "is the active sheet".
+                                    // A member of a Ctrl-click group: the selected surface tinted
+                                    // and outlined in the accent, so the group is a shape and a
+                                    // colour, not a second active tab. The user's own tab colour
+                                    // stays underneath at the bottom edge.
                                     ui.painter().rect_filled(surface, 4.0, t.accent_soft);
+                                    ui.painter().rect_stroke(surface, 4.0, Stroke::new(1.0, t.accent), StrokeKind::Inside);
                                 } else if resp.hovered() {
                                     ui.painter().rect_filled(r, 4.0, t.hover);
+                                }
+                                // The rule is drawn for the active tab and for group members, on
+                                // top of a user colour when there is one: a coloured tab keeps its
+                                // band and still says whether it is active.
+                                if let Some(width) = tab_rule_width(active, grouped) {
+                                    let y = if color.is_some() { r.bottom() - 7.0 } else { r.bottom() - 3.0 };
+                                    let rule = Rect::from_center_size(pos2(r.center().x, y), vec2(tw.clamp(10.0, 48.0), width));
+                                    ui.painter().rect_filled(rule, if active { 1.0 } else { 0.0 }, t.accent);
                                 }
                                 if let Some(c) = color {
                                     let band = Rect::from_min_size(pos2(r.left() + 6.0, r.bottom() - 4.0), vec2(r.width() - 12.0, 3.0));
                                     ui.painter().rect_filled(band, 1.0, theme::color32(c));
-                                } else {
-                                    // One accent rule, two weights: full for the active tab, a
-                                    // hairline for a group member, both under the name.
-                                    let rule = Rect::from_center_size(pos2(r.center().x, r.bottom() - 3.0), vec2(tw.clamp(10.0, 48.0), 1.0));
-                                    if active {
-                                        ui.painter().rect_filled(Rect::from_center_size(rule.center(), vec2(rule.width(), 2.5)), 1.0, t.accent);
-                                    } else if grouped {
-                                        ui.painter().rect_filled(rule, 0.0, t.accent);
-                                    }
                                 }
                                 if renaming {
                                     let mut text = app.grid.rename_text.clone();
@@ -447,7 +513,25 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                             }
                         });
                     });
+                reveal = reveal_side(active_rect, out.inner_rect).filter(|_| out.content_size.x > out.inner_rect.width() + 1.0);
             });
+            // When browsing has carried the active tab out of the viewport, one fixed slot beside
+            // the strip brings it back without changing which sheet is active. It is outside the
+            // scroll viewport, so a drag that starts on it cannot reach a tab and reorder sheets.
+            if let Some(left) = reveal {
+                let (at, _) = ui.allocate_exact_size(vec2(18.0, 26.0), Sense::hover());
+                ui.painter().rect_filled(at, 4.0, t.tab_bar);
+                ui.painter().rect_stroke(at, 4.0, Stroke::new(1.0, t.ribbon_border), StrokeKind::Inside);
+                let mut slot = ui.new_child(egui::UiBuilder::new().max_rect(at).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                let icon = if left { Icon::Left } else { Icon::Right };
+                let back = crate::widgets::icon_button(&mut slot, icon, t.accent, "Go To", vec2(18.0, 26.0));
+                if back.clicked() {
+                    // Ask the next frame to scroll the active tab back into view; no sheet is
+                    // activated and no command runs.
+                    ui.ctx().data_mut(|data| data.insert_temp(reveal_now, true));
+                    ui.ctx().request_repaint();
+                }
+            }
             if view.show_sheet_tabs {
                 ui.add_space(6.0);
                 if crate::widgets::icon_button(ui, Icon::Plus, t.text_dim, app.ui.language.tr("New sheet (⇧F11)"), vec2(26.0, 26.0)).clicked() {
@@ -473,7 +557,283 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
     });
 }
 
+#[derive(Clone, Copy)]
+enum StatusMenuAction {
+    Toggle(StatusItem),
+    ResetStatusBar,
+    ResetPaneWidths,
+    ResetDialogPositions,
+}
+
+struct StatusMenuEntry {
+    row: crate::widgets::MenuRow<'static>,
+    action: Option<StatusMenuAction>,
+}
+
+const STATUS_MENU_STATS: [(StatusItem, &str); 6] = [
+    (StatusItem::Sum, "Sum"),
+    (StatusItem::Average, "Average"),
+    (StatusItem::Count, "Count"),
+    (StatusItem::NumericalCount, "Numerical Count"),
+    (StatusItem::Min, "Min"),
+    (StatusItem::Max, "Max"),
+];
+
+const STATUS_MENU_GROUPS: [(StatusItem, &str); 3] =
+    [(StatusItem::ViewSwitch, "View Shortcuts"), (StatusItem::Zoom, "Zoom"), (StatusItem::Accessibility, "Accessibility")];
+
+const STATUS_MENU_RESETS: [(StatusMenuAction, &str); 3] = [
+    (StatusMenuAction::ResetStatusBar, "Reset Status Bar"),
+    (StatusMenuAction::ResetPaneWidths, "Reset Pane Widths"),
+    (StatusMenuAction::ResetDialogPositions, "Reset Dialog Positions"),
+];
+
+/// The entries of the one customization menu: six figures, one separator, the three display
+/// groups, one separator, the three independent resets. Separators are not actionable rows and
+/// never enter the keyboard index.
+fn status_menu_entries(ui: &Ui, app: &SheetApp) -> Vec<StatusMenuEntry> {
+    let mut entries = Vec::with_capacity(14);
+    for (item, label) in STATUS_MENU_STATS {
+        entries.push(StatusMenuEntry {
+            row: crate::widgets::MenuRow::checked(crate::widgets::tr(ui, label), label, app.ui.status_item(item)),
+            action: Some(StatusMenuAction::Toggle(item)),
+        });
+    }
+    entries.push(StatusMenuEntry { row: crate::widgets::MenuRow::new("-", "-"), action: None });
+    for (item, label) in STATUS_MENU_GROUPS {
+        entries.push(StatusMenuEntry {
+            row: crate::widgets::MenuRow::checked(crate::widgets::tr(ui, label), label, app.ui.status_item(item)),
+            action: Some(StatusMenuAction::Toggle(item)),
+        });
+    }
+    entries.push(StatusMenuEntry { row: crate::widgets::MenuRow::new("-", "-"), action: None });
+    for (action, label) in STATUS_MENU_RESETS {
+        entries.push(StatusMenuEntry { row: crate::widgets::MenuRow::new(crate::widgets::tr(ui, label), label), action: Some(action) });
+    }
+    entries
+}
+
+fn status_menu_focus_id(ctx: &egui::Context, popup_id: egui::Id) -> egui::Id {
+    egui::Id::unique(("status_menu_nav", ctx.viewport_id(), popup_id))
+}
+
+fn status_menu_pointer_id(popup_id: egui::Id) -> egui::Id {
+    popup_id.with("pointer_position")
+}
+
+/// Shift+F10 — and the Menu key, which carries the same meaning — is read from the key
+/// event itself, not from `InputState::modifiers`: test harnesses and some hosts send
+/// the modifier on the key event without a separate `ModifiersChanged`.
+fn context_menu_key_pressed(ui: &Ui) -> bool {
+    ui.input(|i| {
+        i.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Key { key: egui::Key::F10, pressed: true, modifiers, .. }
+                    if modifiers.shift && !modifiers.ctrl && !modifiers.command && !modifiers.alt
+            ) || matches!(
+                event,
+                egui::Event::Key { key: egui::Key::Menu, pressed: true, modifiers, .. }
+                    if !modifiers.ctrl && !modifiers.command && !modifiers.alt
+            )
+        })
+    })
+}
+
+/// The shared status-bar customization menu. `anchor` supplies the stable popup id and the default
+/// opening position; a right-click on the figures uses the same id at the pointer. `invoked` is the
+/// keyboard force (F10 W B, Shift+F10 on the end button), while a click toggles. The menu stays
+/// open while its check rows are toggled and closes after a reset.
+pub(crate) fn status_menu(ui: &mut Ui, app: &mut SheetApp, anchor: &egui::Response, invoked: bool) {
+    status_menu_for(ui, app, anchor, invoked, None);
+}
+
+fn status_menu_for(ui: &mut Ui, app: &mut SheetApp, anchor: &egui::Response, invoked: bool, pointer_at: Option<egui::Pos2>) {
+    let ctx = ui.ctx().clone();
+    let popup_id = egui::Popup::default_response_id(anchor);
+    let was_open = egui::Popup::is_id_open(&ctx, popup_id);
+    let clicked = anchor.clicked() || anchor.secondary_clicked() || pointer_at.is_some();
+    let opening = !was_open && (invoked || clicked);
+    let pointer_id = status_menu_pointer_id(popup_id);
+    let return_focus_id = popup_id.with("return_focus");
+    if let Some(pos) = pointer_at {
+        // A secondary click on the figures uses the end entry's stable popup id but remembers the
+        // click position, so it opens there and stays there when a toggle removes the figures.
+        ctx.data_mut(|d| d.insert_temp(pointer_id, pos));
+    } else if opening {
+        // A key or anchor click puts the same popup at its anchor, never at a stale point.
+        ctx.data_mut(|d| d.remove::<egui::Pos2>(pointer_id));
+    }
+    let pointer_pos = ctx.data(|d| d.get_temp::<egui::Pos2>(pointer_id));
+    let menu_anchor = pointer_pos.map_or(anchor.rect, egui::Rect::from_pos);
+    if opening {
+        // A key entry remembers what owned the keyboard before the menu took it: F10 W B must
+        // return to the grid, while Shift+F10/Menu on the end button and a click return to their entry.
+        let focused = ctx.memory(|m| m.focused());
+        let return_to = if invoked && focused.is_some() { focused } else { Some(anchor.id) };
+        let focus_id = status_menu_focus_id(&ctx, popup_id);
+        ctx.data_mut(|d| {
+            d.insert_temp(return_focus_id, return_to);
+            d.remove::<usize>(focus_id);
+        });
+        anchor.request_focus();
+    }
+    let open_command = if invoked || pointer_at.is_some() {
+        // A secondary click on the figures is a force-open, like a context menu: a second
+        // right-click moves the same menu rather than closing it.
+        Some(egui::SetOpenCommand::Bool(true))
+    } else if clicked {
+        Some(egui::SetOpenCommand::Toggle)
+    } else {
+        None
+    };
+    let mut reset = false;
+    let mut popup = egui::Popup::menu(anchor).id(popup_id).open_memory(open_command).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    if let Some(pos) = pointer_pos {
+        popup = popup.at_position(pos);
+    }
+    popup.show(|ui| status_menu_content(ui, app, menu_anchor, popup_id, &mut reset, opening || pointer_at.is_some()));
+
+    let is_open = egui::Popup::is_id_open(&ctx, popup_id);
+    if was_open && !is_open {
+        // Escape and a reset both return focus to wherever the menu was opened from. A click
+        // elsewhere leaves focus with the clicked widget, and a click on the anchor already has it.
+        if (ctx.input(|i| i.key_pressed(egui::Key::Escape)) || reset)
+            && let Some(id) = ctx.data(|d| d.get_temp::<Option<egui::Id>>(return_focus_id)).flatten()
+        {
+            ctx.memory_mut(|m| m.request_focus(id));
+        }
+    }
+    if !is_open {
+        let focus_id = status_menu_focus_id(&ctx, popup_id);
+        ctx.data_mut(|d| {
+            d.remove::<Option<egui::Id>>(return_focus_id);
+            d.remove::<usize>(focus_id);
+            d.remove::<egui::Pos2>(pointer_id);
+        });
+    }
+}
+
+fn status_menu_content(ui: &mut Ui, app: &mut SheetApp, menu_anchor: egui::Rect, popup_id: egui::Id, reset: &mut bool, fresh: bool) {
+    let ctx = ui.ctx().clone();
+    let entries = status_menu_entries(ui, app);
+    let labels: Vec<&str> = entries.iter().map(|e| e.row.label).collect();
+    let rows: Vec<crate::widgets::MenuRow<'static>> = entries.iter().map(|e| e.row).collect();
+    let content_width = crate::widgets::menu_width(ui, &labels, 150.0);
+    let rows_h = entries.len() as f32 * crate::widgets::MENU_ROW_HEIGHT;
+    let margin = ui.style().spacing.menu_margin.sum().y;
+    let stroke = ui.style().visuals.window_stroke().width;
+    let safe = crate::ribbon::popup_safe_rect(&ctx);
+    let above = (menu_anchor.top() - safe.top() - margin - 2.0 * stroke).max(0.0);
+    let below = (safe.bottom() - menu_anchor.bottom() - margin - 2.0 * stroke).max(0.0);
+    let room = if menu_anchor.center().y > safe.center().y { above } else { below };
+    let menu_max_h = rows_h.min(room.max(0.0));
+    let needs_scroll = rows_h > menu_max_h + 0.5;
+    if needs_scroll {
+        // egui's default floating bar is fully transparent until the scroll area is hovered, so
+        // visibility alone would still give no hint. Use the solid built-in bar: visible at rest
+        // and given its own lane instead of floating over the rows' letter hints.
+        ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+    }
+    let gutter = if needs_scroll { ui.style().spacing.scroll.allocated_width() } else { 0.0 };
+    // The shared row adds its tick column itself; leave that column, the scroll-bar lane and a
+    // little air inside the scroll viewport without re-drawing or re-sizing any row.
+    let width = content_width + 24.0 + gutter;
+    ui.set_width(width);
+    ui.spacing_mut().item_spacing.y = 0.0;
+
+    let focus_id = status_menu_focus_id(&ctx, popup_id);
+    let focus_before = ctx.data(|d| d.get_temp::<usize>(focus_id)).filter(|i| *i < entries.len());
+    let (home, end) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::Home), i.consume_key(egui::Modifiers::NONE, egui::Key::End)));
+    let mut focused_row: Option<usize> = None;
+    let mut first_row: Option<egui::Id> = None;
+    let mut last_row: Option<egui::Id> = None;
+    let mut scroll =
+        egui::ScrollArea::vertical().id_salt(("status_menu_rows", popup_id)).max_height(menu_max_h).max_width(width).auto_shrink([true, true]);
+    if fresh {
+        scroll = scroll.vertical_scroll_offset(0.0);
+    }
+    if needs_scroll {
+        scroll = scroll.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
+    }
+    let clicked_row = scroll
+        .show(ui, |ui| {
+            crate::widgets::menu_list_with(ui, &rows, focus_before, content_width, |i, response, _| {
+                if first_row.is_none() {
+                    first_row = Some(response.id);
+                }
+                last_row = Some(response.id);
+                if response.has_focus() {
+                    focused_row = Some(i);
+                    if focus_before != Some(i) || response.gained_focus() {
+                        response.scroll_to_me(Some(egui::Align::Center));
+                    }
+                }
+            })
+        })
+        .inner;
+    if let Some(id) = if home {
+        first_row
+    } else if end {
+        last_row
+    } else {
+        None
+    } {
+        ctx.memory_mut(|m| m.request_focus(id));
+    }
+    ctx.data_mut(|d| match focused_row {
+        Some(i) => {
+            d.insert_temp(focus_id, i);
+        }
+        None => {
+            d.remove::<usize>(focus_id);
+        }
+    });
+
+    if clicked_row.is_some() {
+        // A row was activated. Swallow its Enter/Space before the grid gets this frame's input:
+        // a reset closes the menu and hands focus back, and the same key would otherwise move
+        // the selection like a bare grid Enter/Space.
+        ui.input_mut(|i| {
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Space);
+        });
+    }
+
+    if let Some(action) = clicked_row.and_then(|i| entries.get(i)).and_then(|e| e.action) {
+        match action {
+            StatusMenuAction::Toggle(item) => {
+                let on = app.ui.status_item(item);
+                app.ui.set_status_item(item, !on);
+            }
+            StatusMenuAction::ResetStatusBar => {
+                app.ui.reset_status_bar_items();
+                *reset = true;
+                ui.close();
+            }
+            StatusMenuAction::ResetPaneWidths => {
+                app.ui.reset_pane_widths();
+                *reset = true;
+                ui.close();
+            }
+            StatusMenuAction::ResetDialogPositions => {
+                app.ui.reset_dialog_positions();
+                *reset = true;
+                ui.close();
+            }
+        }
+    }
+}
+
 pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
+    // H: while the Data Validation list picker owns an ultra-short window (whole content
+    // height <= 240), this frame's 26px goes to the sheet instead: at 320x210 the cells area
+    // is only ~13px tall, less than the one 20px row the picker's follow must show whole.
+    // A per-frame skip derived from the picker state — the status-bar preference is never
+    // written, and the bar returns the frame picking ends.
+    if app.dialog.as_ref().is_some_and(|d| d.list_pick.is_some()) && ui.ctx().content_rect().height() <= 240.0 {
+        return;
+    }
     let t = Tokens::get(ui.ctx());
     egui::Panel::bottom("status_bar").exact_size(26.0).frame(egui::Frame::NONE.fill(t.status_bar).inner_margin(egui::Margin::symmetric(12, 0))).show(
         ui,
@@ -553,74 +913,106 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                     // inside a group — so the figures, the accessibility entry and the zoom
                     // control read as one row with one rhythm.
                     ui.spacing_mut().item_spacing.x = 0.0;
+                    // The customization entry is always at the end. It is the menu's stable anchor,
+                    // so the menu survives every figure and every optional group being hidden.
+                    let customize = crate::widgets::icon_button(ui, Icon::Settings, t.text_dim, "Customize Status Bar", vec2(18.0, 18.0));
+                    ui.add_space(6.0);
+
                     // Zoom percentage and slider.
-                    let zoom = app.session.active().and_then(|d| d.wb.active().map(|s| s.zoom)).unwrap_or(100);
-                    let zl = ui.add(
-                        egui::Label::new(egui::RichText::new(format!("{zoom}%")).font(theme::ui_font(12.5)).color(t.text_dim)).sense(Sense::click()),
-                    );
-                    if zl.clicked() {
-                        app.open_dialog("zoom", json!({}));
-                    }
-                    ui.add_space(6.0);
-                    if crate::widgets::icon_button(ui, Icon::Plus, t.text_dim, "Zoom In", vec2(18.0, 18.0)).clicked() {
-                        let z = ((zoom as f32 / 10.0).floor() * 10.0 + 10.0).min(400.0);
-                        app.run_or_alert("view.zoom", json!({"percent": z}));
-                    }
-                    ui.add_space(6.0);
-                    let mut z = zoom as f32;
-                    let slider = ui.add(egui::Slider::new(&mut z, 10.0..=400.0).show_value(false).logarithmic(true));
-                    let name = crate::widgets::tr(ui, "Zoom");
-                    let enabled = ui.is_enabled();
-                    slider.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, enabled, name));
-                    if slider.changed() {
-                        let _ = app.session.run("view.zoom", json!({"percent": z.round()}));
-                    }
-                    ui.add_space(6.0);
-                    if crate::widgets::icon_button(ui, Icon::Minus, t.text_dim, "Zoom Out", vec2(18.0, 18.0)).clicked() {
-                        let z = ((zoom as f32 / 10.0).ceil() * 10.0 - 10.0).max(10.0);
-                        app.run_or_alert("view.zoom", json!({"percent": z}));
-                    }
-                    ui.add_space(16.0);
-                    for (n, (icon, tip, mode, cmd)) in [
-                        (Icon::PageBreak, "Page Break Preview", "pageBreakPreview", "view.pageBreakPreview"),
-                        (Icon::PageLayout, "Page Layout", "pageLayout", "view.pageLayout"),
-                        (Icon::Normal, "Normal", "normal", "view.normal"),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        if n > 0 {
-                            ui.add_space(6.0);
+                    if app.ui.status_item(StatusItem::Zoom) {
+                        let zoom = app.session.active().and_then(|d| d.wb.active().map(|s| s.zoom)).unwrap_or(100);
+                        let zl = ui.add(
+                            egui::Label::new(egui::RichText::new(format!("{zoom}%")).font(theme::ui_font(12.5)).color(t.text_dim))
+                                .sense(Sense::click()),
+                        );
+                        if zl.clicked() {
+                            app.open_dialog("zoom", json!({}));
                         }
-                        let (r, resp) = ui.allocate_exact_size(vec2(26.0, 20.0), Sense::click());
-                        let cur = app.session.active().and_then(|d| d.wb.active().map(|s| s.view.as_str())).unwrap_or("normal");
-                        if cur == mode {
-                            ui.painter().rect_filled(r, 3.0, t.pressed);
-                        } else if resp.hovered() {
-                            ui.painter().rect_filled(r, 3.0, t.hover);
+                        ui.add_space(6.0);
+                        if crate::widgets::icon_button(ui, Icon::Plus, t.text_dim, "Zoom In", vec2(18.0, 18.0)).clicked() {
+                            let z = ((zoom as f32 / 10.0).floor() * 10.0 + 10.0).min(400.0);
+                            app.run_or_alert("view.zoom", json!({"percent": z}));
                         }
-                        icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(14.0, 14.0)), icon, t.text_dim);
-                        if resp.on_hover_text(crate::widgets::tr(ui, tip)).clicked() {
-                            app.run_or_alert(cmd, json!({}));
+                        ui.add_space(6.0);
+                        let mut z = zoom as f32;
+                        let slider = ui.add(egui::Slider::new(&mut z, 10.0..=400.0).show_value(false).logarithmic(true));
+                        let name = crate::widgets::tr(ui, "Zoom");
+                        let enabled = ui.is_enabled();
+                        slider.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, enabled, name));
+                        if slider.changed() {
+                            let _ = app.session.run("view.zoom", json!({"percent": z.round()}));
+                        }
+                        ui.add_space(6.0);
+                        if crate::widgets::icon_button(ui, Icon::Minus, t.text_dim, "Zoom Out", vec2(18.0, 18.0)).clicked() {
+                            let z = ((zoom as f32 / 10.0).ceil() * 10.0 - 10.0).max(10.0);
+                            app.run_or_alert("view.zoom", json!({"percent": z}));
                         }
                     }
-                    ui.add_space(16.0);
-                    // Accessibility: the issue count, opening the same Check Accessibility dialog
-                    // the Review tab does (Excel shows this entry in its status bar too).
-                    let (label, issues) = accessibility_status(app);
-                    // The count is a hint, not an error: red belongs to things that block a save.
-                    let color = if issues == 0 { t.text_dim } else { t.text };
-                    // A framed-off button would add its padding inside the gap; the entry sits on
-                    // the text's own width so the space before the figures is the 16 just added.
-                    let padding = ui.spacing().button_padding;
-                    ui.spacing_mut().button_padding.x = 0.0;
-                    let entry = egui::Button::new(egui::RichText::new(label).font(theme::ui_font(12.5)).color(color)).frame(false);
-                    let a11y = ui.add(entry).on_hover_text(app.ui.language.tr("Check Accessibility"));
-                    ui.spacing_mut().button_padding = padding;
-                    if a11y.clicked() {
-                        app.open_dialog("accessibility", json!({}));
+
+                    // The optional groups give way before the zoom cluster and the permanent end
+                    // entry. Keep enough room for the first figure, so a 640 px bar still shows
+                    // Sum after the customization entry took its pixels.
+                    let want_view = app.ui.status_item(StatusItem::ViewSwitch);
+                    let want_a11y = app.ui.status_item(StatusItem::Accessibility);
+                    let (a11y_label, issues) = if want_a11y { accessibility_status(app) } else { (String::new(), 0) };
+                    let a11y_width =
+                        if want_a11y { ui.painter().layout_no_wrap(a11y_label.clone(), theme::ui_font(12.5), t.text_dim).size().x } else { 0.0 };
+                    let mut optional_width = 0.0;
+                    if want_view {
+                        optional_width += 16.0 + 3.0 * 26.0 + 2.0 * 6.0;
                     }
+                    if want_a11y {
+                        optional_width += 16.0 + a11y_width;
+                    }
+                    let figure_room = if app.ui.status_stats().iter().any(|on| *on) { 128.0 } else { 0.0 };
+                    let show_optional = ui.available_width() >= optional_width + figure_room;
+
+                    if show_optional && want_view {
+                        ui.add_space(16.0);
+                        for (n, (icon, tip, mode, cmd)) in [
+                            (Icon::PageBreak, "Page Break Preview", "pageBreakPreview", "view.pageBreakPreview"),
+                            (Icon::PageLayout, "Page Layout", "pageLayout", "view.pageLayout"),
+                            (Icon::Normal, "Normal", "normal", "view.normal"),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            if n > 0 {
+                                ui.add_space(6.0);
+                            }
+                            let (r, resp) = ui.allocate_exact_size(vec2(26.0, 20.0), Sense::click());
+                            let cur = app.session.active().and_then(|d| d.wb.active().map(|s| s.view.as_str())).unwrap_or("normal");
+                            if cur == mode {
+                                ui.painter().rect_filled(r, 3.0, t.pressed);
+                            } else if resp.hovered() {
+                                ui.painter().rect_filled(r, 3.0, t.hover);
+                            }
+                            icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(14.0, 14.0)), icon, t.text_dim);
+                            if resp.on_hover_text(crate::widgets::tr(ui, tip)).clicked() {
+                                app.run_or_alert(cmd, json!({}));
+                            }
+                        }
+                    }
+                    if show_optional && want_a11y {
+                        ui.add_space(16.0);
+                        // Accessibility: the issue count, opening the same Check Accessibility
+                        // dialog the Review tab does (Excel shows this entry in its status bar too).
+                        // The count is a hint, not an error: red belongs to things that block a save.
+                        let color = if issues == 0 { t.text_dim } else { t.text };
+                        // A framed-off button would add its padding inside the gap; the entry sits
+                        // on the text's own width so the space before the figures is the 16 added.
+                        let padding = ui.spacing().button_padding;
+                        ui.spacing_mut().button_padding.x = 0.0;
+                        let entry = egui::Button::new(egui::RichText::new(a11y_label).font(theme::ui_font(12.5)).color(color)).frame(false);
+                        let a11y = ui.add(entry).on_hover_text(app.ui.language.tr("Check Accessibility"));
+                        ui.spacing_mut().button_padding = padding;
+                        if a11y.clicked() {
+                            app.open_dialog("accessibility", json!({}));
+                        }
+                    }
+
                     ui.add_space(16.0);
+                    let mut stats_pointer: Option<egui::Pos2> = None;
                     // Average / Count / Sum, from the per-revision cache: the walk covers every
                     // selected cell (see `selection_stats`).
                     if let Some(st) = selection_stats(app, ui.ctx())
@@ -634,7 +1026,7 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                         };
                         // Which figures show is the user's choice, as in Excel and WPS: the
                         // defaults are Excel's, and a right-click on the figures opens the menu.
-                        let choice = app.status_stats;
+                        let choice = app.ui.status_stats();
                         let mut parts: Vec<String> = Vec::new();
                         if choice[0] && st.numeric > 0 {
                             parts.push(crate::widgets::tr(ui, "Sum: {}").replace("{}", &fmt(st.sum)));
@@ -656,44 +1048,43 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                         if choice[5] && st.numeric > 0 {
                             parts.push(crate::widgets::tr(ui, "Max: {}").replace("{}", &fmt(st.max)));
                         }
+                        // The figures never buy their room from the zoom cluster: only the
+                        // ones that fit in what the cluster has left are painted, and the last
+                        // optional figure is the first to go. Sum stays longest.
+                        let figure_font = theme::ui_font(12.5);
+                        let widths: Vec<f32> =
+                            parts.iter().map(|p| ui.painter().layout_no_wrap(p.clone(), figure_font.clone(), t.text_dim).size().x).collect();
+                        let keep = figures_that_fit(&widths, 10.0, (ui.available_width() - 6.0).max(0.0));
                         // The press target is the box the figures actually occupy, taken from
                         // their responses rather than from the cursor: the cluster is laid out
                         // right to left, and a cursor pair would have to be reversed to mean a
-                        // rect. Widened by half the gap, so the spaces are part of the target
-                        // (and the chooser opens from anywhere on the figures).
+                        // rect. Widened by half the gap, so the spaces are part of the target.
                         let mut figures: Option<egui::Rect> = None;
-                        for (n, p) in parts.iter().enumerate() {
+                        for (n, p) in parts.iter().take(keep).enumerate() {
                             if n > 0 {
                                 ui.add_space(10.0);
                             }
-                            let drawn = ui.label(egui::RichText::new(p).font(theme::ui_font(12.5)).color(t.text_dim));
+                            let drawn = ui.label(egui::RichText::new(p).font(figure_font.clone()).color(t.text_dim));
                             figures = Some(figures.map_or(drawn.rect, |r: egui::Rect| r.union(drawn.rect)));
                         }
                         if let Some(rect) = figures {
                             let target = rect.expand2(vec2(5.0, 2.0));
                             let resp = ui.interact(target, ui.scope_id().with("status_stats"), egui::Sense::click());
-                            resp.context_menu(|ui| {
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                const NAMES: &[&str] = &["Sum", "Average", "Count", "Numerical Count", "Min", "Max"];
-                                let rows: Vec<crate::widgets::MenuRow> = NAMES
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, name)| {
-                                        crate::widgets::MenuRow::checked(
-                                            crate::widgets::tr(ui, name),
-                                            name,
-                                            app.status_stats.get(i).copied().unwrap_or(false),
-                                        )
-                                    })
-                                    .collect();
-                                if let Some(i) = crate::widgets::menu_list(ui, &rows, None, 150.0)
-                                    && let Some(on) = app.status_stats.get_mut(i)
-                                {
-                                    *on = !*on;
-                                }
-                            });
+                            if resp.secondary_clicked() {
+                                stats_pointer = Some(
+                                    resp.interact_pointer_pos()
+                                        .or_else(|| ui.ctx().pointer_interact_pos())
+                                        .or_else(|| ui.ctx().pointer_latest_pos())
+                                        .unwrap_or(rect.center()),
+                                );
+                            }
                         }
                     }
+                    // Read the real key event, and only when the end entry owns focus: from the
+                    // grid the same Shift+F10/Menu stays with the grid's cell menu, because the grid
+                    // runs after the status bar and sees that another widget has focus.
+                    let keyboard_open = customize.has_focus() && context_menu_key_pressed(ui);
+                    status_menu_for(ui, app, &customize, keyboard_open, stats_pointer);
                 });
             });
         },
@@ -985,6 +1376,37 @@ fn group_after_click(group: &mut Vec<usize>, i: usize, anchor: usize, mods: egui
         *group = (lo..=hi).collect();
     } else {
         group.clear();
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::{ACTIVE_TAB_RULE, GROUP_TAB_RULE, figures_that_fit, reveal_side, tab_rule_width};
+    use egui::{Rect, pos2};
+
+    #[test]
+    fn the_active_and_grouped_tabs_take_two_weights_of_one_rule() {
+        assert_eq!(tab_rule_width(true, true), Some(ACTIVE_TAB_RULE), "the active tab keeps the full rule");
+        assert_eq!(tab_rule_width(false, true), Some(GROUP_TAB_RULE), "a group member gets the hairline");
+        assert_eq!(tab_rule_width(false, false), None, "an unselected tab has no rule");
+    }
+
+    #[test]
+    fn the_reveal_affordance_points_at_the_hidden_edge() {
+        let view = Rect::from_min_max(pos2(100.0, 0.0), pos2(300.0, 30.0));
+        let at = |a: f32, b: f32| Rect::from_min_max(pos2(a, 0.0), pos2(b, 30.0));
+        assert_eq!(reveal_side(Some(at(40.0, 90.0)), view), Some(true), "the tab is behind the left edge");
+        assert_eq!(reveal_side(Some(at(310.0, 360.0)), view), Some(false), "the tab is behind the right edge");
+        assert_eq!(reveal_side(Some(at(150.0, 200.0)), view), None, "a visible tab needs no affordance");
+        assert_eq!(reveal_side(None, view), None);
+    }
+
+    #[test]
+    fn status_figures_fit_the_room_the_zoom_cluster_leaves() {
+        assert_eq!(figures_that_fit(&[40.0, 40.0, 40.0], 10.0, 100.0), 2, "the third figure would not fit");
+        assert_eq!(figures_that_fit(&[40.0], 10.0, 100.0), 1);
+        assert_eq!(figures_that_fit(&[140.0], 10.0, 100.0), 0, "a figure wider than the room is dropped");
+        assert_eq!(figures_that_fit(&[], 10.0, 100.0), 0);
     }
 }
 

@@ -607,7 +607,12 @@ pub fn write_sheet_progress(
                     let _ = write!(s, " location=\"{}\"", esc_attr(l));
                 }
             } else {
-                let _ = write!(s, " location=\"{}\" display=\"{}\"", esc_attr(t.trim_start_matches('#')), esc_attr(t.trim_start_matches('#')));
+                let _ = write!(s, " location=\"{}\"", esc_attr(t.trim_start_matches('#')));
+            }
+            // The file's own display words, kept apart from the cell text and the target. Absent
+            // stays absent (Excel shows the cell text); nothing is invented from the location.
+            if let Some(d) = &h.display {
+                let _ = write!(s, " display=\"{}\"", esc_attr(d));
             }
             if let Some(tt) = &h.tooltip {
                 let _ = write!(s, " tooltip=\"{}\"", esc_attr(tt));
@@ -1291,11 +1296,15 @@ struct BandRun {
 /// Builds one window of a sheet's rows: the `<row>` elements into `xml` and the flags the workbook
 /// assembly reads back. It touches no [`Out`], which is what lets a window be built on a worker
 /// thread.
+/// The rich-text map of a sheet without one (or of a missing sheet): shared, never written through.
+static EMPTY_RICH_TEXTS: std::collections::BTreeMap<CellRef, std::sync::Arc<[cella_model::RichRun]>> = std::collections::BTreeMap::new();
+
 struct RowBuilder<'a> {
     wb: &'a Workbook,
     si: usize,
     styles: StyleIds,
     sst: &'a Sst,
+    rich: &'a std::collections::BTreeMap<CellRef, std::sync::Arc<[cella_model::RichRun]>>,
     xml: String,
     flags: RowFlags,
     /// The band columns of the row being written, ascending, overlaps already resolved (the newest
@@ -1308,7 +1317,18 @@ struct RowBuilder<'a> {
 
 impl<'a> RowBuilder<'a> {
     fn new(wb: &'a Workbook, si: usize, styles: StyleIds, sst: &'a Sst) -> RowBuilder<'a> {
-        RowBuilder { wb, si, styles, sst, xml: String::new(), flags: RowFlags::default(), band_runs: Vec::new(), band_at: 0, band_row: 0 }
+        RowBuilder {
+            wb,
+            si,
+            styles,
+            sst,
+            rich: wb.sheet(si).map_or(&EMPTY_RICH_TEXTS, |s| &s.rich_texts),
+            xml: String::new(),
+            flags: RowFlags::default(),
+            band_runs: Vec::new(),
+            band_at: 0,
+            band_row: 0,
+        }
     }
 }
 
@@ -1321,7 +1341,7 @@ impl RowBuilder<'_> {
             let f = cell?.formula.as_ref()?;
             (f.array.is_none() && crate::array_formula::needs_array(self.wb, self.si, at, f)).then_some(RangeRef::cell(at))
         });
-        write_cell(&mut self.xml, self.styles, self.sst, at, cell, a, array.as_ref(), &mut self.flags)
+        write_cell(&mut self.xml, self.styles, self.sst, at, cell, a, self.rich.get(&at).map(|v| &**v), array.as_ref(), &mut self.flags)
     }
 
     /// The band columns of `row`, ascending and merged: the file has no range style, so the
@@ -1723,6 +1743,18 @@ fn push_num(s: &mut String, n: f64) {
         s.push_str(&replaced);
     }
 }
+/// Whether `runs` still spells `text` exactly, segment by segment (no allocation).
+fn rich_matches(runs: &[cella_model::RichRun], text: &str) -> bool {
+    let mut rest = text;
+    for run in runs {
+        if !rest.starts_with(run.text.as_str()) {
+            return false;
+        }
+        rest = &rest[run.text.len()..];
+    }
+    rest.is_empty()
+}
+
 fn write_cell(
     s: &mut String,
     styles: StyleIds,
@@ -1730,6 +1762,7 @@ fn write_cell(
     c: CellRef,
     cell: Option<&Cell>,
     a: &Additions<'_>,
+    rich: Option<&[cella_model::RichRun]>,
     dynamic: Option<&RangeRef>,
     flags: &mut RowFlags,
 ) -> Result<(), IoError> {
@@ -1816,6 +1849,18 @@ fn write_cell(
             s.push_str("</v></c>");
         }
         Value::Text(t) => {
+            // A cell carrying rich runs is written as an inline string with its segments: inline
+            // (not the shared table) because the table is keyed by plain text alone, and two
+            // cells with the same words under different segments must never share an entry. The
+            // runs are trusted only while they still spell the cell's text: editing the cell
+            // (through `set_cell`, which also drops the entry) or any other path that changed
+            // the value falls back to the plain shared string below.
+            if let Some(runs) = rich.filter(|runs| rich_matches(runs, t)) {
+                s.push_str(" t=\"inlineStr\"><is>");
+                crate::xml::push_rich_runs(s, runs);
+                s.push_str("</is></c>");
+                return Ok(());
+            }
             // The pre-pass counted this string and gave it its id; a miss here would be a writer
             // bug, and writing a reference the table does not hold would make the file invalid.
             let i = sst.id(t).ok_or_else(|| IoError::Format("a worksheet text cell is missing from the shared string table".into()))?;

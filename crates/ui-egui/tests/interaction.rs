@@ -530,16 +530,16 @@ fn name_manager_new_and_edit_open_the_name_dialog_and_come_back() {
 }
 
 #[test]
-fn recommended_charts_dialog_inserts_the_chosen_chart() {
-    // #215: Recommended Charts opens a dialog of chart types for the data instead of inserting a
-    // column chart straight away; OK inserts the one picked.
+fn insert_chart_dialog_inserts_the_chosen_chart() {
+    // The Charts ribbon button opens the Insert Chart dialog of chart types for the data
+    // instead of inserting a chart straight away; OK inserts the one picked.
     let mut s = blank();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Fruit", "Sales"], ["Apples", 5], ["Pears", 3], ["Plums", 2]]})).unwrap();
     s.execute("selection.set", json!({"range": "A1:B4"})).unwrap();
     let mut h = harness(s);
-    h.state_mut().open_dialog("recommendedCharts", json!({}));
+    h.state_mut().open_dialog("insertChart", json!({"tab": "All Charts"}));
     h.run_steps(4);
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("recommendedCharts"));
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("insertChart"));
     h.get_by_label("Pie").click();
     h.run_steps(2);
     key(&mut h, Key::Enter, Modifiers::NONE);
@@ -549,23 +549,22 @@ fn recommended_charts_dialog_inserts_the_chosen_chart() {
     assert_eq!(kinds, [cella_engine::model::ChartKind::Pie]);
     assert!(h.state().selected_chart.is_some(), "the new chart is selected");
 
-    // Without numbers there is nothing to recommend: a message, no dialog.
+    // The All Charts list is static: the dialog still opens without numbers.
     h.state_mut().session.run("selection.set", json!({"range": "A1:A4"})).unwrap();
-    h.state_mut().open_dialog("recommendedCharts", json!({}));
-    assert!(h.state().dialog.is_none());
-    assert!(h.state().message.is_some());
+    h.state_mut().open_dialog("insertChart", json!({"tab": "All Charts"}));
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("insertChart"));
 }
 
 #[test]
-fn recommended_charts_command_without_a_type_opens_the_dialog() {
-    // #1399: the ribbon button and the NR keytip ran the command directly and inserted the first
-    // recommendation (a scatter plot) instead of showing the chart picker.
+fn insert_chart_command_without_a_type_opens_the_dialog() {
+    // The ribbon Charts button must show the chart picker instead of inserting a chart
+    // straight away.
     let mut s = blank();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Fruit", "Sales"], ["Apples", 5], ["Pears", 3], ["Plums", 2]]})).unwrap();
     s.execute("selection.set", json!({"range": "A1:B4"})).unwrap();
     let mut h = harness(s);
-    h.state_mut().run_or_alert("insert.recommendedCharts", json!({}));
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("recommendedCharts"));
+    h.state_mut().run_or_alert("insert.chart", json!({"tab": "All Charts"}));
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("insertChart"));
     assert!(h.state().session.active().unwrap().wb.active().unwrap().charts.is_empty(), "no chart is inserted before one is picked");
 }
 

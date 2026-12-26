@@ -19,7 +19,14 @@ pub(crate) fn read_hyperlinks(cx: &mut Ctx<'_>, name: &str, e: &El, rels: &[Rel]
         if target.is_empty() {
             continue;
         }
-        let link = Hyperlink { target, tooltip: h.attr("tooltip").map(str::to_string), external };
+        let link = Hyperlink {
+            target,
+            tooltip: h.attr("tooltip").map(str::to_string),
+            // The file's own display words, kept apart from the cell text and the target; nothing
+            // is invented when the attribute is absent (older writers put the location there).
+            display: h.attr("display").map(str::to_string),
+            external,
+        };
         for c in range.iter() {
             if cells >= MAX_HYPERLINK_CELLS {
                 cx.warn(format!("sheet \"{name}\": hyperlinks past the first {MAX_HYPERLINK_CELLS} cells were dropped"));

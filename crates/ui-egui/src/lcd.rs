@@ -368,6 +368,14 @@ impl LcdText {
             if !(0x20..=0x7E).contains(&c) {
                 return None;
             }
+            // A ligature (`ff` in a UUID, `fi` in a word): epaint pads the cluster to one
+            // glyph per character with a zero-advance continuation glyph that carries no
+            // texture, so the count above still matches. Drawing that continuation as a
+            // second `f` (from this table) leaves a gap after the ligature glyph and puts
+            // the next glyph on top of it. The engine shapes the ligature as one glyph.
+            if glyph.uv_rect.is_nothing() && glyph.advance_width <= 0.0 {
+                return None;
+            }
             let id = *table.get((c - 0x20) as usize)?;
             glyphs.push(crate::text::PenGlyph { id, advance: glyph.advance_width, x: 0.0, y: 0.0 });
         }
@@ -1056,5 +1064,92 @@ mod tests {
         assert!(set_strength(-1.0));
         assert!(strength().abs() < f32::EPSILON, "-1 clamps to 0");
         set_strength(old);
+    }
+
+    /// The probe context the ASCII tests above use: Ubuntu Light bound as `probe`.
+    #[cfg(test)]
+    fn probe_context() -> egui::Context {
+        let ctx = egui::Context::default();
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data.insert("probe".to_owned(), std::sync::Arc::new(egui::FontData::from_static(epaint_default_fonts::UBUNTU_LIGHT)));
+        defs.families.insert(egui::FontFamily::Name("probe".into()), vec!["probe".to_owned()]);
+        ctx.set_fonts(defs);
+        let mut first = ctx.run_ui(egui::RawInput::default(), |_| {});
+        first.textures_delta.clear();
+        ctx
+    }
+
+    /// A ligature (`ff` in a UUID) must not take the per-character ASCII fast path. epaint
+    /// pads the cluster with a zero-advance continuation glyph, which the fast path used to
+    /// draw as a second `f`: a gap after the first `f`, and the next glyph on top of the
+    /// second. The continuation is manufactured here, so the rejection does not depend on
+    /// whether this face forms `ff`.
+    #[test]
+    fn lcd_ascii_fast_path_rejects_ligature_continuation_glyphs() {
+        let ctx = probe_context();
+        let engine = GridText::new();
+        let lcd = LcdText::new();
+        let font = FontId::new(14.0, egui::FontFamily::Name("probe".into()));
+        let mut state = lcd.lock();
+        // Positive control: ordinary hex text (single `f`s, no ligature pair) still qualifies.
+        let clean = probe_galley(&ctx, &font, "3f8a1c9e");
+        assert!(
+            lcd.ascii_line(&mut state, &ctx, &engine, &font, "3f8a1c9e", Direction::Auto, &clean).is_some(),
+            "hex text without a ligature pair keeps the fast path"
+        );
+        // The same line with the second glyph turned into a ligature continuation: the first
+        // glyph carries the whole cluster advance, the continuation is textureless and
+        // zero-width, exactly as epaint emits for `ff`.
+        let text = "3f8a1cff";
+        let mut galley = (*probe_galley(&ctx, &font, text)).clone();
+        {
+            let row = std::sync::Arc::make_mut(&mut galley.rows.first_mut().expect("one row").row);
+            let second = row.glyphs.get_mut(1).expect("a second glyph");
+            let advance = second.advance_width;
+            second.uv_rect = Default::default();
+            second.advance_width = 0.0;
+            row.glyphs.first_mut().expect("a first glyph").advance_width += advance;
+        }
+        assert!(
+            lcd.ascii_line(&mut state, &ctx, &engine, &font, text, Direction::Auto, &galley).is_none(),
+            "a ligature continuation must fall back to the shaped glyphs, not draw a second f"
+        );
+    }
+
+    /// A UUID-shaped line drawn through the atlas advances at every glyph: no glyph is
+    /// drawn on top of its neighbour. The `ff` pair is the case the ASCII fast path got
+    /// wrong (see the test above); when this face forms no ligature the line is ordinary
+    /// text and the same assertion holds for the ordinary reason.
+    #[test]
+    fn lcd_ascii_uuid_line_advances_without_overlap() {
+        let ctx = probe_context();
+        let engine = GridText::new();
+        let lcd = LcdText::new();
+        let font = FontId::new(14.0, egui::FontFamily::Name("probe".into()));
+        let text = "3f8a1cff-4b2d-4f6a-8c1e-5f70a9b3d5c8";
+        let mesh = lcd
+            .line_mesh(
+                &ctx,
+                1.0,
+                egui::Rect::EVERYTHING,
+                &engine,
+                &font,
+                text,
+                Direction::Auto,
+                Pos2::ZERO,
+                11.0,
+                Color32::BLACK,
+                Color32::WHITE,
+                Synthesis::NONE,
+                &probe_galley(&ctx, &font, text),
+            )
+            .expect("a UUID line draws through the atlas");
+        // One quad (four vertices, left-top first) per drawn glyph, in pen order.
+        let lefts: Vec<f32> = mesh.vertices.chunks(4).map(|quad| quad.first().map_or(0.0, |v| v.pos.x)).collect();
+        assert!(lefts.len() >= 10, "one quad per glyph, got {}", lefts.len());
+        for pair in lefts.windows(2) {
+            let step = pair[1] - pair[0];
+            assert!(step >= 2.0, "glyphs overlap or stall along {text:?}: lefts {lefts:?}");
+        }
     }
 }

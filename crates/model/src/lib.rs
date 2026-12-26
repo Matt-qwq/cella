@@ -41,7 +41,9 @@ pub use preserved::{Preserved, PreservedPart, PreservedRel, PreservedSheet, Pres
 pub use query::{
     HttpFormat, MAX_NAME, MAX_STEPS, Query, QueryAggregate, QueryColumnType, QueryFilterOp, QueryLoad, QuerySource, QueryStep, query_name_is_free,
 };
-pub use sheet::{DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, LineIndex, Sheet, SheetKind, SheetViewMode, StyleBand, Visibility, points_to_chars};
+pub use sheet::{
+    DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, ExternalCellCache, LineIndex, Sheet, SheetKind, SheetViewMode, StyleBand, Visibility, points_to_chars,
+};
 pub use slicer::{DEFAULT_SLICER_STYLE, PivotSlicer, PivotTimeline, SLICER_STYLES, SlicerItem, SlicerSort, SlicerValue, TimeUnit, TimelineRange};
 pub use store::{
     BAND, BandBatch, CellStore, Compacted, FoldAcc, FoldMode, Packed, PageCacheStats, SpillOptions, StoreMemory, btree_index_bytes, hash_index_bytes,
@@ -50,7 +52,10 @@ pub use style::{
     Alignment, BorderLine, BorderStyle, Borders, Color, Fill, Font, HAlign, NumFmt, PatternType, ReadingOrder, Style, StyleId, StyleTable, Theme,
     Underline, VAlign, VertAlign,
 };
-pub use workbook::{CalcMode, CalcSettings, DefinedName, DocProps, PhoneticProps, PhoneticRun, PhoneticString, ShowObjects, Workbook, WorkbookView};
+pub use workbook::{
+    CalcMode, CalcSettings, DefinedName, DocProps, ExternalBook, ExternalSheet, PhoneticProps, PhoneticRun, PhoneticString, ShowObjects, Workbook,
+    WorkbookView,
+};
 
 /// Font used for new workbooks. Only a name: renderers substitute an available open font
 /// (e.g. the metric-compatible Carlito) when it isn't installed.

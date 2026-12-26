@@ -130,6 +130,44 @@ fn error_literal(src: &str, chars: &[(usize, char)], i: usize, start: usize, out
     Ok(end)
 }
 
+/// The unquoted external sheet prefix `[1]SrcSheet!` (the simple OOXML spelling): only
+/// `[` digits `]` simple-name `!` counts as a sheet token. Anything else (`[Book.xlsx]…`,
+/// `[1]` alone, a structured reference's bracket) returns `None` and lexes exactly as before.
+fn external_sheet_ref(
+    src: &str,
+    chars: &[(usize, char)],
+    i: usize,
+    start: usize,
+    locale: crate::FormulaLocale,
+    array_depth: usize,
+    out: &mut Vec<Token>,
+) -> Option<usize> {
+    let ch = |index| char_at(chars, index);
+    let mut j = i + 1;
+    let dstart = j;
+    while ch(j).is_some_and(|c| c.is_ascii_digit()) {
+        j += 1;
+    }
+    if j == dstart || ch(j) != Some(']') {
+        return None;
+    }
+    let digits: String = chars.get(dstart..j).map(|s| s.iter().map(|c| c.1).collect()).unwrap_or_default();
+    if digits.parse::<u32>().ok().is_none_or(|b| b == 0) {
+        return None;
+    }
+    j += 1;
+    let nstart = j;
+    while ch(j).is_some_and(|c| is_word_char(c) && !(array_depth > 0 && c == locale.array_column_separator())) {
+        j += 1;
+    }
+    if j == nstart || ch(j) != Some('!') {
+        return None;
+    }
+    let name: String = chars.get(nstart..j).map(|s| s.iter().map(|c| c.1).collect()).unwrap_or_default();
+    emit(src, chars, out, Tok::Sheet(format!("[{digits}]{name}"), None), start, j + 1);
+    Some(j + 1)
+}
+
 fn structured_ref(src: &str, chars: &[(usize, char)], i: usize, start: usize, out: &mut Vec<Token>) -> Result<usize, LexError> {
     let mut depth = 0;
     let mut j = i;
@@ -296,7 +334,10 @@ pub fn tokenize_locale(src: &str, locale: crate::FormulaLocale) -> Result<Vec<To
                 i = error_literal(src, &chars, i, start, &mut out)?;
             }
             '[' => {
-                i = structured_ref(src, &chars, i, start, &mut out)?;
+                i = match external_sheet_ref(src, &chars, i, start, locale, array_depth, &mut out) {
+                    Some(j) => j,
+                    None => structured_ref(src, &chars, i, start, &mut out)?,
+                };
             }
             '.' if ch(i + 1) == Some(':') => {
                 // Trim reference `A1.:E10` / `A1.:.E10` (the word before stopped at the dot).

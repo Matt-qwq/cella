@@ -5,9 +5,11 @@
 //! - `engine.commands {search?}` — every command with enablement and params docs
 //! - `document.inspect`, `sheet.read {range?}`, `cell.get {cell?}` — read state
 //! - `ui.inspect` — UI state (ribbon tab, editor, dialog, grid geometry, perf)
+//! - `ui.widgets {filter?}` — previous pass's widgets (id, role, label, enabled, rect, viewport,
+//!   layer); read-only, so a client can aim a real `ui.click` by label. See `widget_list`.
 //! - `ui.click {x, y, button?, count?, shift?, cmd?, alt?}`, `ui.drag {x, y, toX, toY}`,
 //!   `ui.move {x, y}` — real pointer input in window points
-//! - `ui.cell.click {cell}`, `ui.cell.drag {from, to}` — pointer input on a cell's centre
+//! - `ui.cell.click {cell}`, `ui.cell.drag {from, to}` — pointer input on a cell's centre, or on the centre of its visible part when the centre is out of view (refused when no part of the cell is visible; never scrolls)
 //! - `ui.key {key, shift?, cmd?, alt?, ctrl?}`, `ui.text {text}` — keyboard input
 //! - `ui.ribbon {tab}`, `ui.dialog {name}`, `ui.dialog.set {field, value}`,
 //!   `ui.dialog.confirm`, `ui.dialog.cancel`, `ui.message.dismiss`
@@ -90,9 +92,52 @@ fn wrap(r: Result<Json, String>) -> Outcome {
     }
 }
 
+/// Command ids the control channel refuses when their dialog-only parameter is missing, instead
+/// of letting `app.run` queue a UI dialog and the GUI open it. Mirrors `Session::execute_headless`:
+/// a programmatic call (engine.execute, command, a direct command alias) has no one to answer a
+/// dialog. `clear` on validation is a real edit and stays allowed without a type; `ui.menu.invoke`
+/// is the menu path and is not checked here (it keeps opening the dialog).
+fn refuse_dialog_only_control(id: &str, params: &Json) -> Result<(), String> {
+    match id {
+        "data.dropdownList" => {
+            let source = params.get("source").and_then(Json::as_str).map(str::trim).filter(|s| !s.is_empty());
+            if source.is_none() {
+                return Err("missing `source`: programmatic calls never open dialogs".into());
+            }
+        }
+        "data.validation" => {
+            let clearing = params.get("clear").and_then(Json::as_bool).unwrap_or(false);
+            let kind = params.get("type").and_then(Json::as_str).map(str::trim).filter(|s| !s.is_empty());
+            if !clearing && kind.is_none() {
+                return Err("missing `type`: programmatic calls never open dialogs".into());
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Runs a command for an agent. Commands that move the selection scroll the active cell into
-/// view, as the Go To dialog, the Name Box and the arrow keys do.
-fn run(app: &mut SheetApp, id: &str, params: Json) -> Result<Json, String> {
+/// view, as the Go To dialog, the Name Box and the arrow keys do. `programmatic` marks the
+/// control entry points (engine.execute / command / direct command alias); `ui.menu.invoke` is
+/// the menu path and keeps its dialog behaviour.
+fn run(app: &mut SheetApp, id: &str, params: Json, programmatic: bool) -> Result<Json, String> {
+    if programmatic {
+        refuse_dialog_only_control(id, &params)?;
+    }
+    // Programmatic calls never open dialogs: the Sort Warning ask the interface adds to a
+    // sort is forced off here (present-but-false, so the interface does not add it back),
+    // and the sort runs on exactly the range/selection the caller named. `ui.menu.invoke`
+    // keeps the ask, like every other dialog behaviour on that path.
+    let params = if programmatic && matches!(id, "data.sortAscending" | "data.sortDescending" | "data.sort") {
+        let mut p = params;
+        if let Some(obj) = p.as_object_mut() {
+            obj.insert("warnPartial".into(), json!(false));
+        }
+        p
+    } else {
+        params
+    };
     let r = app.run(id, params);
     if r.is_ok() && matches!(id, "edit.goTo" | "edit.goToSpecial" | "selection.set" | "selection.move") {
         app.grid.ensure_visible = true;
@@ -105,6 +150,7 @@ pub fn inspect(app: &SheetApp, ctx: &egui::Context) -> Json {
     let v = app.view();
     json!({
         "ui": serde_json::to_value(&app.ui).unwrap_or_default(),
+        "focus_crosshair": app.focus_crosshair,
         "window": [r.width(), r.height()],
         "grid": app.grid.cells_rect.map(|c| json!([c.left(), c.top(), c.width(), c.height()])),
         "scroll": [v.scroll.x, v.scroll.y],
@@ -137,6 +183,142 @@ pub fn inspect(app: &SheetApp, ctx: &egui::Context) -> Json {
     })
 }
 
+/// Most widgets one `ui.widgets` reply returns. Every match is still counted in `total`.
+const MAX_WIDGETS_RETURNED: usize = 2_000;
+/// Longest filter needle used for matching, in characters; longer filters are cut, never fatal.
+const MAX_WIDGET_FILTER_CHARS: usize = 256;
+/// Longest label copied into a reply, in characters.
+const MAX_WIDGET_LABEL_CHARS: usize = 512;
+
+fn truncated_chars(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
+/// `ui.widgets`: the interactive widgets of the previous completed pass, so a client can find a
+/// control by label and click its centre with a real pointer event (`ui.click`).
+///
+/// egui 0.38 has no `Context::widgets()`; the previous pass's `WidgetRects` are reachable through
+/// the public `Context::viewport`/`viewport_for` (each `ViewportState` exposes `prev_pass`), and
+/// every layer is enumerated — popup layers (menus, combo-box popups, dialogs drawn as windows in
+/// the main viewport) included. Each widget's `WidgetRect` carries its rect (window points: the
+/// same space `ui.click` events use, for the root viewport), its layer, its enabled and visible
+/// flags and its sense. Role and label come from `WidgetRects::info`, which egui only fills in
+/// debug builds (with `show_interactive_widgets`) or for widgets the user just interacted with —
+/// in a release build `role`/`label` are therefore `null` for most widgets and `note` says so
+/// instead of guessing. A widget with no usable rect keeps its entry with `rect: null` and a
+/// `note`, never a silent drop. Separate OS windows are covered by name: the current and root
+/// viewports, one viewport per engine window (`crate::window_viewport`), and the SQL window's
+/// viewport. A viewport the previous pass never painted (never opened, or embedded by the shell
+/// instead of given an OS window) is listed under `viewports` with a `note` and zero widgets;
+/// querying it creates an empty egui viewport state, which changes nothing on screen. Rects of
+/// non-root viewports are in that window's own points — `ui.click` drives the root window only.
+fn widget_list(app: &SheetApp, ctx: &egui::Context, filter: Option<&str>) -> Json {
+    let needle = filter.map(|f| truncated_chars(f, MAX_WIDGET_FILTER_CHARS).to_lowercase());
+    let matches = |label: Option<&str>, id: &str| -> bool {
+        let Some(q) = &needle else { return true };
+        label.is_some_and(|l| truncated_chars(l, MAX_WIDGET_LABEL_CHARS).to_lowercase().contains(q.as_str()))
+            || id.to_lowercase().contains(q.as_str())
+    };
+    let mut viewport_ids = vec![ctx.viewport_id(), egui::ViewportId::ROOT];
+    for (_, w) in app.session.windows() {
+        viewport_ids.push(crate::window_viewport(w.id));
+    }
+    viewport_ids.push(crate::dialogs::sql_window::sql_viewport_id());
+    let mut seen_viewports = std::collections::HashSet::new();
+    viewport_ids.retain(|v| seen_viewports.insert(*v));
+
+    let mut out: Vec<Json> = Vec::new();
+    let mut total = 0usize;
+    let mut viewport_reports = Vec::new();
+    for vp in &viewport_ids {
+        let vp_name = format!("{vp:?}");
+        let rows = ctx.viewport_for(*vp, |state| {
+            let mut rows = Vec::new();
+            let mut seen_ids = std::collections::HashSet::new();
+            for pass_widgets in [&state.prev_pass.widgets, &state.this_pass.widgets] {
+                let mut layers: Vec<_> = pass_widgets.layers().collect();
+                layers.sort_by_key(|(layer_id, _)| format!("{layer_id:?}"));
+                for (layer_id, rects) in layers {
+                    for w in rects {
+                        if !seen_ids.insert(w.id) {
+                            continue;
+                        }
+                        let info = pass_widgets.info(w.id);
+                        // Containers (every `Ui`) register a rect too; a control is what senses
+                        // interaction, plus label-only widgets egui recorded info for.
+                        if !w.sense.interactive() && info.is_none() {
+                            continue;
+                        }
+                        let rect = if w.rect.is_finite() && w.rect.is_positive() {
+                            Some(json!([w.rect.left(), w.rect.top(), w.rect.width(), w.rect.height()]))
+                        } else {
+                            None
+                        };
+                        let role = info.and_then(|i| match egui::role_description(i.role).as_str() {
+                            "" => None,
+                            name => Some(name.to_string()),
+                        });
+                        let note = if rect.is_none() {
+                            Some("no usable rect in the previous completed pass")
+                        } else if !w.visible {
+                            Some("recorded as not visible in the previous completed pass")
+                        } else if info.is_none() {
+                            Some("egui recorded no role/label for this widget (release builds keep WidgetInfo only for interacted widgets)")
+                        } else {
+                            None
+                        };
+                        rows.push(json!({
+                            "id": w.id.value().to_string(),
+                            "role": role,
+                            "label": info.and_then(|i| i.label.as_ref()).map(|l| truncated_chars(l, MAX_WIDGET_LABEL_CHARS)),
+                            "enabled": w.enabled,
+                            "rect": rect,
+                            "viewport": vp_name.as_str(),
+                            "layer": format!("{layer_id:?}"),
+                            "note": note,
+                        }));
+                    }
+                }
+            }
+            rows
+        });
+        let recorded = rows.len();
+        let matched: Vec<Json> = rows
+            .into_iter()
+            .filter(|r| {
+                let label = r.get("label").and_then(Json::as_str);
+                let id = r.get("id").and_then(Json::as_str).unwrap_or("");
+                matches(label, id)
+            })
+            .collect();
+        let vp_matched = matched.len();
+        total = total.saturating_add(vp_matched);
+        for row in matched {
+            if out.len() < MAX_WIDGETS_RETURNED {
+                out.push(row);
+            }
+        }
+        viewport_reports.push(json!({
+            "id": vp_name.as_str(),
+            "widgets": vp_matched,
+            "note": if recorded == 0 {
+                Some("no widgets recorded for this viewport in the previous completed pass (never shown, or embedded by the shell instead of given its own OS window)")
+            } else {
+                None
+            },
+        }));
+    }
+    let returned = out.len();
+    json!({
+        "widgets": out,
+        "returned": returned,
+        "total": total,
+        "limit": MAX_WIDGETS_RETURNED,
+        "truncated": total > returned,
+        "viewports": viewport_reports,
+    })
+}
+
 fn key_from(name: &str) -> Option<egui::Key> {
     egui::Key::from_name(name).or(match name.to_ascii_lowercase().as_str() {
         "enter" | "return" => Some(egui::Key::Enter),
@@ -153,6 +335,7 @@ fn key_from(name: &str) -> Option<egui::Key> {
         "pagedown" => Some(egui::Key::PageDown),
         "home" => Some(egui::Key::Home),
         "end" => Some(egui::Key::End),
+        "menu" => Some(egui::Key::Menu),
         "f2" => Some(egui::Key::F2),
         "f4" => Some(egui::Key::F4),
         "f9" => Some(egui::Key::F9),
@@ -171,12 +354,24 @@ fn modifiers(p: &Json) -> egui::Modifiers {
     }
 }
 
-fn cell_center(app: &SheetApp, c: CellRef) -> Option<egui::Pos2> {
-    let d = app.session.active()?;
-    let sh = d.wb.active()?;
-    let rect = app.grid.rect?;
+/// The pointer point a `ui.cell.click`/`ui.cell.drag` endpoint lands on: the centre of
+/// the part of the cell that is actually visible. A cell straddling the viewport edge
+/// (its centre below the grid's bottom at 640x420@200%, say) is clicked on its visible
+/// sliver — the same point a real mouse click selects it from — instead of on its
+/// geometric centre outside the grid, where the grid's own hit test ignores the click
+/// (and the point can land on the sheet bar or scrollbar instead). No scrolling is
+/// triggered to make the cell visible; a cell with no visible part is refused. The
+/// grid's pixel hit test itself is unchanged.
+fn cell_click_point(app: &SheetApp, c: CellRef) -> Result<egui::Pos2, &'static str> {
+    let d = app.session.active().ok_or("no grid yet")?;
+    let sh = d.wb.active().ok_or("no grid yet")?;
+    let rect = app.grid.rect.ok_or("no grid yet")?;
     let geo = crate::grid::Geo::new(sh, rect, app.view().scroll);
-    Some(geo.screen_cell_rect(sh, c).center())
+    let visible = geo.screen_cell_rect(sh, c).intersect(geo.cells);
+    if !visible.is_finite() || visible.width() <= 0.0 || visible.height() <= 0.0 {
+        return Err("cell is not visible");
+    }
+    Ok(visible.center())
 }
 
 /// Most synthetic pointer events a control client may keep queued at once (the queue drains one batch per frame).
@@ -253,7 +448,10 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, mut p: Json
                 Some(params) if !params.is_null() => params,
                 _ => json!({}),
             };
-            wrap(run(app, &id, params))
+            // Programmatic calls never open dialogs: refuse the dialog-only command before the
+            // engine runs it (so nothing is journaled and no UI request is queued). The menu
+            // path `ui.menu.invoke` keeps the dialog behaviour.
+            wrap(run(app, &id, params, method != "ui.menu.invoke"))
         }
         "engine.commands" => {
             let mut v: Vec<Json> = app.session.commands().into_iter().map(|c| serde_json::to_value(c).unwrap_or_default()).collect();
@@ -262,6 +460,7 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, mut p: Json
                 ("ui.ribbonTab", "Ribbon Tab", ""),
                 ("view.collapseRibbon", "Collapse Ribbon", ""),
                 ("view.darkMode", "Dark Mode", ""),
+                ("view.focusCrosshair", "Focus Cell", "{on?: bool} (toggles without it) → {on}"),
                 ("view.theme", "Display Theme", ""),
                 ("options.autoComplete", "Enable AutoComplete for cell values", "{on?: bool} (toggles without it) → {on}"),
                 ("options.softText", "Smooth text rendering (no hinting)", "{on?: bool} (toggles without it) → {on}"),
@@ -293,6 +492,7 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, mut p: Json
         "engine.journal" => ok(json!(app.session.journal.iter().map(|(id, p)| json!({"command": id, "params": p})).collect::<Vec<_>>())),
         "document.inspect" | "sheet.read" | "cell.get" | "selection.stats" => wrap(app.session.run(method, p)),
         "ui.inspect" => ok(inspect(app, ctx)),
+        "ui.widgets" => ok(widget_list(app, ctx, str_param(&p, "filter"))),
         "ui.ribbon" => {
             app.ui.ribbon_tab = str_param(&p, "tab").unwrap_or("Home").to_string();
             app.ui.ribbon_collapsed = false;
@@ -335,9 +535,36 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, mut p: Json
             None => err("no dialog is open"),
         },
         "ui.dialog.confirm" => match app.dialog.take() {
-            Some(d) => match d.command {
+            Some(mut d) => match d.command {
                 Some(cmd) => {
-                    let params = crate::dialogs::build_params(&d);
+                    // The same submit path as the in-window OK: a pick in progress, a
+                    // switched document/worksheet or an invalid list Source (or an empty
+                    // one) keeps the dialog open and returns the translatable reason.
+                    let params = match d.submit_params(app) {
+                        Ok(params) => params,
+                        Err(e) => {
+                            app.dialog = Some(d);
+                            return err(crate::i18n::current(ctx).tr(e).to_string());
+                        }
+                    };
+                    // The Remove Duplicates dialog's command is the check: confirming it
+                    // here reports and keeps the dialog open with the result stored (the
+                    // form's armed confirm is the only dialog path that deletes). If the
+                    // command is already the removal (armed, then left open), it may run
+                    // only when that arm still matches the live document, worksheet,
+                    // revision and params — switching sheets behind the dialog voids it,
+                    // and this confirm then falls back to the check instead of deleting.
+                    let identity = crate::dialogs::current_validation_identity(app).unwrap_or_default();
+                    let fingerprint = crate::dialogs::show::duplicates_fingerprint(&params);
+                    let cmd = if d.name == "removeDuplicates"
+                        && cmd == "data.removeDuplicates"
+                        && !crate::dialogs::show::dup_delete_armed(&d, &fingerprint, &identity)
+                    {
+                        "data.checkDuplicates"
+                    } else {
+                        cmd
+                    };
+                    let is_dup_check = d.name == "removeDuplicates" && cmd == "data.checkDuplicates";
                     let r = app.run(cmd, params);
                     if let Ok(v) = &r
                         && matches!(cmd, "data.removeDuplicates" | "table.removeDuplicates")
@@ -346,6 +573,16 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, mut p: Json
                         app.toast = Some((crate::dialogs::show::duplicates_toast(ctx, v), crate::now_ms()));
                     }
                     if r.is_err() {
+                        app.dialog = Some(d);
+                    } else if is_dup_check {
+                        if let Ok(v) = &r {
+                            d.values.insert("__dupArm".into(), json!(false));
+                            d.values.insert("__dupCheckFor".into(), json!(fingerprint));
+                            d.values.insert("__dupCheckDoc".into(), json!(identity.0));
+                            d.values.insert("__dupCheckSheet".into(), json!(identity.1));
+                            d.values.insert("__dupCheckRev".into(), json!(identity.2));
+                            d.values.insert("__dupCheck".into(), v.clone());
+                        }
                         app.dialog = Some(d);
                     }
                     wrap(r)
@@ -435,7 +672,10 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, mut p: Json
         }
         "ui.cell.click" => {
             let Some(c) = str_param(&p, "cell").and_then(CellRef::parse) else { return err("missing `cell`") };
-            let Some(pos) = cell_center(app, c) else { return err("no grid yet") };
+            let pos = match cell_click_point(app, c) {
+                Ok(pos) => pos,
+                Err(e) => return err(e),
+            };
             let button = if str_param(&p, "button") == Some("right") { egui::PointerButton::Secondary } else { egui::PointerButton::Primary };
             let count = p.get("count").and_then(Json::as_u64).unwrap_or(1).min(u64::from(u32::MAX)) as u32;
             match push_click(app, pos, button, count, modifiers(&p)) {
@@ -447,7 +687,10 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, mut p: Json
             let (Some(a), Some(b)) = (str_param(&p, "from").and_then(CellRef::parse), str_param(&p, "to").and_then(CellRef::parse)) else {
                 return err("missing `from`/`to`");
             };
-            let (Some(pa), Some(pb)) = (cell_center(app, a), cell_center(app, b)) else { return err("no grid yet") };
+            let (pa, pb) = match (cell_click_point(app, a), cell_click_point(app, b)) {
+                (Ok(a), Ok(b)) => (a, b),
+                (Err(e), _) | (_, Err(e)) => return err(e),
+            };
             match push_drag(app, pa, pb, 8, modifiers(&p)) {
                 Ok(()) => ok(Json::Null),
                 Err(e) => err(e),
@@ -488,7 +731,7 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, mut p: Json
             ok(Json::Null)
         }
         // Anything else that names a command runs it.
-        other if cella_engine::find_command(other).is_some() => wrap(run(app, other, p)),
+        other if cella_engine::find_command(other).is_some() => wrap(run(app, other, p, true)),
         other => err(format!("unknown method `{other}`")),
     };
     ctx.request_repaint();
@@ -646,6 +889,44 @@ mod tests {
     }
 
     #[test]
+    fn cell_click_point_uses_the_visible_intersection_when_the_centre_is_out_of_view() {
+        let rect_for = |h: f32| egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(320.0, h));
+        let c2 = CellRef::parse("C2").unwrap();
+        let mut app = test_app();
+        // Measure C2 in a tall grid, then shrink the grid so only a 3 pt sliver of
+        // row 2 shows (the 640x420@200% case: centre below the grid's bottom edge).
+        let sliver_top = {
+            let d = app.session.active().unwrap();
+            let sh = d.wb.active().unwrap();
+            let geo = crate::grid::Geo::new(sh, rect_for(210.0), egui::Vec2::ZERO);
+            geo.screen_cell_rect(sh, c2).top()
+        };
+        app.grid.rect = Some(rect_for((sliver_top - 100.0) + 3.0));
+        let (point, centre_outside, hits_c2) = {
+            let point = cell_click_point(&app, c2).expect("a visible sliver is clickable");
+            let d = app.session.active().unwrap();
+            let sh = d.wb.active().unwrap();
+            let geo = crate::grid::Geo::new(sh, rect_for((sliver_top - 100.0) + 3.0), egui::Vec2::ZERO);
+            let cell = geo.screen_cell_rect(sh, c2);
+            (point, cell.center().y > geo.cells.bottom(), geo.cell_at(sh, point) == c2)
+        };
+        assert!(centre_outside, "precondition: C2's centre is below the visible grid");
+        assert!((point.y - (sliver_top + 1.5)).abs() < 0.01, "point is the sliver's centre, got {point}");
+        assert!(hits_c2, "the visible-intersection point hit-tests back to C2, not a neighbour");
+        // A wholly visible cell still clicks its exact centre, and a cell with no
+        // visible part is refused rather than clicked at its off-screen centre.
+        let b1 = CellRef::parse("B1").unwrap();
+        let (b_pt, b_centre) = {
+            let d = app.session.active().unwrap();
+            let sh = d.wb.active().unwrap();
+            let geo = crate::grid::Geo::new(sh, rect_for((sliver_top - 100.0) + 3.0), egui::Vec2::ZERO);
+            (cell_click_point(&app, b1).unwrap(), geo.screen_cell_rect(sh, b1).center())
+        };
+        assert_eq!(b_pt, b_centre);
+        assert_eq!(cell_click_point(&app, CellRef::parse("C20").unwrap()), Err("cell is not visible"));
+    }
+
+    #[test]
     fn print_command_discovery_documents_settings_and_submission() {
         let mut session = cella_engine::Session::new();
         session.new_workbook();
@@ -683,5 +964,72 @@ mod tests {
         for l in crate::i18n::Language::ALL {
             assert!(docs.contains(&format!("\"{}\"", l.code())), "app.language.set docs miss {:?}: {docs}", l.code());
         }
+    }
+
+    #[test]
+    fn widgets_lists_the_previous_pass_and_filters_by_label_or_id() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        // WidgetInfo (role/label) is only recorded in debug builds, and only with this flag on.
+        #[cfg(debug_assertions)]
+        ctx.global_style_mut(|s| s.debug.show_interactive_widgets = true);
+        let raw =
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0))), ..Default::default() };
+        let mut on = false;
+        let mut frame = ctx.run_ui(raw, |ui| {
+            let _ = ui.button("Bold");
+            ui.checkbox(&mut on, "Dark Mode");
+            ui.label("Hint text");
+        });
+        frame.textures_delta.clear(); // nothing consumes the atlas in a headless test
+
+        let Outcome::Done(reply) = handle(&mut app, &ctx, "ui.widgets", json!({})) else {
+            panic!("ui.widgets must answer immediately");
+        };
+        assert_eq!(reply["ok"], true);
+        let result = &reply["result"];
+        let widgets = result["widgets"].as_array().unwrap();
+        assert!(result["total"].as_u64().unwrap() >= 2, "the button and checkbox are listed: {result}");
+        assert_eq!(result["limit"].as_u64().unwrap(), MAX_WIDGETS_RETURNED as u64);
+        assert_eq!(result["truncated"], false);
+        // Every entry carries the fixed shape; a missing rect is explained, never dropped.
+        for w in widgets {
+            for field in ["id", "role", "label", "enabled", "rect", "viewport", "layer", "note"] {
+                assert!(w.get(field).is_some(), "missing {field}: {w}");
+            }
+            assert!(!w["id"].as_str().unwrap().is_empty());
+            assert!(!w["viewport"].as_str().unwrap().is_empty());
+            assert!(w["rect"].is_array() || w["note"].is_string(), "rect-less entries say why: {w}");
+        }
+        // Viewports the test pass never painted (the SQL window, the extra engine window) are
+        // reported with a note instead of being silently skipped.
+        let viewports = result["viewports"].as_array().unwrap();
+        assert!(viewports.len() >= 2, "root and SQL viewports are both reported: {viewports:?}");
+        assert!(viewports.iter().any(|v| v["note"].is_string()), "an unpainted viewport is flagged: {viewports:?}");
+
+        #[cfg(debug_assertions)]
+        {
+            let bold = widgets.iter().find(|w| w["label"] == "Bold").expect("the button carries its label");
+            assert_eq!(bold["role"], "button");
+            assert_eq!(bold["enabled"], true);
+            let rect = bold["rect"].as_array().unwrap();
+            assert!(rect[2].as_f64().unwrap() > 0.0 && rect[3].as_f64().unwrap() > 0.0, "button rect: {rect:?}");
+            assert!(widgets.iter().any(|w| w["label"] == "Dark Mode"), "the checkbox is listed by label");
+            assert!(widgets.iter().any(|w| w["label"] == "Hint text"), "a label-only widget with recorded info is listed");
+
+            let Outcome::Done(filtered) = handle(&mut app, &ctx, "ui.widgets", json!({"filter": "BOLD"})) else {
+                panic!("ui.widgets must answer immediately");
+            };
+            let hits = filtered["result"]["widgets"].as_array().unwrap();
+            assert_eq!(hits.len(), 1, "filter is case-insensitive: {filtered}");
+            assert_eq!(hits[0]["label"], "Bold");
+        }
+
+        // A hostile filter: no panic, no unbounded matching work, just an empty result here.
+        let Outcome::Done(huge) = handle(&mut app, &ctx, "ui.widgets", json!({"filter": "x".repeat(100_000)})) else {
+            panic!("ui.widgets must answer immediately");
+        };
+        assert_eq!(huge["ok"], true);
+        assert_eq!(huge["result"]["total"], 0);
     }
 }

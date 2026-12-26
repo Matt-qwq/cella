@@ -16,6 +16,8 @@ use crate::editor::{EditState, REF_COLORS};
 use crate::icons::{self, Icon};
 use crate::theme::{self, Tokens};
 
+mod filter_menu;
+
 pub const COL_HEADER_H: f32 = 21.0;
 /// Sheet units are 96-dpi pixels (as in XLSX), drawn one for one on screen, so a default 20 px row
 /// is 20 pt tall and 11 pt text sits in it exactly as it does in Excel at 100%. (This used to be
@@ -241,6 +243,13 @@ pub struct GridState {
     pub geo: Option<Geo>,
     /// The horizontal scrollbar's track in the sheet tab bar (hit-testing for tests).
     pub hscroll: Option<Rect>,
+    /// The scrollbar widgets' ids as drawn last frame: the exact widgets whose focus is
+    /// stranded when an editor disappears (see `keyboard`).
+    pub vscroll_id: Option<egui::Id>,
+    pub hscroll_id: Option<egui::Id>,
+    /// The grid widget's own response id as drawn last frame: the one focus holder an
+    /// opening editor may legitimately take focus from (all others keep theirs).
+    pub grid_resp_id: Option<egui::Id>,
     /// Ctrl+wheel zoom in progress (see [`WheelZoom`]).
     pub wheel_zoom: Option<WheelZoom>,
     /// A one-finger touch drag in progress: it pans the sheet instead of selecting.
@@ -717,6 +726,35 @@ impl Geo {
     }
 }
 
+/// The visible part of the focus crosshair (G): the active cell's row and column. Computed once
+/// per frame from the active cell alone — never by walking the sheet; the painted band is clipped
+/// to `geo.cells`, so an off-screen active cell costs nothing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Crosshair {
+    pub row: u32,
+    pub col: u32,
+}
+
+/// The focus crosshair state for the active cell, or `None` when it must not draw: the sheet is
+/// protected, it is a chart sheet, the active cell sits in a hidden row or column, under the
+/// frozen panes, or the view is Page Layout (its pages paint through a different path). Hidden
+/// ranges are never walked: only the active cell's own row/column is asked.
+pub(crate) fn crosshair_geo(geo: &Geo, sh: &Sheet, active: CellRef) -> Option<Crosshair> {
+    if sh.is_protected() || sh.is_chart_sheet() || geo.paper.is_some() {
+        return None;
+    }
+    if sh.is_row_hidden(active.row) || sh.is_col_hidden(active.col) || geo.hidden_under_frozen(sh, active) {
+        return None;
+    }
+    Some(Crosshair { row: active.row, col: active.col })
+}
+
+/// Whether a conditional format paints its own fill over the cell background (a differential
+/// fill or a colour scale). Data bars and icons sit above the background and do not replace it.
+fn cell_has_cf_fill(cfl: &Option<CfLook>) -> bool {
+    cfl.as_ref().is_some_and(|l| l.scale_fill.is_some() || l.style.as_ref().is_some_and(|st| st.fill.pattern != PatternType::None))
+}
+
 /// Resolved look of a cell for painting. The style is borrowed from the workbook's (interned)
 /// style table unless something — a table style or a conditional format — overrides it: cloning a
 /// `Style` copies its font name `String`, once per visible cell, every frame.
@@ -949,7 +987,9 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     // Scrolling.
     let (scroll_delta, zoom_delta, modifiers, now) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers, i.time));
     if (resp.hovered() || resp.contains_pointer()) && !crate::text_box::contains_pointer(app, ui.ctx()) {
-        if zoom_delta != 1.0 {
+        // While the list picker owns the sheet, zoom gestures (Ctrl+wheel / pinch) are ignored
+        // — they would send `view.zoom` — but plain wheel panning below still works.
+        if zoom_delta != 1.0 && !app.dialog.as_ref().is_some_and(|d| d.list_pick.is_some()) {
             // egui's zoom factor is e^(speed × points); one notch is `line_scroll_speed` points.
             let notch = ui.ctx().options(|o| o.input_options.scroll_zoom_speed * o.input_options.line_scroll_speed);
             let turned = zoom_delta.ln() / notch;
@@ -1032,10 +1072,17 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     view.scroll.y = view.scroll.y.min(max_y);
     let mut geo = make_geo(app, view.scroll);
     // Keep the active cell (or the moving end of an extension) visible after keyboard moves.
-    if app.grid.ensure_visible {
+    // A list-picker reveal lives on the pick itself: take the current pick's one-time request
+    // here (dropped when the active sheet is no longer the pick's sheet, so a sheet switch
+    // cannot scroll another sheet to the pick cursor).
+    let pick_reveal = {
+        let key = app.view_key();
+        app.dialog.as_mut().and_then(|d| d.list_pick.as_mut()).and_then(|p| p.take_reveal(key))
+    };
+    if app.grid.ensure_visible || pick_reveal.is_some() {
         app.grid.ensure_visible = false;
         let cell = if std::mem::take(&mut app.grid.reveal_moving_end) { sel.moving_end() } else { sel.active };
-        let target = app.editor.as_ref().and_then(|e| e.point_cell).unwrap_or(cell);
+        let target = pick_reveal.or_else(|| app.editor.as_ref().and_then(|e| e.point_cell)).unwrap_or(cell);
         if paper {
             crate::paper_view::ensure_covers(app, &wb, si, target);
             geo = make_geo(app, view.scroll);
@@ -1101,7 +1148,8 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     // Headers.
     if sh.show_headings {
         let headings = table_headings(&geo, sh, sel.active);
-        paint_headers(&painter, &geo, sh, &sel, &t, &quads, &headings);
+        let xh = (app.focus_crosshair && app.editor.is_none()).then(|| crosshair_geo(&geo, sh, sel.active)).flatten();
+        paint_headers(&painter, &geo, sh, &sel, &t, &quads, &headings, xh.as_ref());
         // In the sheet's own coordinates, as the headers are painted (a right-to-left sheet mirrors
         // them after this).
         let near = ui.ctx().input(|i| i.pointer.hover_pos()).map(|p| geo.mirror_pos(p));
@@ -1114,10 +1162,15 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
         let mirror_to = painter.add(egui::Shape::Noop);
         mirror_painted(ui.ctx(), painter.layer_id(), mirror_from.0..mirror_to.0, &geo, &objects);
     }
+    paint_drag_hint(app, ui, &geo, sh, &sel, &t);
     if geo.paper.is_some() {
         crate::paper_view::paint_rulers(app, &painter, rect, &geo, &t);
     }
     // Interaction.
+    // H: while the Data Validation list picker owns the sheet, no other sheet interaction runs
+    // either — Page Layout/header-footer clicks and cell editors must not commit over the pick
+    // (`interact`/`keyboard` guard themselves below; these call sites guard here).
+    let picking = app.dialog.as_ref().is_some_and(|d| d.list_pick.is_some());
     let previous_popups = (app.grid.filter_menu, app.grid.list_picker, app.grid.header_menu, app.grid.fill_menu);
     // A pan the grid never saw end (it was hidden mid-drag) must not swallow the next press.
     if app.grid.touch_pan && !resp.dragged() && !resp.drag_stopped() {
@@ -1129,18 +1182,22 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
             app.grid.touch_pan = false;
         }
     } else {
-        crate::paper_view::interact(app, ui, &resp, &geo, sh, &wb);
+        if !picking {
+            crate::paper_view::interact(app, ui, &resp, &geo, sh, &wb);
+        }
         interact(app, ui, &resp, &geo, sh, &wb);
     }
     update_cursor(app, ui, &resp, &geo, sh, &wb);
-    crate::text_box::show(app, ui, &geo, sh);
-    if app.editor.as_ref().is_some_and(|e| !e.from_formula_bar) {
+    if !picking {
+        crate::text_box::show(app, ui, &geo, sh);
+    }
+    if !picking && app.editor.as_ref().is_some_and(|e| !e.from_formula_bar) {
         in_cell_editor(app, ui, &geo, sh, &wb);
     }
-    filter_menu(app, ui, &geo, previous_popups.0 == app.grid.filter_menu);
+    filter_menu::show(app, ui, &geo, previous_popups.0 == app.grid.filter_menu);
     list_picker(app, ui, &geo, previous_popups.1 == app.grid.list_picker);
     header_menu(app, ui, previous_popups.2 == app.grid.header_menu);
-    context_menu(app, ui);
+    context_menu(app, ui, &geo, sh);
     fill_menu(app, ui, previous_popups.3 == app.grid.fill_menu);
     object_menu(app, ui);
     error_check_tag(app, ui, &geo, sh);
@@ -1216,7 +1273,8 @@ fn paint_panes(
             continue;
         }
         let p = painter.with_clip_rect(*clip);
-        paint_quadrant(&p, geo, wb, si, sh, *rows, *cols, cache, t, &app.text, &app.lcd, app.ui.subpixel_text, t.grid_bg);
+        let xh = (app.focus_crosshair && app.editor.is_none()).then(|| crosshair_geo(geo, sh, sel.active)).flatten();
+        paint_quadrant(&p, geo, wb, si, sh, *rows, *cols, cache, t, &app.text, &app.lcd, app.ui.subpixel_text, t.grid_bg, xh.as_ref(), Some(sel));
         paint_selection(&p, geo, sh, sel, t, app, *rows, *cols);
     }
     // Freeze lines.
@@ -1225,6 +1283,18 @@ fn paint_panes(
     }
     if geo.fc > 0 {
         painter.line_segment([pos2(split.x, geo.cells.top()), pos2(split.x, geo.cells.bottom())], Stroke::new(1.0, Color32::from_gray(150)));
+    }
+    // Fill handle, painted once over the panes with the cells-area clip: only this
+    // square (bounded to its own rect, clipped to the cells area) may cross a freeze
+    // split by a few points when the corner cell is visible; every other pane
+    // painting keeps its pane clip. Hidden while editing or while the current area
+    // is the copied range.
+    if app.editor.is_none()
+        && !selection_is_copied(app, sel)
+        && let Some(h) = fill_handle_paint_rect(geo, sh, sel)
+    {
+        let p = painter.with_clip_rect(geo.cells);
+        paint_fill_handle_square(&p, h, t);
     }
     quads
 }
@@ -1242,6 +1312,7 @@ fn vertical_scrollbar(app: &mut SheetApp, ui: &mut egui::Ui, sh: &Sheet, geo: &G
     let content = geo.scroll_top_of(sh, last);
     let extent = (content - visible).max(scroll).max(0.0).min(limit);
     let id = ui.scope_id().with("vscroll");
+    app.grid.vscroll_id = Some(id);
     let resp = ui.interact(track, id, Sense::click_and_drag());
     let drag_id = id.with("extent");
     if resp.drag_started() {
@@ -1297,6 +1368,7 @@ pub(crate) fn horizontal_scrollbar(app: &mut SheetApp, ui: &mut egui::Ui, track:
     let content = geo.scroll_left_of(sh, last);
     let extent = (content - visible).max(scroll).max(0.0);
     let id = ui.scope_id().with("hscroll");
+    app.grid.hscroll_id = Some(id);
     let resp = ui.interact(track, id, Sense::click_and_drag());
     let drag_id = id.with("extent");
     if resp.drag_started() {
@@ -1340,16 +1412,35 @@ pub(crate) fn horizontal_scrollbar(app: &mut SheetApp, ui: &mut egui::Ui, track:
     }
 }
 
-pub(crate) fn wrapped_cell_text_y(valign: VAlign, rect: Rect, gh: f32, z: f32) -> f32 {
+pub(crate) fn wrapped_cell_text_y(valign: VAlign, rect: Rect, gh: f32, ink: (f32, f32), z: f32) -> f32 {
     let pad_v = 1.5 * z;
     let y_top = rect.top() + pad_v;
     // Not clamped to `y_top`: text taller than the row overflows upward (Bottom) or both ways
     // (Center), and the cell's clip rect trims it, so Middle and Bottom stay distinct from Top.
     let y_bottom = rect.bottom() - gh - pad_v;
-    match valign {
+    let y = match valign {
         VAlign::Top => y_top,
         VAlign::Center | VAlign::Justify | VAlign::Distributed => (y_top + y_bottom) / 2.0,
         VAlign::Bottom => y_bottom,
+    };
+    // The box placement above is the cell font's, but a fallback face's ink can leave that box
+    // (a CJK glyph starts 2 px above a Latin box; see `cell_text_y`), and the cell clip then
+    // cuts it at the edge -- a centred wrapped header sat on the row's top line. Keep the ink
+    // inside the pads the unwrapped line uses, shifting the stack only as far as the escaping
+    // ink requires: ink inside the box keeps the box placement, so Latin text does not move.
+    let (ink_top, ink_bottom) = ink;
+    let lo = rect.top() + 1.0 * z;
+    let hi = rect.bottom() - 0.5 * z;
+    match valign {
+        VAlign::Top => y.max(lo - ink_top),
+        VAlign::Bottom => y.min(hi - ink_bottom),
+        _ if ink_bottom - ink_top > (hi - lo).max(0.0) => {
+            // Taller than the row: centre the ink, clipped the same amount at both ends.
+            rect.center().y - (ink_top + ink_bottom) / 2.0
+        }
+        _ if y + ink_top < lo => lo - ink_top,
+        _ if y + ink_bottom > hi => hi - ink_bottom,
+        _ => y,
     }
 }
 
@@ -1460,6 +1551,8 @@ pub(crate) fn paint_quadrant(
     lcd: &crate::lcd::LcdText,
     subpixel: bool,
     sheet_bg: Color32,
+    crosshair: Option<&Crosshair>,
+    selection: Option<&cella_engine::Selection>,
 ) {
     let z = geo.z;
     let (r0, r1) = rows;
@@ -1469,8 +1562,13 @@ pub(crate) fn paint_quadrant(
     let near = RangeRef::new(CellRef::new(r0, c0.saturating_sub(20)), CellRef::new(r1, c1.saturating_add(20).min(MAX_COLS - 1)));
     let merges: Vec<RangeRef> = sh.merges.iter().filter(|m| m.intersects(&near)).copied().collect();
     let in_merge = |c: CellRef| merges.iter().find(|m| m.contains(c)).copied();
-    // Gridlines.
-    if sh.show_gridlines {
+    // Gridlines. Drawn through this closure twice is never needed: the closure is called once,
+    // after the focus crosshair band has been painted UNDER the lines (the band is a background,
+    // not a cover for the grid).
+    let paint_gridlines = |p: &Painter| {
+        if !sh.show_gridlines {
+            return;
+        }
         let stroke = Stroke::new(1.0, t.gridline);
         let top = geo.y(sh, r0);
         let bottom = geo.y(sh, r1 + 1);
@@ -1490,7 +1588,74 @@ pub(crate) fn paint_quadrant(
             let y = geo.y(sh, r).round() - 0.5;
             p.line_segment([pos2(left, y), pos2(right, y)], stroke);
         }
+    };
+    // The crosshair band is a background: painted before the gridlines (and under every real
+    // fill, text and decoration). `crosshair`` is the per-quadrant active row/column.
+    let xh_band = crosshair.copied();
+    // Merged areas: blank them (no inner gridlines) and paint as one cell.
+    let mut cells: Vec<CellRef> = Vec::new();
+    for r in r0..=r1 {
+        if sh.row_height(r) == 0.0 {
+            continue;
+        }
+        for c in c0..=c1 {
+            if sh.col_width(c) == 0.0 {
+                continue;
+            }
+            cells.push(CellRef::new(r, c));
+        }
     }
+    let empty_ok = |c: CellRef| -> bool { sh.value_ref(c).is_none_or(|v| v.is_empty()) && in_merge(c).is_none() };
+    // Backgrounds. The focus crosshair band is a separate background list painted BEFORE the
+    // gridlines, so the lines stay visible through it; `lk.fill` keeps only the cell's real fill
+    // (style/table/CF), which paints after the lines as before. Only the visible cells of this
+    // quadrant are visited: one `look` per visible cell, one loop. The LCD path bakes the band
+    // colour under the glyphs (same as a real fill), not the plain sheet background.
+    let mut looks: Vec<(CellRef, Rect, Look<'_>, Option<CfLook>, bool)> = Vec::with_capacity(cells.len().min(20_000));
+    // Band rects per row (rows are visited in ascending order), merged while contiguous: the
+    // overflow text pass repaints the band portions its grid_bg patch covered. Sparse: only
+    // rows with a band get an entry, and only banded cells are added (no full-viewport scan
+    // when the crosshair is off). The Vec is empty (no allocation) when `xh_band` is None.
+    let mut band_rows: Vec<(u32, Vec<Rect>)> = Vec::new();
+    for &c in &cells {
+        let (rect, anchor) = match in_merge(c) {
+            Some(m) if m.start != c && !(c.row == r0.max(m.start.row) && c.col == c0.max(m.start.col)) => continue,
+            Some(m) => (geo.range_rect(sh, m), m.start),
+            None => (geo.cell_rect(sh, c), c),
+        };
+        let (lk, cfl) = look(wb, si, sh, anchor, &mut cache.cf);
+        let banded = if let Some(xh) = xh_band
+            && lk.fill.is_none()
+            && in_merge(c).is_none()
+            && (c.row == xh.row || c.col == xh.col)
+            && !cell_has_cf_fill(&cfl)
+            && !selection.is_some_and(|sel| sel.ranges.iter().any(|r| r.contains(c)))
+        {
+            // The band is a background UNDER the gridlines: painted right here, before the lines.
+            p.rect_filled(rect, 0.0, t.crosshair_band);
+            // Record it against its row: the band pass visits columns ascending, so a rect that
+            // touches the previous one in the same row extends it, otherwise starts a new run.
+            if let Some((_, runs)) = band_rows.last_mut().filter(|(row, _)| *row == c.row) {
+                match runs.last_mut() {
+                    Some(last)
+                        if (last.right() - rect.left()).abs() <= 0.5
+                            && (last.top() - rect.top()).abs() <= 0.5
+                            && (last.bottom() - rect.bottom()).abs() <= 0.5 =>
+                    {
+                        last.max.x = rect.max.x;
+                    }
+                    _ => runs.push(rect),
+                }
+            } else {
+                band_rows.push((c.row, vec![rect]));
+            }
+            true
+        } else {
+            false
+        };
+        looks.push((anchor, rect, lk, cfl, banded));
+    }
+    paint_gridlines(p);
     // A saved SQL query's answer is marked with a small refresh badge on its corner: the area is
     // about to be rewritten by a refresh, and nothing else on the sheet says so.
     for q in &wb.sql_queries {
@@ -1512,35 +1677,12 @@ pub(crate) fn paint_quadrant(
         p.rect_filled(badge, 3.0, t.accent_soft);
         crate::icons::paint(p, badge.shrink(2.0), crate::icons::Icon::Redo, t.accent);
     }
-    // Merged areas: blank them (no inner gridlines) and paint as one cell.
-    let mut cells: Vec<CellRef> = Vec::new();
-    for r in r0..=r1 {
-        if sh.row_height(r) == 0.0 {
-            continue;
-        }
-        for c in c0..=c1 {
-            if sh.col_width(c) == 0.0 {
-                continue;
-            }
-            cells.push(CellRef::new(r, c));
-        }
-    }
-    let empty_ok = |c: CellRef| -> bool { sh.value_ref(c).is_none_or(|v| v.is_empty()) && in_merge(c).is_none() };
-    // Backgrounds.
-    let mut looks: Vec<(CellRef, Rect, Look<'_>, Option<CfLook>)> = Vec::with_capacity(cells.len().min(20_000));
-    for &c in &cells {
-        let (rect, anchor) = match in_merge(c) {
-            Some(m) if m.start != c && !(c.row == r0.max(m.start.row) && c.col == c0.max(m.start.col)) => continue,
-            Some(m) => (geo.range_rect(sh, m), m.start),
-            None => (geo.cell_rect(sh, c), c),
-        };
-        let (lk, cfl) = look(wb, si, sh, anchor, &mut cache.cf);
+    for (c, rect, lk, _, _) in looks.iter() {
         if let Some(f) = lk.fill {
             p.rect_filled(rect.expand(0.0), 0.0, f);
-        } else if in_merge(c).is_some() {
+        } else if in_merge(*c).is_some() {
             p.rect_filled(rect.shrink(0.5), 0.0, Color32::WHITE);
         }
-        looks.push((anchor, rect, lk, cfl));
     }
     // Text cells just outside the quadrant whose text may overflow into it: the nearest non-empty
     // cell left of `c0` and right of `c1` in each row (within the same frozen / scrolled pane).
@@ -1566,7 +1708,9 @@ pub(crate) fn paint_quadrant(
     // needs again are kept: the value, whether it is a formula, and the background error check's
     // answer (a number stored as text draws a green corner).
     let mut corners: Vec<bool> = Vec::with_capacity(looks.len().saturating_add(outside.len()));
-    for (c, rect, lk, cfl) in looks.iter().chain(&outside) {
+    for (c, rect, lk, cfl, banded) in
+        looks.iter().map(|(c, r, l, f, b)| (c, r, l, f, *b)).chain(outside.iter().map(|(c, r, l, f)| (c, r, l, f, false)))
+    {
         let c = *c;
         let cell = sh.cell(c);
         // Only the quadrant's own cells (the first leg of the chain) draw corners; the overflow
@@ -1687,7 +1831,12 @@ pub(crate) fn paint_quadrant(
                     halign = HAlign::Right;
                 }
                 let total: f32 = lines.iter().map(|l| l.height()).sum();
-                let mut y = wrapped_cell_text_y(st.align.v, *rect, total, z);
+                // The stack's ink box: first line's top to last line's bottom. Ink can leave
+                // the first/last line's box (CJK), which `wrapped_cell_text_y` guards against.
+                let ink_top = lines.first().map_or(0.0, |l| crate::text::galley_ink(&l.galley).0);
+                let ink_bottom =
+                    total - lines.last().map_or(0.0, |l| l.height()) + lines.last().map_or(0.0, |l| crate::text::galley_ink(&l.galley).1);
+                let mut y = wrapped_cell_text_y(st.align.v, *rect, total, (ink_top, ink_bottom), z);
                 let clip = p.with_clip_rect(rect.intersect(p.clip_rect()));
                 for line in &lines {
                     // Each line is aligned on its own, as the LayoutJob's halign did: the shaped
@@ -1716,7 +1865,7 @@ pub(crate) fn paint_quadrant(
                 HAlign::Right => rect.right() - pad,
                 _ => text_left + pad + indent,
             };
-            let y = wrapped_cell_text_y(st.align.v, *rect, galley.size().y, z);
+            let y = wrapped_cell_text_y(st.align.v, *rect, galley.size().y, crate::text::galley_ink(&galley), z);
             crate::text::paint_galley(&p.with_clip_rect(rect.intersect(p.clip_rect())), pos2(x, y), &galley, font.size, color, synth);
             continue;
         }
@@ -1811,16 +1960,33 @@ pub(crate) fn paint_quadrant(
                 }
             }
             clip = Rect::from_min_max(pos2(left, rect.top()), pos2(right, rect.bottom()));
-            // Paint over the gridlines the text passes through.
+            // Paint over the gridlines the text passes through. The patch is the sheet bg
+            // (`grid_bg`) for plain cells; painting it over a banded cell would erase the
+            // highlight. The patch is painted first as before, then the band rects of this row
+            // that intersect it are repainted in band colour, so the band survives on those
+            // cells while the rest of the patch still covers the gridlines under the text.
+            // Rows with a band are sparse (`band_rows`), and only when the crosshair is on.
             if lk.fill.is_none() {
                 let inner = Rect::from_min_max(pos2(clip.left() + 1.0, clip.top() + 0.5), pos2(clip.right() - 1.0, clip.bottom() - 1.0));
                 let extra_l = Rect::from_min_max(inner.min, pos2(rect.left() + 1.0, inner.bottom()));
                 let extra_r = Rect::from_min_max(pos2(rect.right() - 1.0, inner.top()), inner.max);
-                if extra_l.width() > 0.0 {
-                    p.rect_filled(extra_l, 0.0, t.grid_bg);
-                }
-                if extra_r.width() > 0.0 {
-                    p.rect_filled(extra_r, 0.0, t.grid_bg);
+                let patches = [extra_l, extra_r];
+                for patch in &patches {
+                    if patch.width() <= 0.0 {
+                        continue;
+                    }
+                    p.rect_filled(*patch, 0.0, t.grid_bg);
+                    if let Some((_, runs)) = band_rows.binary_search_by_key(&c.row, |&(row, _)| row).ok().and_then(|i| band_rows.get(i)) {
+                        // Runs are in ascending x: only the ones intersecting the patch matter.
+                        let lo = runs.partition_point(|r| r.right() < patch.left());
+                        let hi = runs.partition_point(|r| r.left() <= patch.right());
+                        for run in runs.get(lo..hi).unwrap_or_default() {
+                            let x = run.intersect(*patch);
+                            if x.width() > 0.0 {
+                                p.rect_filled(x, 0.0, t.crosshair_band);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1853,7 +2019,11 @@ pub(crate) fn paint_quadrant(
             // patch. Overflow (a neighbour's fill under the glyphs), a data bar or a conditional
             // icon behind the text, and the rotated branch above all keep epaint's text shape.
             let decorated = cfl.as_ref().is_some_and(|l| l.bar.is_some() || l.icon.is_some());
-            let bg = cell_bg(lk.fill, in_merge(c).is_some(), sheet_bg);
+            // The band eligibility was decided in the first pass and rides along on the chain
+            // item; overflow neighbours outside the quadrant never band. The LCD path bakes the
+            // band colour (the colour behind this glyph, as it does for a real fill).
+            let cell_fill = if banded { Some(t.crosshair_band) } else { lk.fill };
+            let bg = cell_bg(cell_fill, in_merge(c).is_some(), sheet_bg);
             let done = subpixel
                 && !decorated
                 && clip == *rect
@@ -1877,8 +2047,11 @@ pub(crate) fn paint_quadrant(
             cp.line_segment([pos2(x, y + gh * 0.55), pos2(x + w, y + gh * 0.55)], Stroke::new(1.0, color));
         }
     }
+    // Note markers are worksheet data, not chrome: they are deferred until after the filter
+    // buttons, so a button's surface can never sit on top of one.
+    let mut comment_marks: Vec<([Pos2; 3], Color32)> = Vec::new();
     // Borders (over fills and text).
-    for (i, (c, rect, lk, _)) in looks.iter().enumerate() {
+    for (i, (c, rect, lk, _, _)) in looks.iter().enumerate() {
         let b = &lk.style.borders;
         let merge = merges.iter().find(|m| m.start == *c);
         let edges = match merge {
@@ -1909,12 +2082,7 @@ pub(crate) fn paint_quadrant(
         // Comment / note indicator.
         if let Some(cm) = sh.comments.get(c) {
             let tri_col = if cm.threaded { Color32::from_rgb(0x88, 0x55, 0xC8) } else { Color32::from_rgb(0xD0, 0x2E, 0x2E) };
-            let s = 6.0 * z.max(0.7);
-            p.add(egui::Shape::convex_polygon(
-                vec![rect.right_top(), pos2(rect.right(), rect.top() + s), pos2(rect.right() - s, rect.top())],
-                tri_col,
-                Stroke::NONE,
-            ));
+            comment_marks.push((marker_points(*rect, z), tri_col));
         }
         // Background error checking: a number stored as text gets Excel's green corner (#1994),
         // answered by the text pass above (`corners`, in `looks` order) so no cell is looked up
@@ -1970,7 +2138,17 @@ pub(crate) fn paint_quadrant(
         if !range.contains(c) {
             continue;
         }
-        paint_filter_button(p, filter_button_rect(geo, sh, c), geo.cell_rect(sh, c), active, hidden);
+        // The fill actually behind the button: a workbook table header can be any colour, so the
+        // theme's dim ink is not enough to tell the funnel apart from it.
+        let looked = looks.iter().find(|looked| looked.0 == c);
+        let looked_fill = looked.and_then(|l| l.2.fill.or_else(|| l.4.then_some(t.crosshair_band)));
+        let bg = cell_bg(looked_fill, in_merge(c).is_some(), sheet_bg);
+        let marker = looked.and_then(|looked| sh.comments.get(&c).map(|_| marker_corner(looked.1, z)));
+        paint_filter_button(p, filter_button_rect(geo, sh, c), geo.cell_rect(sh, c), bg, marker, active, hidden);
+    }
+    // Notes are worksheet data: their markers go over the filter button's surface, never under it.
+    for (points, color) in comment_marks {
+        p.add(egui::Shape::convex_polygon(points.to_vec(), color, Stroke::NONE));
     }
 }
 
@@ -2040,29 +2218,176 @@ pub fn table_headings(geo: &Geo, sh: &Sheet, active: CellRef) -> Vec<TableHeadin
     out
 }
 
-/// A header's filter menu, in three states that read apart at 100 % and without colour: a hollow
-/// funnel on hover (a menu is here), an outline funnel with a dot (a rule is set), and a filled
-/// funnel on the accent wash with a rule under the header (rows are hidden).
-fn paint_filter_button(p: &Painter, button: Rect, cell: Rect, filtered: bool, hidden: bool) {
+/// WCAG's minimum contrast for a graphical object — an icon, a rule, a marker — and the floor
+/// every header mark in this file keeps.
+const GRAPHIC_CONTRAST: f32 = 3.0;
+/// How far the resting funnel steps back toward its header fill. Clamped by `filter_quiet_ink`
+/// so it never crosses the graphic floor.
+const QUIET_INK: f32 = 0.66;
+/// How far the active header's fill leans toward the accent: enough to read as "here", little
+/// enough that the header ink keeps its contrast.
+const ACTIVE_HEADER_TINT: f32 = 0.12;
+
+/// WCAG relative luminance of an opaque colour: 0 (black) to 1 (white).
+fn luminance(c: Color32) -> f32 {
+    let channel = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
+}
+
+/// WCAG contrast ratio between two opaque colours: 1.0 (identical) to 21.0 (black on white).
+fn contrast(a: Color32, b: Color32) -> f32 {
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// `bg` moved `t` of the way to `ink`, solid: a mark stepped back toward the fill it sits on.
+fn blend(bg: Color32, ink: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round().clamp(0.0, 255.0) as u8;
+    Color32::from_rgb(mix(bg.r(), ink.r()), mix(bg.g(), ink.g()), mix(bg.b(), ink.b()))
+}
+
+/// The funnel's ink on the fill behind it: the theme's header ink when it reads there, black or
+/// white chosen for that fill otherwise. A header fill is not always the theme's own — a workbook
+/// table style can name any colour — and a grey theme ink on a dark blue table header disappears.
+fn filter_ink(bg: Color32, t: &Tokens) -> Color32 {
+    if contrast(t.header_text, bg) >= GRAPHIC_CONTRAST {
+        return t.header_text;
+    }
+    // Whichever of black and white reads better: one of them always clears the floor. This is
+    // the one literal ink in the header, and it is the same case as a chart label's (`ink_on`):
+    // the fill is the workbook's, not a theme surface.
+    if contrast(Color32::WHITE, bg) >= contrast(Color32::BLACK, bg) { Color32::WHITE } else { Color32::BLACK }
+}
+
+/// The resting funnel: the full ink stepped back toward the fill, never below the graphic floor.
+fn filter_quiet_ink(bg: Color32, t: &Tokens) -> Color32 {
+    let ink = filter_ink(bg, t);
+    let quiet = blend(bg, ink, QUIET_INK);
+    if contrast(quiet, bg) >= GRAPHIC_CONTRAST { quiet } else { ink }
+}
+
+/// How a header funnel is drawn: filled when a rule is set on this column, an outline at
+/// rest. The shape carries the state, so it reads apart even where the accent cannot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FilterMarkShape {
+    Filled,
+    Outline,
+}
+
+/// One header funnel mark: its shape and the ink chosen against the fill behind it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FilterMark {
+    shape: FilterMarkShape,
+    ink: Color32,
+}
+
+/// The mark for a button: a filtered column takes the filled funnel in the theme accent
+/// whenever the accent reads on this fill (the full header ink otherwise, where a green
+/// funnel on a dark blue table header would be a second invisible mark); a resting button
+/// is the outline funnel stepped back toward its fill, full-strength under the pointer.
+fn filter_mark(filtered: bool, hot: bool, bg: Color32, t: &Tokens) -> FilterMark {
+    if filtered {
+        let ink = if contrast(t.accent, bg) >= GRAPHIC_CONTRAST { t.accent } else { filter_ink(bg, t) };
+        FilterMark { shape: FilterMarkShape::Filled, ink }
+    } else if hot {
+        FilterMark { shape: FilterMarkShape::Outline, ink: filter_ink(bg, t) }
+    } else {
+        FilterMark { shape: FilterMarkShape::Outline, ink: filter_quiet_ink(bg, t) }
+    }
+}
+
+/// The funnel's design points (the `Icon::Filter` drawing, on its 16-unit grid) scaled
+/// into `rect`: every point stays inside the rect, so the mark never strays toward the
+/// header's sort or crosshair marks.
+fn filter_shape_points(rect: Rect) -> [Pos2; 6] {
+    let design = [(2.0, 3.0), (14.0, 3.0), (9.5, 8.5), (9.5, 13.5), (6.5, 12.0), (6.5, 8.5)];
+    let at = |x: f32, y: f32| pos2(rect.left() + x / 16.0 * rect.width(), rect.top() + y / 16.0 * rect.height());
+    design.map(|(x, y)| at(x, y))
+}
+
+/// The outline funnel: the same points stroked shut — the resting counterpart of the
+/// filled `Icon::Filter`.
+fn paint_filter_outline(p: &Painter, rect: Rect, ink: Color32) {
+    let pts = filter_shape_points(rect);
+    let mut closed: Vec<Pos2> = pts.to_vec();
+    closed.push(pts[0]);
+    p.add(egui::Shape::line(closed, Stroke::new(1.25, ink)));
+}
+
+/// The triangle a comment or note puts in its cell's top-right corner.
+fn marker_points(cell: Rect, z: f32) -> [Pos2; 3] {
+    let s = 6.0 * z.max(0.7);
+    [cell.right_top(), pos2(cell.right(), cell.top() + s), pos2(cell.right() - s, cell.top())]
+}
+
+/// The corner a comment or note marker owns in `cell`.
+fn marker_corner(cell: Rect, z: f32) -> Rect {
+    let s = 6.0 * z.max(0.7);
+    Rect::from_min_max(pos2(cell.right() - s, cell.top()), pos2(cell.right(), cell.top() + s))
+}
+
+/// A filter button's painted surface, cut out of a comment marker's corner. On a 20 px row the
+/// button starts 2 px below the cell top and the marker is 6 px tall, so the two rectangles do
+/// overlap: the chrome gives way, because the marker is worksheet data.
+fn filter_surface(button: Rect, marker: Option<Rect>) -> [Rect; 2] {
+    let Some(marker) = marker else { return [button, Rect::NOTHING] };
+    let cut = button.intersect(marker);
+    if !cut.is_positive() {
+        return [button, Rect::NOTHING];
+    }
+    [Rect::from_min_max(button.min, pos2(cut.left(), button.bottom())), Rect::from_min_max(pos2(cut.left(), cut.bottom()), button.max)]
+}
+
+/// Paint `color` into the filter button's surface, rounding only the button's own corners: the
+/// cut corner is under the marker anyway.
+fn paint_filter_surface(p: &Painter, button: Rect, marker: Option<Rect>, color: Color32) {
+    let cut = marker.is_some_and(|marker| button.intersect(marker).is_positive());
+    let radius = |part: usize| match (cut, part) {
+        (false, _) => egui::CornerRadius::same(2),
+        (true, 0) => egui::CornerRadius { nw: 2, ne: 0, sw: 2, se: 0 },
+        (true, _) => egui::CornerRadius { nw: 0, ne: 0, sw: 0, se: 2 },
+    };
+    for (i, part) in filter_surface(button, marker).into_iter().enumerate() {
+        if part.is_positive() {
+            p.rect_filled(part, radius(i), color);
+        }
+    }
+}
+
+/// A header's filter menu, in states that read apart at 100 % and on any header fill: the
+/// outline funnel, stepped back toward its own fill, at rest; the filled funnel in the
+/// theme accent when a rule is set on this column; and, while rows are hidden, the accent
+/// wash and a rule under the cell — the funnel still filled only on the filtered column.
+/// The ink comes from the fill actually behind the button, so a dark table header gets a
+/// light funnel, and the shape (not ink alone) carries the filtered state.
+fn paint_filter_button(p: &Painter, button: Rect, cell: Rect, bg: Color32, marker: Option<Rect>, filtered: bool, hidden: bool) {
     let t = Tokens::get(p.ctx());
+    let ink = filter_ink(bg, &t);
     let hot = p.ctx().pointer_hover_pos().is_some_and(|pos| button.expand(2.0).contains(pos));
+    let mark = filter_mark(filtered, hot, bg, &t);
+    let icon_rect = button.shrink(1.5);
+    let paint_mark = |p: &Painter, ink: Color32| match mark.shape {
+        FilterMarkShape::Filled => crate::icons::paint(p, icon_rect, crate::icons::Icon::Filter, ink),
+        FilterMarkShape::Outline => paint_filter_outline(p, icon_rect, ink),
+    };
     if hidden {
-        p.rect_filled(button, 2.0, t.accent_soft);
-        crate::icons::paint(p, button.shrink(1.5), crate::icons::Icon::Filter, t.accent);
+        paint_filter_surface(p, button, marker, t.accent_soft);
+        paint_mark(p, t.accent);
         let rule = Rect::from_min_size(pos2(cell.left(), cell.bottom() - 2.0), vec2(cell.width(), 2.0));
         p.rect_filled(rule, 0.0, t.accent);
         return;
     }
-    if hot {
-        p.rect_filled(button, 2.0, t.hover);
+    if hot && !filtered {
+        // A surface tinted from the header's own ink, not a grey chrome box: a workbook table
+        // header can be any colour, and a token hover grey would fight it. The filtered
+        // funnel needs no wash — its fill and accent already say so.
+        paint_filter_surface(p, button, marker, blend(bg, ink, 0.18));
     }
-    if filtered {
-        crate::icons::paint(p, button.shrink(1.5), crate::icons::Icon::Filter, t.text);
-        let dot = Rect::from_min_size(pos2(button.right() - 3.5, button.top() + 0.5), vec2(3.0, 3.0));
-        p.circle_filled(dot.center(), 1.6, t.accent);
-    } else {
-        crate::icons::paint(p, button.shrink(1.5), crate::icons::Icon::Filter, t.text_dim);
-    }
+    paint_mark(p, mark.ink);
 }
 
 /// The outline segments of merged area `m` drawn at `rect`: the top and left edges come from the
@@ -2263,6 +2588,50 @@ pub(crate) fn outline_bands(rect: Rect, width: f32, clip: Rect) -> Vec<Rect> {
     sides.into_iter().map(|s| s.intersect(clip)).filter(|s| s.is_finite() && s.width() > 0.0 && s.height() > 0.0).collect()
 }
 
+/// A band the clip cuts on its outer side — the selection outline at the very top of the
+/// cells area, where only the inside half of the band survives — keeps its full `width`
+/// inside the clip instead. Interior bands are untouched, and a band that lies wholly
+/// outside the clip on that side is left alone (the painter clips it away regardless).
+/// Only the band's thickness dimension is adjusted: a horizontal band at the clip's top
+/// edge grows downward, a vertical band at its left edge grows rightward, and so on.
+pub(crate) fn band_full_width_at_clip(band: Rect, clip: Rect, width: f32) -> Rect {
+    if !band.is_finite() || !clip.is_finite() || !width.is_finite() || width <= 0.0 {
+        return band;
+    }
+    if band.height() <= band.width() {
+        if band.top() < clip.top() && band.bottom() > clip.top() {
+            Rect::from_min_max(pos2(band.left(), clip.top()), pos2(band.right(), clip.top() + width))
+        } else if band.bottom() > clip.bottom() && band.top() < clip.bottom() {
+            Rect::from_min_max(pos2(band.left(), clip.bottom() - width), pos2(band.right(), clip.bottom()))
+        } else {
+            band
+        }
+    } else if band.left() < clip.left() && band.right() > clip.left() {
+        Rect::from_min_max(pos2(clip.left(), band.top()), pos2(clip.left() + width, band.bottom()))
+    } else if band.right() > clip.right() && band.left() < clip.right() {
+        Rect::from_min_max(pos2(clip.right() - width, band.top()), pos2(clip.right(), band.bottom()))
+    } else {
+        band
+    }
+}
+
+/// Snap a filled rect outward to whole physical pixels, so an axis-aligned fill covers
+/// every pixel it touches at full strength instead of spreading its edge over partial
+/// pixels (at 125% a 2 pt band is 2.5 px and its far edge otherwise lands mid-pixel,
+/// reading as a thin, light line). This is the identity only when every edge already lies
+/// on a physical pixel boundary — at an integer pixels-per-point a fractional edge still
+/// snaps outward by up to a pixel; non-finite input passes through unchanged.
+pub(crate) fn snap_rect_outward_px(rect: Rect, pixels_per_point: f32) -> Rect {
+    if !rect.is_finite() || !pixels_per_point.is_finite() || pixels_per_point <= 0.0 {
+        return rect;
+    }
+    let ppp = pixels_per_point;
+    Rect::from_min_max(
+        pos2((rect.left() * ppp).floor() / ppp, (rect.top() * ppp).floor() / ppp),
+        pos2((rect.right() * ppp).ceil() / ppp, (rect.bottom() * ppp).ceil() / ppp),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_selection(
     p: &Painter,
@@ -2286,9 +2655,7 @@ pub(crate) fn paint_selection(
     // The copied range's border is the marching dashes painted at the end of this function; a solid
     // outline under the same colour would hide them (and Excel drops the fill handle while ants are
     // on the copied range, because a drag from there means something else).
-    let copied_here = app.session.active().is_some_and(|d| {
-        app.session.clipboard.as_ref().is_some_and(|c| c.doc_uid == d.uid && c.sheet == d.wb.active_sheet && c.range == sel.current())
-    });
+    let copied_here = selection_is_copied(app, sel);
     // Editing a formula: outline its references instead of the selection.
     if let Some(ed) = &app.editor
         && ed.is_formula()
@@ -2311,29 +2678,38 @@ pub(crate) fn paint_selection(
         }
     }
     if cur_here && !copied_here {
-        for side in outline_bands(outline.expand(0.5), 2.0, p.clip_rect()) {
+        let clip = p.clip_rect();
+        let ppp = p.pixels_per_point();
+        for side in outline_bands(outline.expand(0.5), 2.0, clip) {
+            // At the cells area's edge the clip would keep only the inside half of the
+            // band (the A1 top edge read as a 0.5 pt sliver), and at fractional scales
+            // the band's far edge lands mid-pixel; keep the full width, snapped outward
+            // to whole physical pixels so every covered pixel is full-strength.
+            let side = snap_rect_outward_px(band_full_width_at_clip(side, clip, 2.0), ppp);
             p.rect_filled(side, 0.0, t.sel_border);
         }
     }
     if active_here && sel.ranges.len() > 1 {
         p.rect_stroke(active, 0.0, Stroke::new(1.0, t.sel_border), StrokeKind::Inside);
     }
-    // Fill handle (bottom-right of the current area).
-    if app.editor.is_none() && !copied_here && range_in_pane(RangeRef::cell(sel.current().end), rows, cols) {
+    // Fill handle (bottom-right of the current area). Page Layout paints it here,
+    // clipped to the page content rect by the caller; Normal view paints it once
+    // over the panes in paint_panes (see there).
+    if geo.paper.is_some() && app.editor.is_none() && !copied_here && range_in_pane(RangeRef::cell(sel.current().end), rows, cols) {
         let h = Rect::from_center_size(outline.right_bottom(), vec2(6.0, 6.0));
-        p.rect_filled(h.expand(1.0), 0.0, Color32::WHITE);
-        p.rect_filled(h, 0.0, t.sel_border);
+        paint_fill_handle_square(p, h, t);
     }
     // The previews arrive over 90 ms rather than popping in: a target outline at full weight on
     // the first pixel of movement reads as if the drop had already happened. Reduced motion
     // paints them at full weight immediately.
     let preview = preview_weight(crate::now_ms() - app.grid.drag_at, app.ui.reduce_motion);
 
-    // Fill-handle drag preview.
+    // Fill-handle drag preview: only the cells beyond the source will be written.
     if let crate::grid::Drag::Fill { target: Some(tr), .. } = &app.grid.drag
-        && range_in_pane(*tr, rows, cols)
+        && let Some(write) = fill_write_range(sel.current(), *tr)
+        && range_in_pane(write, rows, cols)
     {
-        let rr = geo.range_rect(sh, *tr);
+        let rr = geo.range_rect(sh, write);
         p.extend(egui::Shape::dashed_line(
             &[rr.left_top(), rr.right_top(), rr.right_bottom(), rr.left_bottom(), rr.left_top()],
             Stroke::new(1.5, Color32::from_gray(90).gamma_multiply(preview)),
@@ -2342,11 +2718,13 @@ pub(crate) fn paint_selection(
         ));
     }
     if let crate::grid::Drag::Move { to: Some(to), .. } = &app.grid.drag {
-        let r = sel.current();
-        let moved = RangeRef::new(*to, to.offset_clamped(r.height() as i64 - 1, r.width() as i64 - 1));
-        if range_in_pane(moved, rows, cols) {
+        let moved = moved_range(sel.current(), *to);
+        if moved != sel.current() && range_in_pane(moved, rows, cols) {
             let rr = geo.range_rect(sh, moved);
-            p.rect_stroke(rr, 0.0, Stroke::new(2.0, Color32::from_gray(110).gamma_multiply(preview)), StrokeKind::Middle);
+            // A wash, not a lid: the cells' contents show through. The same range drives the
+            // floating label and the release, so what is previewed is where the cells go.
+            p.rect_filled(rr, 0.0, t.sel_fill.gamma_multiply(0.75 * preview));
+            p.rect_stroke(rr, 0.0, Stroke::new(2.0, t.accent.gamma_multiply(preview)), StrokeKind::Inside);
         }
     }
     if let crate::grid::Drag::MoveCols { before: Some(before), .. } = &app.grid.drag {
@@ -2396,6 +2774,186 @@ pub(crate) fn paint_selection(
     }
 }
 
+/// The gap between the drop label and the target it describes.
+const DROP_HINT_GAP: f32 = 6.0;
+/// Clearance between the label and the edge of the pane it may occupy.
+const DROP_HINT_EDGE: f32 = 4.0;
+/// Clearance from the pointer, so the hint never sits under the hand doing the drag.
+const DROP_HINT_POINTER_CLEARANCE: f32 = 4.0;
+/// The hint's padding around its text.
+const DROP_HINT_PAD: egui::Margin = egui::Margin::symmetric(6, 3);
+
+/// The range a border drag lands on with its grab cell at `to`.
+fn moved_range(src: RangeRef, to: CellRef) -> RangeRef {
+    RangeRef::new(to, to.offset_clamped(src.height() as i64 - 1, src.width() as i64 - 1))
+}
+
+/// The part of a drop target that is visible, and the pane with the largest part of it. A target
+/// scrolled under frozen rows or columns has no visible part; the label is not shown for it.
+fn visible_drop_target(geo: &Geo, sh: &Sheet, target: RangeRef) -> Option<(Rect, Rect)> {
+    let target_rect = geo.range_rect(sh, target);
+    let mut visible: Option<Rect> = None;
+    let mut bounds: Option<Rect> = None;
+    let mut largest = 0.0;
+    for pane in geo.range_panes(target) {
+        let pane = pane.intersect(geo.cells);
+        let piece = target_rect.intersect(pane);
+        if piece.width() <= 0.0 || piece.height() <= 0.0 {
+            continue;
+        }
+        visible = Some(visible.map_or(piece, |rect: Rect| rect.union(piece)));
+        let area = piece.area();
+        if bounds.is_none() || area > largest {
+            largest = area;
+            bounds = Some(pane);
+        }
+    }
+    Some((visible?, bounds?))
+}
+
+/// Where the label sits outside `target`: above then below, flipping sides when either edge has no
+/// room, clamped into `bounds` and kept clear of the pointer. `None` when the pane has no room.
+fn drop_hint_position(target: Rect, pointer: Option<Pos2>, bounds: Rect, size: egui::Vec2) -> Option<Pos2> {
+    let bounds = bounds.shrink(DROP_HINT_EDGE);
+    if bounds.width() < size.x || bounds.height() < size.y {
+        return None;
+    }
+    let pointer = pointer.map(|p| Rect::from_center_size(p, vec2(1.0, 1.0)).expand(DROP_HINT_POINTER_CLEARANCE));
+    let candidates = [
+        pos2(target.left(), target.top() - DROP_HINT_GAP - size.y),
+        pos2(target.right() - size.x, target.top() - DROP_HINT_GAP - size.y),
+        pos2(target.left(), target.bottom() + DROP_HINT_GAP),
+        pos2(target.right() - size.x, target.bottom() + DROP_HINT_GAP),
+        pos2(target.left() - DROP_HINT_GAP - size.x, target.top()),
+        pos2(target.right() + DROP_HINT_GAP, target.top()),
+        pos2(target.left() - DROP_HINT_GAP - size.x, target.bottom() - size.y),
+        pos2(target.right() + DROP_HINT_GAP, target.bottom() - size.y),
+    ];
+    for at in candidates {
+        let at = pos2(at.x.clamp(bounds.left(), bounds.right() - size.x), at.y.clamp(bounds.top(), bounds.bottom() - size.y));
+        let rect = Rect::from_min_size(at, size);
+        if rect.intersects(target) || pointer.is_some_and(|p| rect.intersects(p)) {
+            continue;
+        }
+        return Some(at);
+    }
+    None
+}
+
+/// The moving/copying or filling label shown beside a drag. It names the cells the release will
+/// change, follows the live modifier where one changes the command, and is drawn above the sheet
+/// without taking the pointer from the drag. The border drag's target is its destination; a fill's
+/// target is the whole source-plus-extension area, while the label names only the written part.
+fn paint_drag_hint(app: &SheetApp, ui: &egui::Ui, geo: &Geo, sh: &Sheet, sel: &cella_engine::Selection, t: &Tokens) {
+    let src = sel.current();
+    let (target, named, template) = match &app.grid.drag {
+        Drag::Move { to: Some(to), .. } => {
+            if *to == src.start {
+                return;
+            }
+            let target = moved_range(src, *to);
+            let template = if ui.input(|i| i.modifiers.command) { "Copy to {}" } else { "Move to {}" };
+            (target, target, template)
+        }
+        Drag::Fill { target: Some(target), menu, .. } => {
+            let Some(write) = fill_write_range(src, *target) else { return };
+            let template = if *menu {
+                "Release to choose fill mode {}"
+            } else if fill_drag_mode(ui.input(|i| i.modifiers.command)) == "alternate" {
+                "Alternate fill {}"
+            } else {
+                "AutoFill {}"
+            };
+            (*target, write, template)
+        }
+        _ => return,
+    };
+    let Some((visible, bounds)) = visible_drop_target(geo, sh, target) else { return };
+    let visible = geo.mirror_rect(visible);
+    let bounds = geo.mirror_rect(bounds);
+    let label = crate::widgets::tr(ui, template).replace("{}", &named.a1());
+    let font = theme::ui_font(12.0);
+    let galley = ui.painter().layout_no_wrap(label.clone(), font.clone(), t.text);
+    let size = galley.size() + vec2(f32::from(DROP_HINT_PAD.left) * 2.0 + 2.0, f32::from(DROP_HINT_PAD.top) * 2.0 + 2.0);
+    let pointer = ui.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()));
+    let Some(at) = drop_hint_position(visible, pointer, bounds, size) else { return };
+    egui::Area::new(egui::Id::unique("cella.drag_drop_hint")).order(egui::Order::Tooltip).constrain(false).interactable(false).fixed_pos(at).show(
+        ui.ctx(),
+        |ui| {
+            egui::Frame::new().fill(t.menu_bg).stroke(Stroke::new(1.0, t.input_border)).corner_radius(4.0).inner_margin(DROP_HINT_PAD).show(
+                ui,
+                |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(label).font(font).color(t.text)).extend());
+                },
+            );
+        },
+    );
+}
+
+/// How a row or column header reads: the plain strip, one crossed by the selection, or the one
+/// holding the active cell — the point the correction line starts from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeaderState {
+    Idle,
+    Selected,
+    Active,
+}
+
+impl HeaderState {
+    fn of(selected: bool, active: bool) -> HeaderState {
+        if active {
+            HeaderState::Active
+        } else if selected {
+            HeaderState::Selected
+        } else {
+            HeaderState::Idle
+        }
+    }
+
+    /// The fill behind the header's letters. The active header leans toward the accent, so its
+    /// fill, the selection fill and the outline read as one line instead of three unrelated marks.
+    fn fill(self, t: &Tokens) -> Color32 {
+        match self {
+            HeaderState::Idle => t.header_bg,
+            HeaderState::Selected => t.header_sel_bg,
+            HeaderState::Active => blend(t.header_sel_bg, t.accent, ACTIVE_HEADER_TINT),
+        }
+    }
+
+    fn ink(self, t: &Tokens) -> Color32 {
+        match self {
+            HeaderState::Idle => t.header_text,
+            HeaderState::Selected | HeaderState::Active => t.header_sel_text,
+        }
+    }
+
+    /// The active header draws the rule; a header merely crossed by the selection does not.
+    fn draws_rule(self) -> bool {
+        self == HeaderState::Active
+    }
+}
+
+/// A rule that reads on `fill`: the selection outline's own ink when it clears the graphic floor
+/// (so the header's rule and the outline are one line), the accent when the outline does not read
+/// on a dark header, and the funnel's ink otherwise (high contrast paints yellow on yellow).
+fn header_rule_color(t: &Tokens, fill: Color32) -> Color32 {
+    [t.sel_border, t.accent].into_iter().find(|ink| contrast(*ink, fill) >= GRAPHIC_CONTRAST).unwrap_or_else(|| filter_ink(fill, t))
+}
+
+/// The 2 px rule a header draws where it meets the grid: a whole-line selection keeps its rule (as
+/// before), and the active header in a range selection gets one at the selection outline's weight,
+/// so the header and the outline are the same line. Plain and merely selected headers draw none.
+fn header_rule(state: HeaderState, full: bool, t: &Tokens) -> Option<Stroke> {
+    if full {
+        Some(Stroke::new(2.0, header_rule_color(t, t.header_all_bg)))
+    } else if state.draws_rule() {
+        Some(Stroke::new(2.0, header_rule_color(t, state.fill(t))))
+    } else {
+        None
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_headers(
     p: &Painter,
     geo: &Geo,
@@ -2404,8 +2962,13 @@ pub(crate) fn paint_headers(
     t: &Tokens,
     quads: &[((u32, u32), (u32, u32), Rect)],
     headings: &[TableHeading],
+    crosshair: Option<&Crosshair>,
 ) {
     let font = theme::ui_font(heading_font_size(geo.z));
+    let active = sel.active;
+    // Header rules are painted after the strip's own 1 px edge: drawn first they lose half their
+    // width to it (a 2 px rule and a 1 px line share the same edge).
+    let mut rules: Vec<(Painter, [Pos2; 2], Stroke)> = Vec::new();
     // The headers' own area: inside the outline bands.
     let r = Rect::from_min_max(pos2(geo.head_left(), geo.head_top()), geo.rect.max);
     let top = Rect::from_min_max(pos2(geo.cells.left(), r.top()), pos2(r.right(), geo.cells.top()));
@@ -2443,9 +3006,14 @@ pub(crate) fn paint_headers(
                 }
                 let x = geo.x(sh, c);
                 let cr = Rect::from_min_size(pos2(x, top.top()), vec2(w, top.height()));
-                if col_sel(c) {
-                    pc.rect_filled(cr, 0.0, if full_col(c) { t.header_all_bg } else { t.header_sel_bg });
-                    pc.line_segment([pos2(cr.left(), cr.bottom() - 1.0), pos2(cr.right(), cr.bottom() - 1.0)], Stroke::new(2.0, t.accent));
+                let state = HeaderState::of(col_sel(c), c == active.col);
+                let full = full_col(c);
+                let fill = if full { t.header_all_bg } else { state.fill(t) };
+                if state != HeaderState::Idle || full {
+                    pc.rect_filled(cr, 0.0, fill);
+                }
+                if let Some(stroke) = header_rule(state, full, t) {
+                    rules.push((pc.clone(), [pos2(cr.left(), cr.bottom() - 1.0), pos2(cr.right(), cr.bottom() - 1.0)], stroke));
                 }
                 pc.line_segment([pos2(cr.right() - 0.5, cr.top() + 3.0), pos2(cr.right() - 0.5, cr.bottom())], Stroke::new(1.0, t.header_line));
                 let (before, after) = hidden_around(c, |i| sh.col_width(i));
@@ -2454,7 +3022,7 @@ pub(crate) fn paint_headers(
                         pc.line_segment([pos2(x + dx, cr.top() + 3.0), pos2(x + dx, cr.bottom())], hidden_mark);
                     }
                 }
-                let color = if col_sel(c) { t.header_sel_text } else { t.header_text };
+                let color = state.ink(t);
                 match headings.iter().find(|h| h.col == c) {
                     Some(h) => {
                         // The name is cut off at the button, as a cell's text is at its neighbour.
@@ -2463,12 +3031,18 @@ pub(crate) fn paint_headers(
                         let pad = 4.0 * (geo.z / DISPLAY_SCALE).max(0.75);
                         pc.with_clip_rect(room).text(pos2(cr.left() + pad, cr.center().y), Align2::LEFT_CENTER, &h.name, font.clone(), color);
                         if let Some(b) = h.button {
-                            paint_filter_button(&pc, b, cr, h.filtered, h.hidden);
+                            paint_filter_button(&pc, b, cr, fill, None, h.filtered, h.hidden);
                         }
                     }
                     None => {
                         pc.text(cr.center(), Align2::CENTER_CENTER, col_to_letters(c), font.clone(), color);
                     }
+                }
+                if crosshair.is_some_and(|xh| xh.col == c) {
+                    let k = (geo.z / DISPLAY_SCALE).max(0.75);
+                    let w = (cr.width() * 0.35).clamp(6.0, 24.0 * k);
+                    let r = Rect::from_min_max(pos2(cr.center().x - w / 2.0, cr.bottom() - 3.0 * k), pos2(cr.center().x + w / 2.0, cr.bottom()));
+                    pc.rect_filled(r, 1.0, t.crosshair_tick);
                 }
             }
         }
@@ -2484,9 +3058,14 @@ pub(crate) fn paint_headers(
                 }
                 let y = geo.y(sh, rr);
                 let cr = Rect::from_min_size(pos2(left.left(), y), vec2(left.width(), h));
-                if row_sel(rr) {
-                    pr.rect_filled(cr, 0.0, if full_row(rr) { t.header_all_bg } else { t.header_sel_bg });
-                    pr.line_segment([pos2(cr.right() - 1.0, cr.top()), pos2(cr.right() - 1.0, cr.bottom())], Stroke::new(2.0, t.accent));
+                let state = HeaderState::of(row_sel(rr), rr == active.row);
+                let full = full_row(rr);
+                let fill = if full { t.header_all_bg } else { state.fill(t) };
+                if state != HeaderState::Idle || full {
+                    pr.rect_filled(cr, 0.0, fill);
+                }
+                if let Some(stroke) = header_rule(state, full, t) {
+                    rules.push((pr.clone(), [pos2(cr.right() - 1.0, cr.top()), pos2(cr.right() - 1.0, cr.bottom())], stroke));
                 }
                 pr.line_segment([pos2(cr.left() + 3.0, cr.bottom() - 0.5), pos2(cr.right(), cr.bottom() - 0.5)], Stroke::new(1.0, t.header_line));
                 let (before, after) = hidden_around(rr, |i| sh.row_height(i));
@@ -2499,14 +3078,15 @@ pub(crate) fn paint_headers(
                 if filtered_row && !row_sel(rr) {
                     pr.line_segment([pos2(cr.right() - 1.0, cr.top()), pos2(cr.right() - 1.0, cr.bottom())], Stroke::new(2.0, t.accent));
                 }
-                let color = if row_sel(rr) {
-                    t.header_sel_text
-                } else if filtered_row {
-                    t.accent
-                } else {
-                    t.header_text
-                };
+                let color = if filtered_row && state == HeaderState::Idle { t.accent } else { state.ink(t) };
                 pr.text(cr.center(), Align2::CENTER_CENTER, (rr as u64 + 1).to_string(), font.clone(), color);
+                if crosshair.is_some_and(|xh| xh.row == rr) {
+                    let k = (geo.z / DISPLAY_SCALE).max(0.75);
+                    let w = 3.0 * k;
+                    let h = (cr.height() * 0.35).clamp(4.0, 18.0 * k);
+                    let r = Rect::from_min_max(pos2(cr.right() - w, cr.center().y - h / 2.0), pos2(cr.right(), cr.center().y + h / 2.0));
+                    pr.rect_filled(r, 1.0, t.crosshair_tick);
+                }
             }
         }
     }
@@ -2518,15 +3098,211 @@ pub(crate) fn paint_headers(
         pos2(corner.right() - 3.0, corner.bottom() - 3.0),
         pos2(corner.left() + 7.0, corner.bottom() - 3.0),
     ];
-    p.add(egui::Shape::convex_polygon(tri, Color32::from_gray(190), Stroke::NONE));
+    p.add(egui::Shape::convex_polygon(tri, filter_quiet_ink(t.header_bg, t), Stroke::NONE));
     p.line_segment([pos2(r.left(), geo.cells.top() - 0.5), pos2(r.right(), geo.cells.top() - 0.5)], Stroke::new(1.0, t.header_line));
     p.line_segment([pos2(geo.cells.left() - 0.5, r.top()), pos2(geo.cells.left() - 0.5, r.bottom())], Stroke::new(1.0, t.header_line));
+    // Now the selected and active headers' rules: over the 1 px edge they share with the grid, so
+    // the header's fill and the line that meets the selection read as one mark.
+    for (painter, points, stroke) in rules {
+        painter.line_segment(points, stroke);
+    }
 }
 
 /// Whether the line before / after visible line `i` is hidden (zero size), so its header edges
 /// get the hidden marker. Line 0 has nothing before it.
 fn hidden_around(i: u32, size: impl Fn(u32) -> f32) -> (bool, bool) {
     (i > 0 && size(i - 1) <= 0.0, i < u32::MAX && size(i + 1) <= 0.0)
+}
+
+#[cfg(test)]
+mod header_paint_tests {
+    use super::*;
+
+    /// Every fill a header can put a mark on: the strip itself, a selected header, the active
+    /// header, a whole-column selection, and a workbook table header's own fill — the sample
+    /// table's dark blue, where the theme's dim funnel ink used to vanish.
+    fn header_fills(t: &Tokens) -> [(&'static str, Color32); 8] {
+        [
+            ("idle", HeaderState::Idle.fill(t)),
+            ("selected", HeaderState::Selected.fill(t)),
+            ("active", HeaderState::Active.fill(t)),
+            ("whole column", t.header_all_bg),
+            ("table header", Color32::from_rgb(0x15, 0x60, 0x82)),
+            // Mid tones are where a luminance-threshold choice gives up: the ink is measured.
+            ("mid blue", Color32::from_rgb(0x00, 0xB0, 0xFF)),
+            ("bright blue", Color32::from_rgb(0x00, 0xC0, 0xFF)),
+            ("mid grey", Color32::from_rgb(0x80, 0x80, 0x80)),
+        ]
+    }
+
+    #[test]
+    fn the_active_header_reads_apart_from_the_selected_one() {
+        assert_eq!(HeaderState::of(false, false), HeaderState::Idle);
+        assert_eq!(HeaderState::of(true, false), HeaderState::Selected);
+        // The active cell always sits inside a selected area; the active state wins.
+        assert_eq!(HeaderState::of(true, true), HeaderState::Active);
+        assert_eq!(HeaderState::of(false, true), HeaderState::Active);
+        for t in [Tokens::light(), Tokens::dark(), Tokens::high_contrast()] {
+            assert_ne!(HeaderState::Active.fill(&t), HeaderState::Selected.fill(&t), "the active header has its own fill");
+            // Only the active header draws the rule, at the selection outline's weight.
+            assert!(header_rule(HeaderState::Idle, false, &t).is_none());
+            assert!(header_rule(HeaderState::Selected, false, &t).is_none());
+            assert_eq!(header_rule(HeaderState::Active, false, &t).map(|s| s.width), Some(2.0));
+            for state in [HeaderState::Idle, HeaderState::Selected, HeaderState::Active] {
+                assert_eq!(header_rule(state, true, &t).map(|s| s.width), Some(2.0), "a whole-column selection keeps its rule");
+            }
+        }
+    }
+
+    /// G: the focus-crosshair tick is painted only on the active header, on top of
+    /// `HeaderState::Active.fill(t)` (the real blended active fill, not a copy of the formula).
+    /// WCAG graphical contrast needs 3:1 there for all three themes.
+    #[test]
+    fn crosshair_tick_reads_on_the_active_header_fill() {
+        for t in [Tokens::light(), Tokens::dark(), Tokens::high_contrast()] {
+            let active_fill = HeaderState::Active.fill(&t);
+            let ratio = contrast(t.crosshair_tick, active_fill);
+            assert!(ratio >= GRAPHIC_CONTRAST, "crosshair tick on active header {ratio:.2}:1");
+        }
+    }
+
+    #[test]
+    fn every_header_ink_reads_on_its_own_fill() {
+        for t in [Tokens::light(), Tokens::dark(), Tokens::high_contrast()] {
+            let active_fill = HeaderState::Active.fill(&t);
+            for ink in [HeaderState::Active.ink(&t), HeaderState::Selected.ink(&t)] {
+                let ratio = contrast(ink, active_fill);
+                assert!(ratio >= GRAPHIC_CONTRAST, "active header ink {ratio:.2}:1");
+            }
+            for (state, fill) in [
+                (HeaderState::Idle, HeaderState::Idle.fill(&t)),
+                (HeaderState::Selected, HeaderState::Selected.fill(&t)),
+                (HeaderState::Active, active_fill),
+            ] {
+                if let Some(rule) = header_rule(state, false, &t) {
+                    let ratio = contrast(rule.color, fill);
+                    assert!(ratio >= GRAPHIC_CONTRAST, "active header rule {ratio:.2}:1");
+                }
+            }
+            if let Some(rule) = header_rule(HeaderState::Selected, true, &t) {
+                let ratio = contrast(rule.color, t.header_all_bg);
+                assert!(ratio >= GRAPHIC_CONTRAST, "whole-column rule {ratio:.2}:1");
+            }
+        }
+    }
+
+    /// The bug: on the sample's dark blue table header the funnel took its ink from the theme
+    /// alone and disappeared. The ink is chosen against the fill, so the mark reads on any header.
+    #[test]
+    fn the_funnel_reads_on_a_dark_table_header() {
+        let blue = Color32::from_rgb(0x15, 0x60, 0x82);
+        for t in [Tokens::light(), Tokens::dark(), Tokens::high_contrast()] {
+            let full = contrast(filter_ink(blue, &t), blue);
+            assert!(full >= GRAPHIC_CONTRAST, "full funnel on the table header {full:.2}:1");
+            let quiet = contrast(filter_quiet_ink(blue, &t), blue);
+            assert!(quiet >= GRAPHIC_CONTRAST, "resting funnel on the table header {quiet:.2}:1");
+            let filtered = contrast(filter_mark(true, false, blue, &t).ink, blue);
+            assert!(filtered >= GRAPHIC_CONTRAST, "filtered funnel on the table header {filtered:.2}:1");
+        }
+    }
+
+    #[test]
+    fn the_funnel_and_its_quiet_state_read_on_every_header_fill() {
+        for t in [Tokens::light(), Tokens::dark(), Tokens::high_contrast()] {
+            for (name, bg) in header_fills(&t) {
+                let full = contrast(filter_ink(bg, &t), bg);
+                let quiet = contrast(filter_quiet_ink(bg, &t), bg);
+                assert!(full >= GRAPHIC_CONTRAST, "{name}: full funnel {full:.2}:1");
+                assert!(quiet >= GRAPHIC_CONTRAST, "{name}: resting funnel {quiet:.2}:1");
+                // A filtered header reads as the fuller mark; the quiet state is never stronger.
+                assert!(full >= quiet, "{name}: {full:.2} vs {quiet:.2}");
+                let filtered = contrast(filter_mark(true, false, bg, &t).ink, bg);
+                assert!(filtered >= GRAPHIC_CONTRAST, "{name}: filtered funnel {filtered:.2}:1");
+            }
+        }
+    }
+
+    /// Regression (05): a filtered column's mark differs from the resting one in shape
+    /// (filled funnel vs outline) and takes the theme accent whenever the accent reads on
+    /// the fill — on light, dark and high-contrast headers and on coloured table headers —
+    /// and the funnel's ink always stays inside its button, clear of sort/crosshair marks.
+    #[test]
+    fn a_filtered_header_mark_differs_in_shape_and_theme_colour() {
+        for t in [Tokens::light(), Tokens::dark(), Tokens::high_contrast()] {
+            for (name, bg) in header_fills(&t) {
+                let resting = filter_mark(false, false, bg, &t);
+                let filtered = filter_mark(true, false, bg, &t);
+                assert_ne!(resting.shape, filtered.shape, "{name}: filtered must not share the resting shape");
+                assert_eq!(filtered.shape, FilterMarkShape::Filled, "{name}");
+                assert_eq!(resting.shape, FilterMarkShape::Outline, "{name}");
+                let ratio = contrast(filtered.ink, bg);
+                assert!(ratio >= GRAPHIC_CONTRAST, "{name}: filtered funnel {ratio:.2}:1");
+                if contrast(t.accent, bg) >= GRAPHIC_CONTRAST {
+                    assert_eq!(filtered.ink, t.accent, "{name}: filtered funnel takes the theme accent");
+                }
+            }
+        }
+        for side in [10.0_f32, 16.0, 18.0] {
+            let icon_rect = Rect::from_min_size(pos2(100.0, 50.0), vec2(side, side)).shrink(1.5);
+            for pt in filter_shape_points(icon_rect) {
+                assert!(icon_rect.contains(pt), "funnel point {pt:?} stays inside {icon_rect:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_select_all_corner_triangle_reads_on_the_header() {
+        for t in [Tokens::light(), Tokens::dark(), Tokens::high_contrast()] {
+            let ratio = contrast(filter_quiet_ink(t.header_bg, &t), t.header_bg);
+            assert!(ratio >= GRAPHIC_CONTRAST, "corner triangle {ratio:.2}:1");
+        }
+    }
+
+    /// A note's marker owns the cell's top-right corner, and on a default 20 px row the filter
+    /// button (2 px in from the bottom and right, 16 px tall) overlaps that corner. Chrome must
+    /// not paint there: the button's surface is cut out of the marker's corner, and the marker is
+    /// painted after the button.
+    #[test]
+    fn a_note_marker_keeps_its_corner_clear_of_the_filter_button() {
+        let cell = Rect::from_min_size(pos2(100.0, 50.0), vec2(64.0, 20.0));
+        let button = Rect::from_min_size(pos2(cell.right() - 18.0, cell.bottom() - 18.0), vec2(16.0, 16.0));
+        let corner = marker_corner(cell, 1.0);
+        assert!(button.intersects(corner), "the 20 px row is why the button has to give way");
+        for part in filter_surface(button, Some(corner)) {
+            assert!(!part.intersects(corner.shrink(0.01)), "no button paint inside the marker's corner: {part:?}");
+            if part.is_positive() {
+                assert!(button.contains_rect(part), "the surface stays inside the button: {part:?}");
+            }
+        }
+        // A tall row keeps the button clear of the marker, so its surface is the whole button.
+        let tall = Rect::from_min_size(pos2(100.0, 50.0), vec2(64.0, 44.0));
+        let tall_button = Rect::from_min_size(pos2(tall.right() - 20.0, tall.bottom() - 20.0), vec2(18.0, 18.0));
+        assert_eq!(filter_surface(tall_button, Some(marker_corner(tall, 1.0))), [tall_button, Rect::NOTHING]);
+        assert_eq!(filter_surface(button, None), [button, Rect::NOTHING]);
+        // The marker's triangle covers exactly that corner.
+        let pts = marker_points(cell, 1.0);
+        assert_eq!(pts[0], cell.right_top());
+        assert!((pts[1].x - cell.right()).abs() < 1e-4 && (pts[1].y - (cell.top() + 6.0)).abs() < 1e-4);
+        assert!((pts[2].x - (cell.right() - 6.0)).abs() < 1e-4 && (pts[2].y - cell.top()).abs() < 1e-4);
+    }
+
+    /// The sample's Growth (H4) sits in a 44 px table-header row at 2×: a 12 px marker corner and
+    /// an 18 px filter button two zoomed pixels in from the edges. They do not touch there — the
+    /// tight 4×4 overlap only happens on a default 20 px row (the test above).
+    #[test]
+    fn the_sample_table_header_keeps_its_note_clear_of_the_filter_button() {
+        let cell = Rect::from_min_size(pos2(1350.0, 569.0), vec2(88.0, 44.0));
+        let corner = marker_corner(cell, 2.0);
+        let button = Rect::from_min_size(pos2(cell.right() - 22.0, cell.bottom() - 22.0), vec2(18.0, 18.0));
+        assert!(cell.contains_rect(corner), "the marker stays inside the header cell");
+        assert!(!button.intersects(corner), "a tall header row keeps the button away from the marker");
+        assert_eq!(filter_surface(button, Some(corner)), [button, Rect::NOTHING]);
+        // A right triangle with its legs on the cell's top and right edges: nothing is cut off.
+        let pts = marker_points(cell, 2.0);
+        assert_eq!(pts[0], cell.right_top());
+        assert!((pts[1].y - (cell.top() + 12.0)).abs() < 1e-4 && (pts[1].x - cell.right()).abs() < 1e-4);
+        assert!((pts[2].x - (cell.right() - 12.0)).abs() < 1e-4 && (pts[2].y - cell.top()).abs() < 1e-4);
+    }
 }
 
 // ------------------------------------------------------------------ interaction
@@ -2634,9 +3410,8 @@ fn update_cursor(app: &mut SheetApp, ui: &egui::Ui, resp: &egui::Response, geo: 
     let sel = app.session.active().map(|d| d.selection.clone()).unwrap_or_default();
     let cur_rect = geo.range_rect(sh, sel.current());
     let handle = Rect::from_center_size(cur_rect.right_bottom(), vec2(9.0, 9.0));
-    let handle_panes = geo.range_panes(RangeRef::cell(sel.current().end));
     let border_panes = geo.range_panes(sel.current());
-    let on_handle = handle.contains(p) && handle_panes.iter().any(|r| r.contains(p));
+    let on_handle = fill_handle_hit(geo, sh, &sel, handle, p);
     let on_cur_border = on_border(cur_rect, p) && border_panes.iter().any(|r| r.contains(p));
     // A timeline shows no resize handles (it has no move command), so it must not show their cursors either.
     let selected_object = crate::chartview::hit(app, geo, sh, p).filter(|&(kind, id, _)| kind != "timeline" && app.selected_chart == Some(id));
@@ -2676,6 +3451,11 @@ fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Response, geo: &
     if app.text_box_editor.is_some() || app.grid.hf_edit.is_some() {
         return;
     }
+    // H: while the Data Validation list picker owns the sheet, grid pointer handling must not
+    // change the real selection, start a fill/move/resize drag, or edit a cell (list_pick.rs).
+    if app.dialog.as_ref().is_some_and(|d| d.list_pick.is_some()) {
+        return;
+    }
     let ctx = ui.ctx().clone();
     // Enter/Space synthesize egui clicks; only real pointer clicks use sheet coordinates.
     let primary_clicked = resp.clicked_by(egui::PointerButton::Primary);
@@ -2690,11 +3470,12 @@ fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Response, geo: &
     let sel = app.session.active().map(|d| d.selection.clone()).unwrap_or_default();
     let cur_rect = geo.range_rect(sh, sel.current());
     let handle = Rect::from_center_size(cur_rect.right_bottom(), vec2(9.0, 9.0));
-    // The fill handle and the move border only react in the panes where they are painted, not
-    // over the frozen rows/columns that a scrolled selection lies under.
-    let handle_panes = geo.range_panes(RangeRef::cell(sel.current().end));
+    // The move border only reacts in the panes where it is painted, not over the frozen
+    // rows/columns that a scrolled selection lies under. The fill handle is painted as an
+    // overlay square centred on the selection corner, which can sit on a freeze boundary,
+    // so it reacts anywhere on that square.
     let border_panes = geo.range_panes(sel.current());
-    let on_handle = |p: Pos2| handle.contains(p) && handle_panes.iter().any(|r| r.contains(p));
+    let on_handle = |p: Pos2| fill_handle_hit(geo, sh, &sel, handle, p);
     let on_cur_border = |p: Pos2| on_border(cur_rect, p) && border_panes.iter().any(|r| r.contains(p));
 
     let (freeze_cols, freeze_rows) = freeze_handles(geo);
@@ -2950,6 +3731,12 @@ fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Response, geo: &
         }
         // Where the press began (a drag is only recognised after the pointer has moved).
         let Some(p) = pointer.press_origin().map(|p| geo.mirror_pos(p)).or(pos) else { return };
+        // This press branch returns early on most paths (the plain-cell select below included),
+        // before the request_focus at the end of `interact`. egui only auto-focuses a widget
+        // once a drag starts, so a plain click — press and release without movement — selected
+        // the cell but left keyboard focus wherever it was (a Find field, say), and every
+        // following keypress was dead on the sheet. Take focus here, for every press path.
+        resp.request_focus();
         // The outline band's − / + and level buttons act on release, like buttons.
         if let Some(action) = crate::outline::hit(geo, sh, p) {
             if primary_clicked {
@@ -3131,21 +3918,9 @@ fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Response, geo: &
     if resp.dragged()
         && let Some(p) = pos
     {
-        // Auto-scroll near edges.
-        let edge = 24.0;
-        let mut auto = egui::Vec2::ZERO;
-        if p.y > geo.cells.bottom() - edge {
-            auto.y = 20.0;
-        }
-        if p.y < geo.cells.top() + edge * 0.5 && !matches!(app.grid.drag, Drag::ResizeRow { .. }) {
-            auto.y = -20.0;
-        }
-        if p.x > geo.cells.right() - edge {
-            auto.x = 30.0;
-        }
-        if p.x < geo.cells.left() + edge * 0.5 && !matches!(app.grid.drag, Drag::ResizeCol { .. }) {
-            auto.x = -30.0;
-        }
+        // Auto-scroll near edges: one step per frame, applied below. A still pointer produces
+        // no new frames on its own, so an in-band hold requests the next frame itself.
+        let auto = edge_auto_scroll(geo.cells, p, &app.grid.drag);
         let pc = CellRef::new(
             geo.row_at(sh, p.y.clamp(geo.cells.top() + 1.0, geo.cells.bottom() - 1.0)),
             geo.col_at(sh, p.x.clamp(geo.cells.left() + 1.0, geo.cells.right() - 1.0)),
@@ -3158,6 +3933,15 @@ fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Response, geo: &
                 let _ = app.session.run("edit.undo", json!({}));
             }
             app.toast = None;
+            return;
+        }
+        // A border drag or a left-button fill changes nothing until release, so Esc only has to
+        // drop the preview. A right-button fill's own release path already owns its Escape.
+        if matches!(app.grid.drag, Drag::Move { .. } | Drag::Fill { menu: false, .. })
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            app.grid.drag = Drag::None;
+            app.grid.drag_select = false;
             return;
         }
         match app.grid.drag.clone() {
@@ -3299,10 +4083,32 @@ fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Response, geo: &
                 }
             }
         }
+        if auto != egui::Vec2::ZERO {
+            // The step above lands after this frame's paint, and holding still in the band
+            // brings no pointer events to drive another frame: ask for the next one so the
+            // hold keeps scrolling. Out of band the step is zero and the loop stops, as it
+            // does on release, when `dragged` clears.
+            ctx.request_repaint();
+        }
     }
 
     // Release.
     if resp.drag_stopped() || (!pointer.any_down() && app.grid.drag != Drag::None && !resp.dragged()) {
+        // A fill released outside the sheet is cancelled: the last in-grid target must not write.
+        if matches!(app.grid.drag, Drag::Fill { .. }) && !pos.is_some_and(|p| geo.in_cells(p)) {
+            let _ = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            app.grid.drag = Drag::None;
+            app.grid.drag_select = false;
+            return;
+        }
+        // Esc ends a border drag or a left-button fill without touching the cells or the clipboard.
+        if matches!(app.grid.drag, Drag::Move { .. } | Drag::Fill { menu: false, .. })
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            app.grid.drag = Drag::None;
+            app.grid.drag_select = false;
+            return;
+        }
         // Esc mid-drag (egui ends the drag on Esc too): the object goes back, and the drag's own
         // undo entry is dropped with it, so a cancelled drag leaves no step behind.
         if app.grid.drag.is_object() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
@@ -3327,21 +4133,29 @@ fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Response, geo: &
             Drag::Rows(_) | Drag::Cols(_) => format_painter_apply(app),
             // Esc mid-drag lands here too (egui ends the drag on Esc): no menu, and the key is
             // spent on the drag so the grid's Esc doesn't also drop the copy.
-            Drag::Fill { target: Some(t), menu: true } => {
+            // The release frame no longer reports `dragged`, so a fill recomputes its target from
+            // this frame's pointer: a same-frame move or a return into the source must win.
+            Drag::Fill { target: Some(_), menu: true } => {
                 if let Some(p) = pos
-                    && t != sel.current()
                     && !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
                 {
-                    app.grid.fill_menu = Some((sel.current(), t, geo.mirror_pos(p)));
+                    let src = sel.current();
+                    let target = fill_target(src, geo.cell_at(sh, p));
+                    if target != src {
+                        app.grid.fill_menu = Some((src, target, geo.mirror_pos(p)));
+                    }
                 }
             }
-            Drag::Fill { target: Some(t), menu: false } => {
-                let src = sel.current();
-                if t != src {
-                    // Ctrl (Cmd on macOS) swaps copying and extending, as in Excel.
-                    let mode = if mods.command { "alternate" } else { "series" };
-                    if let Err(e) = app.run("edit.autoFill", json!({"source": src.a1(), "target": t.a1(), "mode": mode})) {
-                        app.message = Some(("Cella".into(), crate::clean_error(&e)));
+            Drag::Fill { target: Some(_), menu: false } => {
+                if let Some(p) = pos {
+                    let src = sel.current();
+                    let target = fill_target(src, geo.cell_at(sh, p));
+                    if target != src {
+                        // Ctrl (Cmd on macOS) swaps copying and extending, as in Excel.
+                        let mode = fill_drag_mode(mods.command);
+                        if let Err(e) = app.run("edit.autoFill", json!({"source": src.a1(), "target": target.a1(), "mode": mode})) {
+                            app.message = Some(("Cella".into(), crate::clean_error(&e)));
+                        }
                     }
                 }
             }
@@ -3513,6 +4327,65 @@ fn scroll_by(app: &mut SheetApp, d: egui::Vec2) {
     }
 }
 
+/// The per-frame scroll step while a drag is held in a grid edge band: 24 px bands at the
+/// right and bottom edges, 12 px at the left and top, stepping 30 px sideways and 20 px up or
+/// down per frame. Each drag kind scrolls only the axes its handler in `interact` passes to
+/// `scroll_by`, so kinds that never scroll (resizing, freezing, timelines) read as zero here —
+/// which is also what keeps the caller from requesting frames for them.
+fn edge_auto_scroll(cells: Rect, p: Pos2, drag: &Drag) -> egui::Vec2 {
+    let edge = 24.0;
+    let mut auto = egui::Vec2::ZERO;
+    if p.y > cells.bottom() - edge {
+        auto.y = 20.0;
+    }
+    if p.y < cells.top() + edge * 0.5 && !matches!(drag, Drag::ResizeRow { .. }) {
+        auto.y = -20.0;
+    }
+    if p.x > cells.right() - edge {
+        auto.x = 30.0;
+    }
+    if p.x < cells.left() + edge * 0.5 && !matches!(drag, Drag::ResizeCol { .. }) {
+        auto.x = -30.0;
+    }
+    match drag {
+        Drag::Select | Drag::Move { .. } | Drag::Object(_) => auto,
+        Drag::Rows(_) => vec2(0.0, auto.y),
+        Drag::Cols(_) | Drag::MoveCols { .. } => vec2(auto.x, 0.0),
+        Drag::Fill { .. } => {
+            // When the vertical edge zones overlap, require crossing an edge to scroll rows.
+            if cells.height() < edge + edge * 0.5 && cells.y_range().contains(p.y) {
+                auto.y = 0.0;
+            }
+            auto
+        }
+        Drag::None | Drag::ResizeCol { .. } | Drag::ResizeRow { .. } | Drag::Freeze { .. } | Drag::Timeline(_) => egui::Vec2::ZERO,
+    }
+}
+
+/// The mode a left-button fill release sends: the Ctrl/Cmd swap is the same input the hint names.
+fn fill_drag_mode(command: bool) -> &'static str {
+    if command { "alternate" } else { "series" }
+}
+
+/// The cells a fill from `src` into `target` actually writes: the target beyond the source, not the
+/// source itself. `None` when the target has not grown, as when the handle is dragged back into it.
+fn fill_write_range(src: RangeRef, target: RangeRef) -> Option<RangeRef> {
+    if target == src {
+        return None;
+    }
+    if target.start.row < src.start.row {
+        Some(RangeRef::new(target.start, CellRef::new(src.start.row.saturating_sub(1), src.end.col)))
+    } else if target.end.row > src.end.row {
+        Some(RangeRef::new(CellRef::new(src.end.row.saturating_add(1), src.start.col), CellRef::new(target.end.row, src.end.col)))
+    } else if target.start.col < src.start.col {
+        Some(RangeRef::new(target.start, CellRef::new(src.end.row, src.start.col.saturating_sub(1))))
+    } else if target.end.col > src.end.col {
+        Some(RangeRef::new(CellRef::new(src.start.row, src.end.col.saturating_add(1)), CellRef::new(src.end.row, target.end.col)))
+    } else {
+        None
+    }
+}
+
 fn fill_target(src: RangeRef, pc: CellRef) -> RangeRef {
     let below = pc.row as i64 - src.end.row as i64;
     let above = src.start.row as i64 - pc.row as i64;
@@ -3534,6 +4407,53 @@ fn fill_target(src: RangeRef, pc: CellRef) -> RangeRef {
     } else {
         RangeRef::new(CellRef::new(src.start.row, pc.col), src.end)
     }
+}
+
+/// The marching-ants predicate: the current area is the copied range (same document,
+/// active sheet). Shared by the selection painter and the fill-handle painters (Excel
+/// drops the handle while ants are on the copied range).
+fn selection_is_copied(app: &SheetApp, sel: &cella_engine::Selection) -> bool {
+    app.session.active().is_some_and(|d| {
+        app.session.clipboard.as_ref().is_some_and(|c| c.doc_uid == d.uid && c.sheet == d.wb.active_sheet && c.range == sel.current())
+    })
+}
+
+/// Paints the fill-handle square: white backing expanded by 1pt, cobalt square inside.
+fn paint_fill_handle_square(p: &Painter, h: Rect, t: &Tokens) {
+    p.rect_filled(h.expand(1.0), 0.0, Color32::WHITE);
+    p.rect_filled(h, 0.0, t.sel_border);
+}
+
+/// Whether the selection's current-area end cell is actually visible in one of its panes
+/// (positive-area overlap only: merely touching a pane edge does not count). A selection
+/// scrolled under the frozen rows/columns is visible in none and paints/hits nothing.
+fn fill_end_visible(geo: &Geo, sh: &Sheet, sel: &cella_engine::Selection) -> bool {
+    let end = sel.current().end;
+    let cell = geo.cell_rect(sh, end);
+    geo.range_panes(RangeRef::cell(end)).iter().any(|pane| {
+        let overlap_w = pane.right().min(cell.right()) - pane.left().max(cell.left());
+        let overlap_h = pane.bottom().min(cell.bottom()) - pane.top().max(cell.top());
+        overlap_w > 0.0 && overlap_h > 0.0
+    })
+}
+
+/// The painted fill-handle square (6x6 centred on the current area's bottom-right
+/// corner), present only when the end cell is visible in its pane. The square may
+/// extend a few points past a freeze split into the neighbouring pane; painting
+/// stays bounded to this rect.
+pub fn fill_handle_paint_rect(geo: &Geo, sh: &Sheet, sel: &cella_engine::Selection) -> Option<Rect> {
+    if fill_end_visible(geo, sh, sel) { Some(Rect::from_center_size(geo.range_rect(sh, sel.current()).right_bottom(), vec2(6.0, 6.0))) } else { None }
+}
+
+/// Fill-handle hit test, shared by the cursor and press paths: inside the 9pt handle
+/// square around the corner AND the end cell actually visible in its pane (see
+/// [`fill_end_visible`]). A press on the frozen cells covering a scrolled-under
+/// corner must not start a fill drag.
+fn fill_handle_hit(geo: &Geo, sh: &Sheet, sel: &cella_engine::Selection, handle: Rect, p: Pos2) -> bool {
+    if !handle.contains(p) {
+        return false;
+    }
+    fill_end_visible(geo, sh, sel)
 }
 
 fn on_border(r: Rect, p: Pos2) -> bool {
@@ -3821,20 +4741,259 @@ fn select_ranges(app: &mut SheetApp, r: RangeRef, add: bool, active: CellRef) {
     let _ = app.session.run("selection.set", params);
 }
 
+/// Publish the grid's IME anchor when the grid owns the keyboard: the active cell's on-screen
+/// rectangle is the candidate window's anchor before the first key. Other controls and menus
+/// keep the anchor they already published; no editor, focus request or key replay is created.
+fn grid_ime(app: &SheetApp, ctx: &egui::Context, geo: &Geo, sh: &Sheet) {
+    if ctx.output(|o| o.ime.is_some())
+        || (app.dialog.is_some() && !find_dialog_open(app))
+        || app.message.is_some()
+        || app.grid.context_menu.is_some()
+        || app.grid.object_menu.is_some()
+        || app.grid.header_menu.is_some()
+        || app.grid.fill_menu.is_some()
+        || app.grid.filter_menu.is_some()
+        || app.grid.list_picker.is_some()
+        || app.grid.renaming_tab.is_some()
+        || app.grid.drag != Drag::None
+        || app.keytips.prefix().is_some()
+        || egui::Popup::is_any_open(ctx)
+    {
+        return;
+    }
+    let Some(d) = app.session.active() else { return };
+    let cell = d.selection.active;
+    let r = geo.screen_cell_rect(sh, cell).intersect(geo.cells);
+    if !(r.is_positive() && r.width() >= 1.0 && r.height() >= 1.0) {
+        return;
+    }
+    if geo.paper.is_some() {
+        let (x, y) = (
+            f64::from((r.center().x - geo.cells.left()) / geo.z) + f64::from(geo.scroll.x),
+            f64::from((r.center().y - geo.cells.top()) / geo.z) + f64::from(geo.scroll.y),
+        );
+        if !geo.paper.as_ref().is_some_and(|pg| pg.on_cells(x, y)) {
+            return;
+        }
+    } else if sh.is_row_hidden(cell.row) || sh.is_col_hidden(cell.col) || geo.hidden_under_frozen(sh, cell) {
+        return;
+    }
+    let cursor_x = if geo.rtl { r.right() - r.width().min(1.0) } else { r.left() };
+    let spot_y = if app.x11_ime_spot { r.bottom() } else { r.top() };
+    ctx.output_mut(|o| {
+        o.ime = Some(egui::output::IMEOutput {
+            purpose: egui::IMEPurpose::Normal,
+            rect: r,
+            // The candidate window must open below the cell, never over it: X11 takes
+            // only the cursor rect's minimum as the spot location, so on X11 the minimum
+            // sits at the cell's bottom edge (the height is kept for rect-aware platforms).
+            // Other backends keep the original rect (top edge) untouched.
+            cursor_rect: Rect::from_min_size(pos2(cursor_x, spot_y), vec2(1.0, r.height())),
+            should_interrupt_composition: false,
+        });
+    });
+}
+
+/// Drop the in-flight IME preedit segment from a composition-opened edit, keeping any
+/// already-committed prefix as ordinary editor text. With nothing committed yet this
+/// session, restore the original cell text so the editor can never be submitted empty
+/// (or as uncommitted pinyin) by accident. The edit is handed back to the normal
+/// focused path.
+fn drop_ime_segment(app: &mut SheetApp) {
+    let Some(ed) = app.editor.as_mut() else { return };
+    let seg = ed.ime_segment.chars().count();
+    let total = ed.text.chars().count();
+    let cut = ed.text.char_indices().nth(total.saturating_sub(seg)).map(|(i, _)| i).unwrap_or(ed.text.len());
+    let base = ed.text[..cut].to_string();
+    ed.text = if base.is_empty() && ed.opened_by_ime { ed.original_text.clone() } else { base };
+    ed.caret = ed.text.chars().count();
+    ed.caret_anchor = None;
+    ed.opened_by_ime = false;
+    ed.ime_segment = String::new();
+    ed.ime = false;
+    // No focus request here: the pending `request_focus` from edit creation is honoured
+    // by the editor widget only once no competing owner holds the keyboard (stealing it
+    // back unconditionally would yank focus from dialogs/menus/fields mid-interaction).
+    ed.sync_caret = true;
+}
+/// Whether the open dialog is Find and Replace: the one dialog Excel keeps modeless, so the
+/// sheet stays clickable underneath it. This only names the dialog; the grid still takes its
+/// keys back only while the grid itself holds focus (see `keyboard`), so a focused Find field
+/// keeps Copy/Paste/Text for itself and the sheet never receives them.
+pub(crate) fn find_dialog_open(app: &SheetApp) -> bool {
+    app.dialog.as_ref().is_some_and(|d| d.name == "find" && d.list_pick.is_none())
+}
+
 /// Grid keyboard handling when no text field has focus.
 fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, geo: &Geo, sh: &Sheet) {
+    app.grid.grid_resp_id = Some(resp.id);
     // Focus left on an editor that no longer exists goes back to the grid.
     let stale = [egui::Id::unique("cella.cell_editor"), egui::Id::unique("cella.formula_bar"), crate::text_box::editor_id()];
     let editing = app.editor.is_some() || app.text_box_editor.is_some();
-    if !editing && ctx.memory(|m| m.focused()).is_some_and(|f| stale.contains(&f)) {
+    // Focus stranded on the grid's own scrollbar: when an editor disappears while focused
+    // (Tab commits its cell), egui's fallback can land focus on the scrollbar segment,
+    // which then owns the keyboard and every typed character is lost until a click.
+    // Reclaim only that exact widget (ids stored when the scrollbars draw), never a
+    // text input that legitimately holds focus.
+    let focused = ctx.memory(|m| m.focused());
+    let stranded_scroll = focused.is_some() && (focused == app.grid.vscroll_id || focused == app.grid.hscroll_id);
+    if !editing && focused.is_some_and(|f| stale.contains(&f) || stranded_scroll) {
+        if let Some(f) = focused {
+            ctx.memory_mut(|m| m.surrender_focus(f));
+        }
         resp.request_focus();
     }
     let other_focus = ctx.memory(|m| m.focused()).is_some_and(|f| f != resp.id && (editing || !stale.contains(&f)));
+    // Find and Replace is modeless: while it is open the grid takes its keys only when the grid
+    // itself holds focus (clicking a cell moves focus there, clicking a Find field moves it
+    // back). No focus at all also stays with the dialog side, so the `request_focus` below can
+    // never pull the keyboard off Find while focus is merely nowhere.
+    let find_grid_keys = find_dialog_open(app) && focused == Some(resp.id);
+    // Ordered single pass over this frame's events for a composition that opened (or is
+    // opening) this edit on an actual Wayland IME backend: the editor widget has not taken
+    // focus yet (gaining it would interrupt the composition and drop its opening syllable),
+    // so preedit/commit updates are routed into the edit text here, in batch order, until
+    // the commit lands or the composition is cancelled. Enter/Tab/Esc during the composition
+    // belong to the IME (its commit/cancel arrives as Ime events this or the next batch).
+    // The pass honours the same competing-owner guards as the grid keyboard entry below
+    // (dialog, message box, menus, another focused widget): while one owns the IME, an
+    // opening composition is abandoned back to its original cell text — never left as a
+    // submittable empty/preedit editor — and the guards below then run normally.
+    if app.wayland_ime && app.text_box_editor.is_none() {
+        let opened_now = app.editor.as_ref().is_some_and(|ed| ed.opened_by_ime);
+        let competing = (app.dialog.is_some() && !find_grid_keys)
+            || app.message.is_some()
+            || app.grid.filter_menu.is_some()
+            || app.grid.fill_menu.is_some()
+            || app.grid.context_menu.is_some()
+            || app.grid.header_menu.is_some()
+            || matches!(app.grid.drag, Drag::Fill { menu: true, .. })
+            || other_focus;
+        if opened_now && competing {
+            // A competing owner took the IME: drop only the uncommitted segment (keeping
+            // any committed prefix, or the original text when nothing committed yet).
+            drop_ime_segment(app);
+        } else if !competing && (opened_now || !editing) {
+            let events = ctx.input(|i| i.events.clone());
+            // Committed base: the edit text minus the in-flight preedit segment. Preedit
+            // updates replace only the segment; commits append to the base in order.
+            let mut base = app
+                .editor
+                .as_ref()
+                .map(|ed| {
+                    let seg = ed.ime_segment.chars().count();
+                    let total = ed.text.chars().count();
+                    let cut = ed.text.char_indices().nth(total.saturating_sub(seg)).map(|(i, _)| i).unwrap_or(ed.text.len());
+                    ed.text[..cut].to_string()
+                })
+                .unwrap_or_default();
+            // One activity flag for the in-flight segment: set by a non-empty preedit,
+            // cleared by its commit or cancellation. A trailing empty preedit right after
+            // a commit (no segment in flight) is ignored; one after a NEW segment cancels
+            // that segment only.
+            let mut seg_active = app.editor.as_ref().is_some_and(|ed| ed.ime);
+            let mut handled_ime = false;
+            for (idx, ev) in events.iter().enumerate() {
+                match ev {
+                    egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
+                        if text.is_empty() {
+                            if seg_active {
+                                handled_ime = true;
+                                seg_active = false;
+                                // An empty preedit followed by a Commit in the same batch is
+                                // the IME clearing its composition on the way to committing
+                                // (the commit arm below applies onto the untouched base) —
+                                // not a user cancellation. Only without a following commit
+                                // is it a cancel: drop just the segment (base survives).
+                                let commit_follows =
+                                    events[idx + 1..].iter().any(|e| matches!(e, egui::Event::Ime(egui::ImeEvent::Commit(t)) if !t.is_empty()));
+                                if !commit_follows {
+                                    drop_ime_segment(app);
+                                    base = app.editor.as_ref().map(|ed| ed.text.clone()).unwrap_or_default();
+                                }
+                            }
+                        } else {
+                            handled_ime = true;
+                            seg_active = true;
+                            if app.editor.is_none() {
+                                app.begin_edit(Some(text.clone()), false);
+                                if let Some(ed) = app.editor.as_mut() {
+                                    ed.caret = ed.text.chars().count();
+                                    ed.opened_by_ime = true;
+                                    ed.ime_segment = text.clone();
+                                }
+                                base = String::new();
+                            } else if let Some(ed) = app.editor.as_mut() {
+                                ed.text = format!("{base}{text}");
+                                ed.caret = ed.text.chars().count();
+                                ed.caret_anchor = None;
+                                ed.ime_segment = text.clone();
+                                // A new segment in an editor this pass already owns (just
+                                // opened by a commit, or handed back by a cancel above)
+                                // must stay routed here next frame, not fall to the
+                                // unfocused widget's own IME handling.
+                                ed.opened_by_ime = true;
+                            }
+                        }
+                    }
+                    egui::Event::Ime(egui::ImeEvent::Commit(text)) if !text.is_empty() => {
+                        handled_ime = true;
+                        seg_active = false;
+                        base.push_str(text);
+                        if app.editor.is_none() {
+                            app.begin_edit(Some(base.clone()), false);
+                            if let Some(ed) = app.editor.as_mut() {
+                                ed.caret = ed.text.chars().count();
+                                ed.ime_segment = String::new();
+                            }
+                        } else if let Some(ed) = app.editor.as_mut() {
+                            ed.text = base.clone();
+                            ed.caret = ed.text.chars().count();
+                            ed.caret_anchor = None;
+                            ed.ime_segment = String::new();
+                            ed.request_focus = true;
+                            ed.sync_caret = true;
+                        }
+                    }
+                    #[allow(deprecated)]
+                    egui::Event::Ime(egui::ImeEvent::Disabled) if seg_active => {
+                        // The platform IME went away mid-composition (defensive: egui-winit
+                        // currently discards winit's Disabled, so cancellations arrive as
+                        // empty preedits; keep the transition correct if that changes).
+                        handled_ime = true;
+                        seg_active = false;
+                        drop_ime_segment(app);
+                        base = app.editor.as_ref().map(|ed| ed.text.clone()).unwrap_or_default();
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(ed) = app.editor.as_mut() {
+                ed.ime = seg_active;
+                if !seg_active {
+                    ed.opened_by_ime = false;
+                }
+            }
+            let still_opened = app.editor.as_ref().is_some_and(|ed| ed.opened_by_ime);
+            if handled_ime || still_opened {
+                // Keep the anchor published while the editor widget is still unfocused, so
+                // the frame never reports "no IME" (which would toggle the platform IME).
+                if app.editor.is_some() {
+                    grid_ime(app, ctx, geo, sh);
+                }
+                return;
+            }
+        }
+    }
     // An open filter menu owns the keyboard even when a click inside it left focus on nothing (#1516).
     // So do the fill menu (its Esc closes it, not the copy) and the right-drag that opens it (an
     // arrow key would move the selection the menu fills from).
+    if app.dialog.as_ref().is_some_and(|d| d.list_pick.is_some()) {
+        // H: the list picker consumes arrows / Shift+arrows / Enter / Esc itself.
+        return;
+    }
     if editing
-        || app.dialog.is_some()
+        || (app.dialog.is_some() && !find_grid_keys)
         || other_focus
         || app.message.is_some()
         || app.grid.filter_menu.is_some()
@@ -3854,6 +5013,12 @@ fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, geo:
         m.set_focus_lock_filter(resp.id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true })
     });
     let events = ctx.input(|i| i.events.clone());
+    if find_grid_keys {
+        // Escape on the sheet (cancel a copy, clear the format painter) is the sheet's, not
+        // Find's: take it out of this frame's input so the dialog shell does not also close Find
+        // on the same press. The cloned events above still carry it to the loop below.
+        let _ = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    }
     // A shortcut key that also types a character (Shift+Space sends Text(" ")) must not start an edit.
     let shortcut_pressed = events.iter().any(|e| {
         matches!(e, egui::Event::Key { pressed: true, modifiers: m, key, .. }
@@ -4010,6 +5175,13 @@ fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, geo:
             _ => {}
         }
     }
+    // Publish the anchor only when the grid owns the keyboard, or while a composition that
+    // opened the edit is still running unfocused (the one-fill gap). A real focused control
+    // (formula field, text box, search) keeps its own anchor and is never overwritten:
+    // `grid_ime` itself also yields whenever this frame already published an IME output.
+    if resp.has_focus() || app.editor.as_ref().is_some_and(|ed| ed.opened_by_ime) {
+        grid_ime(app, ctx, geo, sh);
+    }
 }
 
 fn in_cell_editor(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: &Sheet, wb: &Workbook) {
@@ -4081,609 +5253,26 @@ fn filter_table_range(sh: &Sheet, col: u32, row: u32) -> Option<RangeRef> {
     sh.tables.iter().find(|t| t.range.start.row == row && col >= t.range.start.col && col <= t.range.end.col).map(|t| t.range)
 }
 
+/// Hosts the filter dropdown inside `safe`, the shared popup area below the title bar. Its
+/// position, layer and identity are grid popup concerns; the menu body lives in
+/// `grid::filter_menu`.
+fn filter_popup_area<R>(
+    ui: &mut egui::Ui,
+    at: Pos2,
+    width: f32,
+    safe: Rect,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    egui::Area::new(egui::Id::unique("filter_menu"))
+        .fixed_pos(at + vec2(-(width / 2.0), 10.0))
+        .order(egui::Order::Foreground)
+        .constrain_to(safe)
+        .show(ui.ctx(), add_contents)
+}
+
 /// The filter list's entry for a column's blank cells, as the engine spells it: the one label in
 /// the menu that is chrome rather than a cell's text, so it is drawn in the interface language.
 const FILTER_BLANKS: &str = "(Blanks)";
-
-fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool) {
-    let Some((col, row, at)) = app.grid.filter_menu else { return };
-    let Some(d) = app.session.active() else { return };
-    let wb = d.wb.clone();
-    let si = wb.active_sheet;
-    let Some(sh) = wb.sheet(si) else { return };
-    let _ = geo;
-    // Tables get an autofilter on demand.
-    let table_range = filter_table_range(sh, col, row);
-    if sh.autofilter.is_none()
-        && let Some(r) = table_range
-    {
-        let _ = app.session.run("data.filter", json!({"range": r.a1()}));
-        let _ = app.session.run("data.filter", json!({"range": r.a1()}));
-        if let Some(sh2) = app.session.active().and_then(|d| d.wb.active()).map(|s| s.autofilter.is_some())
-            && !sh2
-        {
-            let d = app.session.active_mut();
-            if let Some(d) = d {
-                let wbm = Arc::make_mut(&mut d.wb);
-                if let Some(s) = wbm.sheet_mut(si) {
-                    s.autofilter = Some(cella_engine::model::AutoFilter { range: r, criteria: vec![] });
-                }
-            }
-        }
-    }
-    let wb = app.session.active().map(|d| d.wb.clone()).unwrap_or(wb);
-    // The sheet the menu works on, re-bound to the workbook the commands below may replace.
-    let Some(sh) = wb.sheet(si) else { return };
-    // The list is built once per sheet revision, not once per frame: an id column is a value per
-    // row, and formatting a million of them for a menu that shows a thousand took most of a second
-    // on every frame the menu stayed open.
-    let revision = app.session.active().map(|d| (d.uid, d.revision)).unwrap_or((0, 0));
-    let values_key = egui::Id::unique(("filter_values", si, col, revision));
-    let (values, more_values): (Vec<(String, bool, u32)>, bool) = ui.ctx().data_mut(|d| match d.get_temp(values_key) {
-        Some(v) => v,
-        None => {
-            let v = cella_engine::cmd::data::filter_values(&wb, si, col);
-            d.insert_temp(values_key, v.clone());
-            v
-        }
-    });
-    let key = egui::Id::unique(("filter_sel", col));
-    let search_key = egui::Id::unique(("filter_search", col));
-    let buttons_key = egui::Id::unique(("filter_buttons", col));
-    // Enter is the menu's OK, as in Excel: taken before the search box (which would only drop its
-    // focus) and the value checkboxes (which would toggle) see it. A focused button keeps it as its click.
-    let buttons: Vec<egui::Id> = ui.ctx().data_mut(|d| d.get_temp(buttons_key)).unwrap_or_default();
-    let on_button = ui.ctx().memory(|m| m.focused()).is_some_and(|f| buttons.contains(&f));
-    let enter = !on_button && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-    let mut close = false;
-    let area = egui::Area::new(egui::Id::unique("filter_menu")).fixed_pos(at + vec2(-180.0, 10.0)).order(egui::Order::Foreground);
-    let response = area.show(ui.ctx(), |ui| {
-        let t = crate::theme::Tokens::get(ui.ctx());
-        egui::Frame::popup(ui.style())
-            .fill(t.menu_bg)
-            .stroke(egui::Stroke::new(1.0, t.separator))
-            .corner_radius(10.0)
-            .inner_margin(egui::Margin::ZERO)
-            .show(ui, |ui| {
-                ui.set_width(288.0);
-                let pad = |ui: &mut egui::Ui, x: f32| {
-                    ui.add_space(x);
-                };
-                // ── Sort row ────────────────────────────────────────────────────────────
-                pad(ui, 10.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(12.0);
-                    // The two directions are icon buttons and only the colour sort is labelled, as in
-                    // WPS: three labelled items ran past the 288 px popup and the frame cut the last
-                    // one ("颜色排序" ended under the rounded corner). The tooltip and the accessible
-                    // name still say which direction each button sorts in.
-                    let sort = |ui: &mut egui::Ui, icon: Icon, label: &str, labelled: bool| {
-                        let text = crate::widgets::tr(ui, label).to_string();
-                        let galley = labelled.then(|| ui.painter().layout_no_wrap(text.clone(), crate::theme::ui_font(13.0), t.text));
-                        let w = 18.0 + 4.0 + galley.as_ref().map_or(0.0, |g| g.size().x);
-                        let (rect, resp) = ui.allocate_exact_size(vec2(w, 22.0), egui::Sense::click());
-                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text.clone()));
-                        if resp.hovered() {
-                            ui.painter().rect_filled(rect.shrink2(vec2(2.0, 0.0)), 5.0, t.hover);
-                        }
-                        icons::paint(
-                            ui.painter(),
-                            Rect::from_center_size(pos2(rect.left() + 11.0, rect.center().y), vec2(14.0, 14.0)),
-                            icon,
-                            if resp.hovered() { t.text } else { t.text_dim },
-                        );
-                        if let Some(galley) = galley {
-                            ui.painter().galley(pos2(rect.left() + 20.0, rect.center().y - galley.size().y / 2.0), galley, t.text);
-                        }
-                        resp.on_hover_text(text).clicked()
-                    };
-                    if sort(ui, Icon::SortAsc, "↑  Sort Ascending", false) {
-                        let _ = app.run("data.sortAscending", json!({"column": col_to_letters(col)}));
-                        close = true;
-                    }
-                    if sort(ui, Icon::SortDesc, "↓  Sort Descending", false) {
-                        let _ = app.run("data.sortDescending", json!({"column": col_to_letters(col)}));
-                        close = true;
-                    }
-                    ui.add_space(6.0);
-                    if sort(ui, Icon::Fill, "Colour Sort", true) {
-                        let _ = app.run("data.sortByColor", json!({"column": col_to_letters(col), "by": "cellColor"}));
-                        close = true;
-                    }
-                });
-                pad(ui, 10.0);
-                // ── Tabs ────────────────────────────────────────────────────────────────
-                let tab_key = egui::Id::unique(("filter_tab", col));
-                let mut tab: u8 = ui.ctx().data(|d| d.get_temp(tab_key).unwrap_or(0));
-                let numeric = {
-                    let mut numeric = false;
-                    if let Some(af) = sh.autofilter.as_ref() {
-                        for r in af.range.start.row + 1..=af.range.end.row.min(af.range.start.row + 32) {
-                            let v = sh.value(CellRef::new(r, col));
-                            if !v.is_empty() {
-                                numeric = v.is_number();
-                                break;
-                            }
-                        }
-                    }
-                    numeric
-                };
-                let mut clear_now = false;
-                ui.horizontal(|ui| {
-                    ui.add_space(12.0);
-                    let labels: [(u8, String); 4] = [
-                        (0, crate::widgets::tr(ui, "By Values").to_string()),
-                        (1, crate::widgets::tr(ui, "By Colour").to_string()),
-                        (
-                            2,
-                            if numeric {
-                                crate::widgets::tr(ui, "Number Filters").to_string()
-                            } else {
-                                crate::widgets::tr(ui, "Text Filters").to_string()
-                            },
-                        ),
-                        (3, crate::widgets::tr(ui, "Clear Filter").to_string()),
-                    ];
-                    for (i, label) in labels {
-                        let galley = ui.painter().layout_no_wrap(label.clone(), crate::theme::ui_font(13.0), t.text);
-                        let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 12.0, 26.0), egui::Sense::click());
-                        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, tab == i && i < 3, label.clone()));
-                        let active = tab == i && i < 3;
-                        let color = if active || resp.hovered() { t.text } else { t.text_dim };
-                        ui.painter().galley(pos2(rect.center().x - galley.size().x / 2.0, rect.center().y - galley.size().y / 2.0), galley, color);
-                        if active {
-                            ui.painter().rect_filled(
-                                Rect::from_min_size(pos2(rect.left() + 6.0, rect.bottom() - 2.0), vec2(rect.width() - 12.0, 2.0)),
-                                1.0,
-                                t.accent,
-                            );
-                        }
-                        if resp.clicked() {
-                            if i == 3 {
-                                clear_now = true;
-                            } else {
-                                tab = i;
-                            }
-                        }
-                        ui.add_space(4.0);
-                    }
-                });
-                if clear_now {
-                    let _ = app.run("data.filterBy", json!({"column": col_to_letters(col), "clear": true}));
-                    close = true;
-                }
-                let line = ui.available_width();
-                let (sep, _) = ui.allocate_exact_size(vec2(line, 1.0), egui::Sense::hover());
-                ui.painter().rect_filled(sep, 0.0, t.separator);
-                pad(ui, 10.0);
-                let mut checks: Vec<(String, bool, u32)> =
-                    ui.ctx().data_mut(|d| d.get_temp::<Vec<(String, bool, u32)>>(key)).unwrap_or(values.clone());
-                let mut search: String = ui.ctx().data_mut(|d| d.get_temp(search_key)).unwrap_or_default();
-                let apply: Option<serde_json::Value>;
-                let can_apply: bool;
-                if tab == 0 {
-                    // ── Search field ───────────────────────────────────────────────────
-                    let mut field: Option<egui::Response> = None;
-                    ui.horizontal(|ui| {
-                        ui.add_space(12.0);
-                        let w = ui.available_width() - 12.0;
-                        let (rect, _) = ui.allocate_exact_size(vec2(w, 30.0), egui::Sense::hover());
-                        ui.painter().rect_filled(rect, 6.0, t.input_bg);
-                        ui.painter().rect_stroke(rect, 6.0, egui::Stroke::new(1.0, t.input_border), egui::StrokeKind::Inside);
-                        icons::paint(
-                            ui.painter(),
-                            Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(14.0, 14.0)),
-                            Icon::Search,
-                            t.text_dim,
-                        );
-                        let edit_rect = Rect::from_min_max(pos2(rect.left() + 28.0, rect.top()), pos2(rect.right() - 10.0, rect.bottom()));
-                        let mut child =
-                            ui.new_child(egui::UiBuilder::new().max_rect(edit_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
-                        let edit = egui::TextEdit::singleline(&mut search)
-                            .frame(egui::Frame::NONE)
-                            .font(crate::theme::ui_font(13.0))
-                            .hint_text(
-                                egui::RichText::new(crate::widgets::tr(&child, "Contains any keyword, separated by spaces")).color(t.text_disabled),
-                            )
-                            .desired_width(f32::INFINITY);
-                        field = Some(child.add(edit));
-                    });
-                    if !was_open && let Some(field) = &field {
-                        field.request_focus();
-                    }
-                    pad(ui, 8.0);
-                    let words: Vec<String> = search.split_whitespace().map(|w| w.to_lowercase()).collect();
-                    let blanks = crate::widgets::tr(ui, FILTER_BLANKS).to_lowercase();
-                    let matches = |v: &str| {
-                        if words.is_empty() {
-                            return true;
-                        }
-                        let v = v.to_lowercase();
-                        words.iter().any(|w| v.contains(w) || (v == FILTER_BLANKS && blanks.contains(w)))
-                    };
-                    let matching: Vec<usize> = (0..checks.len()).filter(|i| matches(&checks[*i].0)).collect();
-                    let all = matching.iter().all(|i| checks[*i].1);
-                    // ── Quick row ──────────────────────────────────────────────────────
-                    ui.horizontal(|ui| {
-                        // Select All is a row of the same list, as wide as its own label: the value
-                        // count follows it, and the quick actions take the rest of the line.
-                        let all_label = crate::widgets::tr(ui, "Select All");
-                        let count = matching.len().to_string();
-                        let room = crate::widgets::check_row_width_with_detail(ui, all_label, &count);
-                        if crate::widgets::check_row(ui, all_label, all, Some(&count), room).clicked() {
-                            let all_new = !all;
-                            for &i in &matching {
-                                checks[i].1 = all_new;
-                            }
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.add_space(12.0);
-                            let quick = |ui: &mut egui::Ui, label: &str| {
-                                let text = crate::widgets::tr(ui, label);
-                                let galley = ui.painter().layout_no_wrap(text.to_string(), crate::theme::ui_font(12.0), t.text_dim);
-                                let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 8.0, 20.0), egui::Sense::click());
-                                let info_label = crate::widgets::tr(ui, label).to_string();
-                                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, info_label.clone()));
-                                let c = if resp.hovered() { t.text } else { t.text_dim };
-                                ui.painter().galley(
-                                    pos2(rect.center().x - galley.size().x / 2.0, rect.center().y - galley.size().y / 2.0),
-                                    galley,
-                                    c,
-                                );
-                                resp.clicked()
-                            };
-                            if quick(ui, "Unique") {
-                                for &i in &matching {
-                                    checks[i].1 = checks[i].2 == 1;
-                                }
-                            }
-                            if quick(ui, "Duplicates") {
-                                for &i in &matching {
-                                    checks[i].1 = checks[i].2 > 1;
-                                }
-                            }
-                            if quick(ui, "Invert") {
-                                for &i in &matching {
-                                    checks[i].1 = !checks[i].1;
-                                }
-                            }
-                        });
-                    });
-                    pad(ui, 6.0);
-                    // ── Value list ─────────────────────────────────────────────────────
-                    // The rows are menu rows: the scroll area must size them at that height too, or
-                    // the list drifts a gap off per row.
-                    let row_h = crate::widgets::MENU_ROW_HEIGHT;
-                    let blanks_label = crate::widgets::tr(ui, FILTER_BLANKS).to_string();
-                    if matching.is_empty() {
-                        pad(ui, 18.0);
-                        ui.horizontal(|ui| {
-                            ui.add_space(12.0);
-                            ui.label(egui::RichText::new(crate::widgets::tr(ui, "No matching values")).size(13.0).color(t.text_dim));
-                        });
-                        pad(ui, 18.0);
-                    } else {
-                        egui::ScrollArea::vertical().max_height(240.0).auto_shrink([false, true]).show_rows(
-                            ui,
-                            row_h,
-                            matching.len(),
-                            |ui, range| {
-                                let width = ui.available_width();
-                                for &i in &matching[range] {
-                                    let (v, on, n) = &mut checks[i];
-                                    let label = if v == FILTER_BLANKS { blanks_label.clone() } else { v.clone() };
-                                    let count = format!("{n}");
-                                    if crate::widgets::check_row(ui, &label, *on, Some(&count), width).clicked() {
-                                        *on = !*on;
-                                    }
-                                }
-                            },
-                        );
-                    }
-                    if more_values {
-                        pad(ui, 4.0);
-                        ui.horizontal(|ui| {
-                            ui.add_space(12.0);
-                            let note = crate::widgets::tr(ui, "Only the first {n} values are listed.")
-                                .replace("{n}", &cella_engine::cmd::data::FILTER_VALUES_MAX.to_string());
-                            ui.label(egui::RichText::new(note).size(12.0).color(t.text_dim));
-                        });
-                    }
-                    let visible: Vec<(String, bool, u32)> = checks.iter().map(|(v, on, n)| (v.clone(), *on && matches(v), *n)).collect();
-                    can_apply = visible.iter().any(|(_, on, _)| *on);
-                    apply = Some(if visible.iter().all(|(_, on, _)| *on) {
-                        json!({"column": col_to_letters(col), "clear": true})
-                    } else {
-                        let blanks = visible.iter().any(|(v, on, _)| v == FILTER_BLANKS && *on);
-                        let vals: Vec<String> = visible.iter().filter(|(v, on, _)| *on && v != FILTER_BLANKS).map(|(v, _, _)| v.clone()).collect();
-                        json!({"column": col_to_letters(col), "values": vals, "blanks": blanks})
-                    });
-                } else if tab == 1 {
-                    // ── By colour ──────────────────────────────────────────────────────
-                    let colours_key = egui::Id::unique(("filter_colours", si, col, revision));
-                    let colours: Vec<(Color, u32)> = ui.ctx().data_mut(|d| match d.get_temp(colours_key) {
-                        Some(v) => v,
-                        None => {
-                            let v = cella_engine::cmd::data::filter_fill_colours(&wb, si, col);
-                            d.insert_temp(colours_key, v.clone());
-                            v
-                        }
-                    });
-                    let pick_key = egui::Id::unique(("filter_pick", col));
-                    let mut pick: Option<Option<u32>> = ui.ctx().data(|d| d.get_temp(pick_key).unwrap_or(None));
-                    let row_h = 26.0;
-                    egui::ScrollArea::vertical().max_height(240.0).auto_shrink([false, true]).show_rows(ui, row_h, colours.len(), |ui, range| {
-                        for (c, n) in &colours[range] {
-                            let rgb = c.resolve(&wb.theme);
-                            let key_rgb = rgb.map(|[r, g, b]| u32::from_be_bytes([0, r, g, b]));
-                            let selected = pick == Some(key_rgb);
-                            let label_for_row = match rgb {
-                                Some([r, g, b]) => format!("#{r:02X}{g:02X}{b:02X}"),
-                                None => crate::widgets::tr(ui, "No Fill").to_string(),
-                            };
-                            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), egui::Sense::click());
-                            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label_for_row.clone()));
-                            if selected {
-                                ui.painter().rect_filled(rect.shrink2(vec2(8.0, 1.0)), 5.0, t.accent_soft);
-                            } else if resp.hovered() {
-                                ui.painter().rect_filled(rect.shrink2(vec2(8.0, 1.0)), 5.0, t.hover);
-                            }
-                            let swatch = Rect::from_center_size(pos2(rect.left() + 26.0, rect.center().y), vec2(16.0, 16.0));
-                            if let Some([r, g, b]) = rgb {
-                                ui.painter().rect_filled(swatch, 3.0, egui::Color32::from_rgb(r, g, b));
-                            }
-                            ui.painter().rect_stroke(swatch, 3.0, egui::Stroke::new(1.0, t.input_border), egui::StrokeKind::Inside);
-                            let label = match rgb {
-                                Some([r, g, b]) => format!("#{r:02X}{g:02X}{b:02X}"),
-                                None => crate::widgets::tr(ui, "No Fill").to_string(),
-                            };
-                            ui.painter().text(
-                                pos2(rect.left() + 40.0, rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                label,
-                                crate::theme::ui_font(13.0),
-                                t.text,
-                            );
-                            ui.painter().text(
-                                pos2(rect.right() - 12.0, rect.center().y),
-                                egui::Align2::RIGHT_CENTER,
-                                format!("{n}"),
-                                crate::theme::ui_font(12.0),
-                                t.text_dim,
-                            );
-                            if resp.clicked() {
-                                pick = Some(key_rgb);
-                            }
-                        }
-                    });
-                    ui.ctx().data_mut(|d| d.insert_temp(pick_key, pick));
-                    can_apply = pick.is_some();
-                    apply = Some(match pick {
-                        Some(Some(rgb)) => json!({"column": col_to_letters(col), "fillColor": format!("#{rgb:06X}")}),
-                        Some(None) => json!({"column": col_to_letters(col), "fillColor": "auto"}),
-                        None => json!({"column": col_to_letters(col), "clear": true}),
-                    });
-                } else {
-                    // ── Conditions ─────────────────────────────────────────────────────
-                    const TEXT_OPS: &[(&str, &str)] = &[
-                        ("Equals…", "="),
-                        ("Does Not Equal…", "<>"),
-                        ("Begins With…", "beginsWith"),
-                        ("Ends With…", "endsWith"),
-                        ("Contains…", "contains"),
-                        ("Does Not Contain…", "notContains"),
-                    ];
-                    const NUM_OPS: &[(&str, &str)] = &[
-                        ("Equals…", "="),
-                        ("Does Not Equal…", "<>"),
-                        ("Greater Than…", ">"),
-                        ("Greater Than Or Equal To…", ">="),
-                        ("Less Than…", "<"),
-                        ("Less Than Or Equal To…", "<="),
-                    ];
-                    let ops: &[(&str, &str)] = if numeric { NUM_OPS } else { TEXT_OPS };
-                    let op_key = egui::Id::unique(("filter_op", col));
-                    let mut op: usize = ui.ctx().data(|d| d.get_temp(op_key).unwrap_or(0));
-                    let a_key = egui::Id::unique(("filter_cond_a", col));
-                    let b_key = egui::Id::unique(("filter_cond_b", col));
-                    let mut a: String = ui.ctx().data(|d| d.get_temp(a_key).unwrap_or_default());
-                    let mut b: String = ui.ctx().data(|d| d.get_temp(b_key).unwrap_or_default());
-                    let and_key = egui::Id::unique(("filter_cond_and", col));
-                    let and: bool = ui.ctx().data(|d| d.get_temp(and_key).unwrap_or(true));
-                    let row_h = 24.0;
-                    egui::ScrollArea::vertical().max_height(150.0).auto_shrink([false, true]).show_rows(
-                        ui,
-                        row_h,
-                        ops.len() + usize::from(numeric),
-                        |ui, range| {
-                            for i in range {
-                                let is_between = numeric && i == ops.len();
-                                let label = if is_between {
-                                    crate::widgets::tr(ui, "Between…").to_string()
-                                } else {
-                                    crate::widgets::tr(ui, ops[i].0).to_string()
-                                };
-                                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), egui::Sense::click());
-                                let active = op == i;
-                                let info_label = label.clone();
-                                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::MenuItem, true, active, info_label.clone()));
-                                if active {
-                                    ui.painter().rect_filled(rect.shrink2(vec2(8.0, 1.0)), 5.0, t.accent_soft);
-                                } else if resp.hovered() {
-                                    ui.painter().rect_filled(rect.shrink2(vec2(8.0, 1.0)), 5.0, t.hover);
-                                }
-                                ui.painter().text(
-                                    pos2(rect.left() + 12.0, rect.center().y),
-                                    egui::Align2::LEFT_CENTER,
-                                    label,
-                                    crate::theme::ui_font(13.0),
-                                    t.text,
-                                );
-                                if resp.clicked() {
-                                    op = i;
-                                }
-                            }
-                        },
-                    );
-                    pad(ui, 8.0);
-                    let between = numeric && op == ops.len();
-                    let field = |ui: &mut egui::Ui, text: &mut String, hint: &str| {
-                        ui.horizontal(|ui| {
-                            ui.add_space(12.0);
-                            let w = ui.available_width() - 12.0;
-                            let (rect, _) = ui.allocate_exact_size(vec2(w, 30.0), egui::Sense::hover());
-                            ui.painter().rect_filled(rect, 6.0, t.input_bg);
-                            ui.painter().rect_stroke(rect, 6.0, egui::Stroke::new(1.0, t.input_border), egui::StrokeKind::Inside);
-                            let edit_rect = Rect::from_min_max(pos2(rect.left() + 10.0, rect.top()), pos2(rect.right() - 10.0, rect.bottom()));
-                            let mut child =
-                                ui.new_child(egui::UiBuilder::new().max_rect(edit_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
-                            let edit = egui::TextEdit::singleline(text)
-                                .frame(egui::Frame::NONE)
-                                .font(crate::theme::ui_font(13.0))
-                                .hint_text(egui::RichText::new(hint).color(t.text_dim))
-                                .desired_width(f32::INFINITY);
-                            child.add(edit);
-                        });
-                    };
-                    field(ui, &mut a, crate::widgets::tr(ui, "Type a value to filter by"));
-                    if between {
-                        pad(ui, 6.0);
-                        field(ui, &mut b, crate::widgets::tr(ui, "and"));
-                    }
-                    pad(ui, 8.0);
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(op_key, op);
-                        d.insert_temp(a_key, a.clone());
-                        d.insert_temp(b_key, b.clone());
-                        d.insert_temp(and_key, and);
-                    });
-                    can_apply = !a.is_empty();
-                    apply = Some(if a.is_empty() {
-                        json!({"column": col_to_letters(col), "clear": true})
-                    } else if between {
-                        json!({"column": col_to_letters(col), "custom": {"op": ">=", "value": a, "op2": "<=", "value2": b, "and": true}})
-                    } else {
-                        json!({"column": col_to_letters(col), "custom": {"op": ops.get(op).map(|(_, o)| *o).unwrap_or("="), "value": a}})
-                    });
-                }
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(key, checks.clone());
-                    d.insert_temp(search_key, search.clone());
-                    d.insert_temp(tab_key, tab);
-                });
-                // ── Footer ──────────────────────────────────────────────────────────────
-                let (sep, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
-                ui.painter().rect_filled(sep, 0.0, t.separator);
-                pad(ui, 8.0);
-                let stats_key = egui::Id::unique(("filter_stats", col));
-                let stats: Option<(u64, f64, f64, f64)> = ui.ctx().data(|d| d.get_temp(stats_key));
-                ui.horizontal(|ui| {
-                    ui.add_space(12.0);
-                    let link = |ui: &mut egui::Ui, label: &str| {
-                        let text = crate::widgets::tr(ui, label);
-                        let galley = ui.painter().layout_no_wrap(text.to_string(), crate::theme::ui_font(12.0), t.text_dim);
-                        let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 6.0, 20.0), egui::Sense::click());
-                        let info_label = crate::widgets::tr(ui, label).to_string();
-                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, info_label.clone()));
-                        let c = if resp.hovered() { t.text } else { t.text_dim };
-                        ui.painter().galley(pos2(rect.center().x - galley.size().x / 2.0, rect.center().y - galley.size().y / 2.0), galley, c);
-                        resp.clicked()
-                    };
-                    if link(ui, "Analyse") {
-                        let mut count = 0u64;
-                        let (mut sum, mut min, mut max) = (0.0f64, f64::INFINITY, f64::NEG_INFINITY);
-                        if let Some(af) = sh.autofilter.as_ref() {
-                            for r in af.range.start.row + 1..=af.range.end.row {
-                                if sh.is_row_hidden(r) {
-                                    continue;
-                                }
-                                if let cella_engine::core::Value::Number(n) = sh.value(CellRef::new(r, col)) {
-                                    count += 1;
-                                    sum += n;
-                                    min = min.min(n);
-                                    max = max.max(n);
-                                }
-                            }
-                        }
-                        ui.ctx().data_mut(|d| d.insert_temp(stats_key, (count, sum, min, max)));
-                    }
-                    ui.add_space(10.0);
-                    if link(ui, "Export") {
-                        let mut rows: Vec<serde_json::Value> = Vec::new();
-                        if let Some(af) = sh.autofilter.as_ref() {
-                            for r in af.range.start.row..=af.range.end.row {
-                                if r > af.range.start.row && sh.is_row_hidden(r) {
-                                    continue;
-                                }
-                                let mut line: Vec<serde_json::Value> = Vec::new();
-                                for c in af.range.start.col..=af.range.end.col {
-                                    line.push(match sh.value(CellRef::new(r, c)) {
-                                        cella_engine::core::Value::Empty => serde_json::Value::Null,
-                                        cella_engine::core::Value::Number(n) => {
-                                            serde_json::Number::from_f64(n).map(serde_json::Value::Number).unwrap_or(serde_json::Value::Null)
-                                        }
-                                        cella_engine::core::Value::Text(t) => serde_json::Value::String(t.to_string()),
-                                        cella_engine::core::Value::Bool(b) => serde_json::Value::Bool(b),
-                                        cella_engine::core::Value::Error(e) => serde_json::Value::String(e.as_str().to_string()),
-                                        cella_engine::core::Value::Array(_) => serde_json::Value::Null,
-                                    });
-                                }
-                                rows.push(serde_json::Value::Array(line));
-                            }
-                        }
-                        let _ = app.run("home.insertSheet", json!({"name": crate::widgets::tr(ui, "Filtered Rows")}));
-                        let _ = app.run("range.setValues", json!({"range": "A1", "values": rows}));
-                        close = true;
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add_space(12.0);
-                        // A dialog's row, on the sheet: the same two buttons, the same 8 px apart.
-                        let ok = crate::dialogs::show::dialog_button(ui, "OK", true, true);
-                        ui.add_space(8.0);
-                        let cancel = crate::dialogs::show::dialog_button(ui, "Cancel", false, true);
-                        ui.ctx().data_mut(|d| d.insert_temp(buttons_key, vec![ok.id, cancel.id]));
-                        if cancel.clicked() {
-                            close = true;
-                        }
-                        if ok.clicked() || (enter && can_apply) {
-                            if let Some(p) = apply.clone() {
-                                let _ = app.run("data.filterBy", p);
-                            }
-                            close = true;
-                        }
-                    });
-                });
-                if let Some((count, sum, min, max)) = stats {
-                    pad(ui, 4.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(12.0);
-                        let avg = if count > 0 { sum / count as f64 } else { 0.0 };
-                        let (min, max) = if count > 0 { (min, max) } else { (0.0, 0.0) };
-                        for (label, value) in [
-                            ("Count", format!("{count}")),
-                            ("Sum", format!("{sum}")),
-                            ("Average", format!("{avg:.2}")),
-                            ("Min", format!("{min}")),
-                            ("Max", format!("{max}")),
-                        ] {
-                            ui.label(egui::RichText::new(crate::widgets::tr(ui, label)).size(11.5).color(t.text_dim));
-                            ui.label(egui::RichText::new(value).size(11.5).color(t.text));
-                            ui.add_space(6.0);
-                        }
-                    });
-                }
-                pad(ui, 10.0);
-            });
-    });
-    if close || popup_dismissed(&response.response, was_open) {
-        ui.ctx().data_mut(|d| {
-            d.remove::<Vec<(String, bool, u32)>>(key);
-            d.remove::<String>(search_key);
-            d.remove::<Vec<egui::Id>>(buttons_key);
-        });
-        app.grid.filter_menu = None;
-    }
-}
 
 /// Where the keyboard is in an open context menu. `items` records the list it was moved in, so a
 /// menu whose items changed (Insert Copied Cells appeared) starts unhighlighted instead of
@@ -4696,11 +5285,12 @@ pub struct MenuNav {
 
 /// The keys an open context menu owns, consumed before the grid's own keyboard pass: arrows,
 /// Home/End, Enter/Space and Escape. Nothing is focused, so the grid keeps the keyboard for
-/// everything else and loses nothing when the menu closes. Returns `(close, activate)` where
-/// `activate` is an index into `items`.
-fn menu_keys(ui: &egui::Ui, items: &[(&str, &str)], nav: &mut Option<MenuNav>) -> (bool, Option<usize>) {
+/// everything else and loses nothing when the menu closes. Returns `(close, activate, moved)`
+/// where `activate` is an index into `items` and `moved` says a navigation key was taken, so a
+/// scrollable menu can bring the highlighted row into view even when the highlight did not change.
+fn menu_keys(ui: &egui::Ui, items: &[(&str, &str)], nav: &mut Option<MenuNav>) -> (bool, Option<usize>, bool) {
     let actionable: Vec<usize> = items.iter().enumerate().filter(|(_, (label, _))| *label != "-").map(|(at, _)| at).collect();
-    let Some(first) = actionable.first().copied() else { return (false, None) };
+    let Some(first) = actionable.first().copied() else { return (false, None, false) };
     let (down, up, home, end, enter, space, escape) = ui.input_mut(|i| {
         let plain = egui::Modifiers::NONE;
         (
@@ -4716,7 +5306,7 @@ fn menu_keys(ui: &egui::Ui, items: &[(&str, &str)], nav: &mut Option<MenuNav>) -
     // Space also arrives as text: it must not start editing the cell behind the menu.
     ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(text) if text.trim().is_empty())));
     if escape {
-        return (true, None);
+        return (true, None, false);
     }
     let current = nav.filter(|n| n.items == items.len()).map(|n| n.selected).filter(|at| actionable.contains(at));
     if down || up || home || end {
@@ -4738,9 +5328,9 @@ fn menu_keys(ui: &egui::Ui, items: &[(&str, &str)], nav: &mut Option<MenuNav>) -
     }
     if enter || space {
         // Excel opens the menu unhighlighted and Enter takes the first item.
-        return (false, current.or(Some(first)));
+        return (false, current.or(Some(first)), false);
     }
-    (false, None)
+    (false, None, down || up || home || end)
 }
 
 /// Run the action a context-menu row names. Shared by mouse clicks and keyboard activation.
@@ -4772,6 +5362,13 @@ pub(crate) fn query_covering<'a>(wb: &'a Workbook, sheet: &str, cell: CellRef) -
 
 fn run_menu_item(app: &mut SheetApp, ui: &egui::Ui, id: &str) {
     match id {
+        "ui:pasteValues" => {
+            // The row was painted from a valid copy; check again because the clipboard can move
+            // while the menu stands open.
+            if paste_values_available(app) {
+                app.run_or_alert("edit.pasteSpecial", json!({"what": "values"}));
+            }
+        }
         "ui:pasteSpecial" => app.open_dialog("pasteSpecial", json!({})),
         "ui:insertPaste" => app.open_dialog("insertPaste", json!({})),
         "ui:insertCells" => app.open_dialog("insertCells", json!({})),
@@ -4813,6 +5410,14 @@ fn run_menu_item(app: &mut SheetApp, ui: &egui::Ui, id: &str) {
 /// The rows of the cell menu, as data: the tests sweep this list so a new row cannot arrive
 /// without its letter, and the menu itself is only the renderer of it.
 pub fn cell_menu_items(app: &mut SheetApp) -> Vec<(&'static str, &'static str)> {
+    let paste_values = paste_values_available(app);
+    cell_menu_items_with(app, paste_values)
+}
+
+/// The rows for an open menu. `paste_values` is decided when the menu opens and stays
+/// for its lifetime, so a clipboard read cannot make a row disappear and move the ones
+/// below it under the pointer or the keyboard.
+fn cell_menu_items_with(app: &mut SheetApp, paste_values: bool) -> Vec<(&'static str, &'static str)> {
     let insert_copied = insert_copied_item(app);
     let mut items: Vec<(&str, &str)> = vec![
         ("Cut", "edit.cut"),
@@ -4822,7 +5427,14 @@ pub fn cell_menu_items(app: &mut SheetApp) -> Vec<(&'static str, &'static str)> 
         ("-", ""),
         ("Insert…", "ui:insertCells"),
         ("Delete…", "ui:deleteCells"),
+        // The clearing group: Clear Contents first (the Delete-key action, where it always
+        // sat), then the ribbon Clearing group's other commands under their own names, so
+        // each row removes exactly what its label says and nothing else.
         ("Clear Contents", "edit.clearContents"),
+        ("Clear All", "edit.clearAll"),
+        ("Clear Formats", "edit.clearFormats"),
+        ("Clear Comments and Notes", "edit.clearComments"),
+        ("Clear Hyperlinks", "edit.clearHyperlinks"),
         ("-", ""),
         ("Filter by Selected Cell's Value", "ui:filterValue"),
         ("Sort A to Z", "data.sortAscending"),
@@ -4836,8 +5448,13 @@ pub fn cell_menu_items(app: &mut SheetApp) -> Vec<(&'static str, &'static str)> 
         ("Define Name…", "ui:defineName"),
         ("Link…", "ui:insertLink"),
     ];
-    if let Some(item) = insert_copied {
-        items.insert(6, item);
+    if paste_values {
+        items.insert(3, ("Paste Values", "ui:pasteValues"));
+    }
+    if let Some(item) = insert_copied
+        && let Some(after_insert) = items.iter().position(|(_, id)| *id == "ui:insertCells")
+    {
+        items.insert(after_insert + 1, item);
     }
     // A saved SQL query's answer can be refreshed from the area it lands in, which is the gesture a
     // person reaches for when they see the badge on it.
@@ -4856,43 +5473,259 @@ pub fn cell_menu_items(app: &mut SheetApp) -> Vec<(&'static str, &'static str)> 
     items
 }
 
-fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
+/// Whether the cell menu may offer Paste Values: Cella itself copied a block (a cut is not a
+/// copy), and the system clipboard has not moved to other text. An unpublished copy (control
+/// channel or MCP) is still current while the system clipboard keeps the text recorded at copy
+/// time, the rule ordinary Paste already follows. A host that cannot read its clipboard falls back
+/// to Cella's copy, as ordinary Paste does. A cut is never offered: values-only would leave the
+/// cut pending, and the next ordinary paste could then move the source.
+fn paste_values_available(app: &mut SheetApp) -> bool {
+    if app.session.clipboard.as_ref().is_none_or(|clip| clip.cut) {
+        return false;
+    }
+    match app.system_clipboard_text() {
+        None => true,
+        Some(system) => {
+            let Some(clip) = app.session.clipboard.as_ref() else { return false };
+            SheetApp::same_clipboard_text(Some(system.as_str()), Some(clip.text.as_str()))
+                || app.clipboard_text_at_copy.as_deref().is_some_and(|old| SheetApp::same_clipboard_text(Some(system.as_str()), Some(old)))
+        }
+    }
+}
+
+/// The id of the one clipboard decision an open cell menu keeps.
+fn cell_menu_paste_values_id() -> egui::Id {
+    egui::Id::unique("cella.cell_menu_paste_values")
+}
+
+/// Whether this open cell menu includes Paste Values. The system clipboard is read once
+/// when the menu opens, plus once when the row is clicked; a row appearing or vanishing
+/// between frames would shift every later row under the pointer or the keyboard. The
+/// click re-checks freshness, so a menu opened before the clipboard changed cannot run
+/// the stale snapshot, and a miss runs no other row.
+fn menu_paste_values(app: &mut SheetApp, ui: &egui::Ui) -> bool {
+    let frame = ui.ctx().cumulative_frame_nr();
+    if let Some((last, available)) = ui.ctx().data(|d| d.get_temp::<(u64, bool)>(cell_menu_paste_values_id()))
+        && (last == frame || last.saturating_add(1) == frame)
+    {
+        ui.ctx().data_mut(|d| d.insert_temp(cell_menu_paste_values_id(), (frame, available)));
+        return available;
+    }
+    let available = paste_values_available(app);
+    ui.ctx().data_mut(|d| d.insert_temp(cell_menu_paste_values_id(), (frame, available)));
+    available
+}
+
+/// The cell menu's mnemonics. Paste Values is outside the sequential pool and takes V only when
+/// no existing row already uses it: adding it must not take A from Paste Special, S from Sort A to
+/// Z, or T from the rows after it. The rest of the menu keeps exactly the letters it had before the
+/// new row.
+fn cell_menu_letters(items: &[(&str, &str)]) -> Vec<Option<char>> {
+    let old: Vec<&str> = items.iter().filter_map(|(label, id)| (*id != "ui:pasteValues").then_some(*label)).collect();
+    let mut letters = crate::widgets::menu_letters(&old);
+    if let Some(index) = items.iter().position(|(_, id)| *id == "ui:pasteValues") {
+        let v_is_free = !letters.iter().flatten().any(|used| *used == 'v');
+        letters.insert(index, v_is_free.then_some('v'));
+    }
+    letters
+}
+
+/// The real platform shortcut a cell-menu row shows. Only the bindings the app actually has are
+/// listed: Pick From Drop-down List has none of its own (Alt+Down opens the cell's list or filter
+/// menu, depending on the cell) and the temporary clipboard/query rows have none. The clipboard
+/// rows reuse the ribbon's platform table ([`tooltip_shortcut`]) instead of restating it.
+fn cell_menu_shortcut(id: &str, mac: bool) -> Option<&'static str> {
+    let tip = match id {
+        "edit.cut" => "Cut",
+        "edit.copy" => "Copy",
+        "edit.paste" => "Paste",
+        "ui:insertLink" => "Insert Link",
+        _ => "",
+    };
+    if !tip.is_empty() {
+        return crate::widgets::tooltip_shortcut(tip, mac);
+    }
+    Some(match id {
+        "ui:pasteSpecial" => {
+            if mac {
+                "⌃⌘V"
+            } else {
+                "Ctrl+Alt+V"
+            }
+        }
+        "ui:insertCells" => {
+            if mac {
+                "⌘⇧="
+            } else {
+                "Ctrl+Shift+="
+            }
+        }
+        "ui:deleteCells" => {
+            if mac {
+                "⌘-"
+            } else {
+                "Ctrl+-"
+            }
+        }
+        "edit.clearContents" => "Delete",
+        "ui:newComment" => {
+            if mac {
+                "⌘⇧F2"
+            } else {
+                "Ctrl+Shift+F2"
+            }
+        }
+        "ui:newNote" => "Shift+F2",
+        "ui:formatCells" => {
+            if mac {
+                "⌘1"
+            } else {
+                "Ctrl+1"
+            }
+        }
+        "ui:defineName" if mac => "⌘F3",
+        _ => return None,
+    })
+}
+
+/// The ASCII names of a symbol shortcut, for a font face that lacks the symbols: "⌘⇧=" becomes
+/// "Cmd+Shift+=". The names match egui's own modifier fallback ("Cmd", "Shift", "Option", "Ctrl").
+fn shortcut_ascii(shortcut: &str) -> String {
+    let mut out = String::with_capacity(shortcut.len() + 8);
+    for ch in shortcut.chars() {
+        match ch {
+            '⌃' => out.push_str("Ctrl+"),
+            '⌥' => out.push_str("Option+"),
+            '⇧' => out.push_str("Shift+"),
+            '⌘' => out.push_str("Cmd+"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// The shortcut text the current font can actually draw. `fits` asks the same 11 px face the
+/// shortcut column paints with, so a checked string can never reach a missing-glyph panic. macOS
+/// uses its key symbols when the font has them (the normal case with Apple Symbols), but the
+/// control glyph is missing from some fallback faces; there Paste Special falls back to its other
+/// real binding (⌘⌥V) and then to ASCII.
+fn cell_menu_shortcut_text(mut fits: impl FnMut(&str) -> bool, id: &str, mac: bool) -> Option<String> {
+    let shortcut = cell_menu_shortcut(id, mac)?;
+    if fits(shortcut) {
+        return Some(shortcut.to_string());
+    }
+    if mac && id == "ui:pasteSpecial" && fits("⌘⌥V") {
+        return Some("⌘⌥V".to_string());
+    }
+    Some(shortcut_ascii(shortcut))
+}
+
+/// The icons the cell menu uses: only the three clipboard rows, and only icons the app already
+/// draws.
+fn cell_menu_icon(id: &str) -> Option<Icon> {
+    match id {
+        "edit.cut" => Some(Icon::Cut),
+        "edit.copy" => Some(Icon::Copy),
+        "edit.paste" => Some(Icon::Paste),
+        _ => None,
+    }
+}
+
+fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: &Sheet) {
     let Some(at) = app.grid.context_menu else { return };
-    let items = cell_menu_items(app);
+    let paste_values = menu_paste_values(app, ui);
+    let items = cell_menu_items_with(app, paste_values);
     // Letters, as WPS and Excel take them even in a Chinese menu: right-click, D, the row is
-    // deleted. One letter per item, in list order.
-    let labels: Vec<&str> = items.iter().map(|(l, _)| *l).collect();
-    let letters = crate::widgets::menu_letters(&labels);
+    // deleted. The old rows keep their list-order letters; Paste Values owns V.
+    let letters = cell_menu_letters(&items);
     let typed = crate::widgets::typed_menu_letter(ui);
-    let (keys_closed, activate) = menu_keys(ui, &items, &mut app.grid.menu_nav);
+    let (keys_closed, activate, nav_pressed) = menu_keys(ui, &items, &mut app.grid.menu_nav);
     let mut close = keys_closed;
     let mut run = None;
     let hover_moved = ui.input(|i| i.pointer.delta().length_sq() > 0.0);
-    let resp = egui::Area::new(egui::Id::unique("cell_context")).fixed_pos(at).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+    let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
+    let lang = crate::i18n::current(ui.ctx());
+    let translated: Vec<&str> = items.iter().map(|(label, _)| lang.tr(label)).collect();
+    let shortcuts: Vec<Option<String>> = {
+        let font = crate::theme::ui_font(11.0);
+        // One font lock for the whole menu, not one per row.
+        ui.ctx().fonts_mut(|f| items.iter().map(|(_, id)| cell_menu_shortcut_text(|text| f.has_glyphs(&font, text), id, mac)).collect())
+    };
+    let icons: Vec<Option<Icon>> = items.iter().map(|(_, id)| cell_menu_icon(id)).collect();
+    let label_width = crate::widgets::menu_label_width(ui, &translated);
+    let shortcut_min = {
+        let refs: Vec<Option<&str>> = shortcuts.iter().map(|shortcut| shortcut.as_deref()).collect();
+        crate::widgets::menu_shortcut_text_width(ui, &refs)
+    };
+    let width = crate::widgets::menu_width_with_columns(ui, &translated, true, 190.0);
+    // The popup frame's stroke is part of its outer size: inner margin plus one stroke width on
+    // each side. Accounting for it here makes the placed rectangle the menu's real outer rectangle.
+    let margin = ui.style().spacing.menu_margin.sum();
+    let stroke = ui.style().visuals.window_stroke().width;
+    let chrome = margin + vec2(2.0 * stroke, 2.0 * stroke);
+    let rows = items.len() as f32 * crate::widgets::MENU_ROW_HEIGHT;
+    // The cell the menu belongs to: the right-clicked cell, or the active one for Shift+F10.
+    // Both open paths record it (in `menu_cell`) once, so scrolling or zooming the grid while the
+    // menu is open cannot switch a multi-cell selection's menu to another cell.
+    let cell = app.grid.menu_cell.unwrap_or_else(|| app.session.active().map(|d| d.selection.active).unwrap_or_default());
+    let cell = geo.screen_cell_rect(sh, cell);
+    // The left edge follows the pointer for a right-click and the cell's centre for Shift+F10.
+    let anchor_x = if cell.contains(at) { at.x } else { cell.center().x };
+    let placed = crate::widgets::place_menu(cell, pos2(anchor_x, at.y), vec2(width + chrome.x, rows + chrome.y), ui.ctx().content_rect(), 4.0);
+    // What the clamped outer rectangle actually leaves inside the frame. A narrow window trims the
+    // shortcut column first and only then ellipsizes labels; the mnemonic letter column stays put.
+    let inner_width = (placed.width() - chrome.x).max(0.0);
+    let content_height = (placed.height() - chrome.y).max(0.0);
+    let viewport_height = rows.min(content_height);
+    let resp = egui::Area::new(egui::Id::unique("cell_context")).fixed_pos(placed.min).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             // Rows touch, as in a menu, and the separators carry the breathing room.
             ui.spacing_mut().item_spacing.y = 0.0;
-            let lang = crate::i18n::current(ui.ctx());
-            let translated: Vec<&str> = items.iter().map(|(label, _)| lang.tr(label)).collect();
-            let width = crate::widgets::menu_width(ui, &translated, 190.0);
-            ui.set_min_width(width);
-            for (index, (label, id)) in items.iter().enumerate() {
-                if *label == "-" {
-                    crate::widgets::menu_separator(ui, width);
-                    continue;
-                }
-                let selected = app.grid.menu_nav.is_some_and(|n| n.items == items.len() && n.selected == index);
-                let accel = letters.get(index).copied().flatten();
-                let row = crate::widgets::menu_row(ui, translated.get(index).copied().unwrap_or(*label), accel, true, selected, width);
-                if hover_moved && row.hovered() {
-                    app.grid.menu_nav = Some(MenuNav { items: items.len(), selected: index });
-                }
-                let by_letter = typed.is_some() && typed == letters.get(index).copied().flatten();
-                if row.clicked() || activate == Some(index) || by_letter {
-                    close = true;
-                    run = Some(*id);
-                }
-            }
+            ui.set_width(inner_width);
+            egui::ScrollArea::vertical()
+                .id_salt("cell_context_rows")
+                .max_height(content_height)
+                .min_scrolled_height(viewport_height)
+                .min_scrolled_width(0.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let row_width = ui.available_width();
+                    let shortcut_width = crate::widgets::menu_shortcut_column_width(row_width, label_width, shortcut_min, true);
+                    for (index, (label, id)) in items.iter().enumerate() {
+                        if *label == "-" {
+                            crate::widgets::menu_separator(ui, row_width);
+                            continue;
+                        }
+                        let selected = app.grid.menu_nav.is_some_and(|n| n.items == items.len() && n.selected == index);
+                        let accel = letters.get(index).copied().flatten();
+                        let row = crate::widgets::menu_row_with_columns_fitted(
+                            ui,
+                            translated.get(index).copied().unwrap_or(*label),
+                            accel,
+                            shortcuts.get(index).and_then(|s| s.as_deref()),
+                            icons.get(index).copied().flatten(),
+                            true,
+                            true,
+                            selected,
+                            row_width,
+                            shortcut_width,
+                        );
+                        // The keyboard highlight follows the rows into view, as a scrollable menu
+                        // must; the pointer cannot reach a row that is not drawn. This also runs
+                        // for Home/End on the row already highlighted, which must still scroll back.
+                        if nav_pressed && selected {
+                            row.scroll_to_me(Some(egui::Align::Center));
+                        }
+                        if hover_moved && row.hovered() {
+                            app.grid.menu_nav = Some(MenuNav { items: items.len(), selected: index });
+                        }
+                        let by_letter = typed.is_some() && typed == letters.get(index).copied().flatten();
+                        if row.clicked() || activate == Some(index) || by_letter {
+                            close = true;
+                            run = Some(*id);
+                        }
+                    }
+                });
         });
     });
     if let Some(id) = run {
@@ -4910,7 +5743,9 @@ fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
             && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !resp.response.rect.contains(p)))
     {
         app.grid.context_menu = None;
+        app.grid.menu_cell = None;
         app.grid.menu_nav = None;
+        ui.ctx().data_mut(|d| d.remove_temp::<(u64, bool)>(cell_menu_paste_values_id()));
     }
 }
 
@@ -5312,6 +6147,10 @@ pub fn header_menu_items(app: &mut SheetApp, rows: bool) -> Vec<(&'static str, &
             ("Insert", "home.insertRows"),
             ("Delete", "home.deleteRows"),
             ("Clear Contents", "edit.clearContents"),
+            ("Clear All", "edit.clearAll"),
+            ("Clear Formats", "edit.clearFormats"),
+            ("Clear Comments and Notes", "edit.clearComments"),
+            ("Clear Hyperlinks", "edit.clearHyperlinks"),
             ("-", ""),
             ("Format Cells…", "ui:formatCells"),
             ("Row Height…", "ui:rowHeight"),
@@ -5329,6 +6168,10 @@ pub fn header_menu_items(app: &mut SheetApp, rows: bool) -> Vec<(&'static str, &
             ("Insert", "home.insertColumns"),
             ("Delete", "home.deleteColumns"),
             ("Clear Contents", "edit.clearContents"),
+            ("Clear All", "edit.clearAll"),
+            ("Clear Formats", "edit.clearFormats"),
+            ("Clear Comments and Notes", "edit.clearComments"),
+            ("Clear Hyperlinks", "edit.clearHyperlinks"),
             ("-", ""),
             ("Format Cells…", "ui:formatCells"),
             ("Column Width…", "ui:columnWidth"),
@@ -5351,7 +6194,7 @@ fn header_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool) {
     let labels: Vec<&str> = items.iter().map(|(l, _)| *l).collect();
     let letters = crate::widgets::menu_letters(&labels);
     let typed = crate::widgets::typed_menu_letter(ui);
-    let (keys_closed, activate) = menu_keys(ui, &items, &mut app.grid.menu_nav);
+    let (keys_closed, activate, _) = menu_keys(ui, &items, &mut app.grid.menu_nav);
     let mut close = keys_closed;
     let mut run = None;
     let hover_moved = ui.input(|i| i.pointer.delta().length_sq() > 0.0);
@@ -5853,16 +6696,17 @@ mod tests {
         let gh = 30.0;
         let z = 1.0;
 
-        let y_top = wrapped_cell_text_y(VAlign::Top, rect, gh, z);
-        let y_center = wrapped_cell_text_y(VAlign::Center, rect, gh, z);
-        let y_bottom = wrapped_cell_text_y(VAlign::Bottom, rect, gh, z);
+        // Ink filling the box is the old placement: the box rules below are unchanged.
+        let y_top = wrapped_cell_text_y(VAlign::Top, rect, gh, (0.0, gh), z);
+        let y_center = wrapped_cell_text_y(VAlign::Center, rect, gh, (0.0, gh), z);
+        let y_bottom = wrapped_cell_text_y(VAlign::Bottom, rect, gh, (0.0, gh), z);
 
         assert!(y_top < y_center);
         assert!(y_center < y_bottom);
 
         // Overflow case: gh exceeds rect height; Top still starts inside the cell.
         let gh_overflow = 60.0;
-        let y_top_ovf = wrapped_cell_text_y(VAlign::Top, rect, gh_overflow, z);
+        let y_top_ovf = wrapped_cell_text_y(VAlign::Top, rect, gh_overflow, (0.0, gh_overflow), z);
         assert!(y_top_ovf >= rect.top());
     }
 
@@ -5871,13 +6715,41 @@ mod tests {
         // A default-height row holding three wrapped lines.
         let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 20.0));
         let (gh, z) = (60.0, 1.0);
-        let y_top = wrapped_cell_text_y(VAlign::Top, rect, gh, z);
-        let y_center = wrapped_cell_text_y(VAlign::Center, rect, gh, z);
-        let y_bottom = wrapped_cell_text_y(VAlign::Bottom, rect, gh, z);
+        let y_top = wrapped_cell_text_y(VAlign::Top, rect, gh, (0.0, gh), z);
+        let y_center = wrapped_cell_text_y(VAlign::Center, rect, gh, (0.0, gh), z);
+        let y_bottom = wrapped_cell_text_y(VAlign::Bottom, rect, gh, (0.0, gh), z);
         // Taller text overflows upward for Bottom and both ways for Center (the cell clips it).
         assert!((y_top - 1.5).abs() < 0.01, "Top starts at the top edge, got {y_top}");
         assert!((y_center + gh / 2.0 - rect.center().y).abs() < 0.01, "Center is centred, got {y_center}");
         assert!((y_bottom + gh - (rect.bottom() - 1.5)).abs() < 0.01, "Bottom ends at the bottom edge, got {y_bottom}");
+    }
+
+    /// Ink that leaves the wrapped stack's box -- a CJK glyph in a Latin-sized box starts
+    /// 2 px above it -- must not be clipped at the cell edge or sit on the top line, which
+    /// is where a centred wrapped header landed. The stack shifts only as far as the
+    /// escaping ink requires; ink inside the box keeps the box placement exactly.
+    #[test]
+    fn wrapped_cell_text_y_keeps_escaping_ink_inside_the_cell() {
+        let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 20.0));
+        let (gh, z) = (17.9, 1.0);
+        // `身` in a Calibri 11 cell: ink from 2 px above the box to 13 px down it.
+        let ink = (-2.0, 13.0);
+        let y_top = wrapped_cell_text_y(VAlign::Top, rect, gh, ink, z);
+        assert!((y_top + ink.0 - (rect.top() + 1.0)).abs() < 0.01, "Top keeps the ink {z} below the top edge, got {y_top}");
+        let y_center = wrapped_cell_text_y(VAlign::Center, rect, gh, ink, z);
+        assert!((y_center + ink.0 - (rect.top() + 1.0)).abs() < 0.01, "Center lifts the ink off the top edge, got {y_center}");
+        assert!(y_center + ink.1 <= rect.bottom() - 0.5, "and the ink still ends inside the cell");
+        // Bottom needs no rescue here: the ink already ends well inside the box.
+        let y_bottom = wrapped_cell_text_y(VAlign::Bottom, rect, gh, ink, z);
+        assert!((y_bottom - (rect.bottom() - gh - 1.5)).abs() < 0.01, "Bottom keeps the box placement, got {y_bottom}");
+        // Ink escaping below the box (a deep descender) is kept off the bottom edge.
+        let y_bottom = wrapped_cell_text_y(VAlign::Bottom, rect, gh, (2.0, 20.0), z);
+        assert!((y_bottom + 20.0 - (rect.bottom() - 0.5)).abs() < 0.01, "Bottom lifts escaping ink, got {y_bottom}");
+        // Ink inside the box: every alignment keeps the box placement, unmoved.
+        let inside = (2.0, 13.0);
+        assert!((wrapped_cell_text_y(VAlign::Top, rect, gh, inside, z) - 1.5).abs() < 0.01);
+        assert!((wrapped_cell_text_y(VAlign::Center, rect, gh, inside, z) - (rect.center().y - gh / 2.0)).abs() < 0.01);
+        assert!((wrapped_cell_text_y(VAlign::Bottom, rect, gh, inside, z) - (rect.bottom() - gh - 1.5)).abs() < 0.01);
     }
 
     /// The screen box of a galley of `size` drawn at `pos` turned by `angle` about `pos`, as egui
@@ -6077,6 +6949,62 @@ mod outline_band_tests {
         let clip = Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0, 600.0));
         assert!(outline_bands(Rect::from_min_max(pos2(900.0, 0.0), pos2(950.0, 20.0)), 2.0, clip).is_empty());
         assert!(outline_bands(Rect::from_min_max(pos2(f32::NAN, 0.0), pos2(1.0, 1.0)), 2.0, clip).is_empty());
+    }
+
+    #[test]
+    fn band_at_the_clip_edge_keeps_its_full_width_inside() {
+        // The A1 case: outline top coincides with the clip top (the cells area's top).
+        // The painter would keep only [top, top+0.5]; the band must grow to full width.
+        let clip = Rect::from_min_max(pos2(0.0, 10.0), pos2(500.0, 400.0));
+        let outline = Rect::from_min_max(pos2(20.0, 10.0), pos2(84.0, 30.0));
+        let top = outline_bands(outline.expand(0.5), 2.0, clip).into_iter().find(|s| s.height() <= 2.1 && s.top() < clip.top()).expect("top band");
+        let fixed = band_full_width_at_clip(top, clip, 2.0);
+        assert_eq!((fixed.top(), fixed.bottom()), (10.0, 12.0), "top band keeps 2 pt inside the clip");
+
+        // Bottom edge at the clip's bottom, and left edge at its left, mirror the top.
+        let clip_b = Rect::from_min_max(pos2(0.0, 10.0), pos2(500.0, 400.0));
+        let outline_b = Rect::from_min_max(pos2(20.0, 380.0), pos2(84.0, 400.0));
+        let bottom = outline_bands(outline_b.expand(0.5), 2.0, clip_b)
+            .into_iter()
+            .find(|s| s.height() <= 2.1 && s.bottom() > clip_b.bottom())
+            .expect("bottom band");
+        let fixed_b = band_full_width_at_clip(bottom, clip_b, 2.0);
+        assert_eq!((fixed_b.top(), fixed_b.bottom()), (398.0, 400.0));
+
+        let outline_l = Rect::from_min_max(pos2(0.0, 50.0), pos2(64.0, 70.0));
+        let left =
+            outline_bands(outline_l.expand(0.5), 2.0, clip).into_iter().find(|s| s.width() <= 2.1 && s.left() < clip.left()).expect("left band");
+        let fixed_l = band_full_width_at_clip(left, clip, 2.0);
+        assert_eq!((fixed_l.left(), fixed_l.right()), (0.0, 2.0));
+
+        // An interior band is untouched, non-finite input passes through, and a band
+        // wholly above the clip is not pulled inside.
+        let outline_i = Rect::from_min_max(pos2(20.0, 100.0), pos2(84.0, 120.0));
+        let inner =
+            outline_bands(outline_i.expand(0.5), 2.0, clip).into_iter().find(|s| s.height() <= 2.1 && s.top() > clip.top()).expect("inner top band");
+        assert_eq!(band_full_width_at_clip(inner, clip, 2.0), inner);
+        let above = Rect::from_min_max(pos2(20.0, 0.0), pos2(84.0, 2.0));
+        assert_eq!(band_full_width_at_clip(above, clip, 2.0), above);
+        let nan = Rect::from_min_max(pos2(f32::NAN, 0.0), pos2(1.0, 1.0));
+        assert!(band_full_width_at_clip(nan, clip, 2.0).left().is_nan(), "non-finite input passes through");
+    }
+
+    #[test]
+    fn snapped_band_edges_land_on_physical_pixels_at_fractional_scales() {
+        // 125%: a 2 pt band is 2.5 px; snapped outward it covers 3 whole pixels.
+        let clip = Rect::from_min_max(pos2(0.0, 10.3), pos2(500.0, 400.0));
+        let adjusted = band_full_width_at_clip(Rect::from_min_max(pos2(20.0, 8.8), pos2(84.0, 10.8)), clip, 2.0);
+        let snapped = snap_rect_outward_px(adjusted, 1.25);
+        for edge in [snapped.left(), snapped.top(), snapped.right(), snapped.bottom()] {
+            assert!(((edge * 1.25) - (edge * 1.25).round()).abs() < 1e-3, "edge {edge} is not on a physical pixel");
+        }
+        assert_eq!(((snapped.bottom() - snapped.top()) * 1.25).round(), 4.0, "clipped band snapped to whole pixels");
+        // Aligned rects at integer scales and degenerate scales pass through unchanged.
+        let aligned = Rect::from_min_max(pos2(10.0, 10.0), pos2(20.0, 22.0));
+        assert_eq!(snap_rect_outward_px(aligned, 1.0), aligned);
+        assert_eq!(snap_rect_outward_px(aligned, 2.0), aligned);
+        assert_eq!(snap_rect_outward_px(aligned, 0.0), aligned);
+        assert_eq!(snap_rect_outward_px(aligned, f32::NAN), aligned);
     }
 }
 
@@ -6314,5 +7242,88 @@ mod point_text_tests {
         assert_eq!(text, "B2", "a cell outside the report is a plain reference");
         let other = point_text(wb, wb.active_sheet, &sh.name, wb.active_sheet + 1, RangeRef::new(at, at), at);
         assert!(other.contains('!'), "a cross-sheet reference names its sheet: {other}");
+    }
+
+    /// Edge auto-scroll bands: 24 px at the right/bottom, 12 px at the left/top, strict on the
+    /// boundary line, and only the axes each drag kind actually scrolls.
+    #[test]
+    fn edge_auto_scroll_bands_directions_and_drag_kinds() {
+        use super::{Drag, edge_auto_scroll};
+        use cella_engine::core::{CellRef, RangeRef};
+        use egui::{Pos2, Rect, Vec2, pos2, vec2};
+        let cells = Rect::from_min_max(pos2(100.0, 100.0), pos2(500.0, 400.0));
+        let at = |x: f32, y: f32| Pos2::new(x, y);
+        // Centre: outside every band.
+        assert_eq!(edge_auto_scroll(cells, at(300.0, 250.0), &Drag::Select), Vec2::ZERO);
+        // The right/bottom bands step +30/+20 per frame, the corner included.
+        assert_eq!(edge_auto_scroll(cells, at(492.0, 392.0), &Drag::Select), vec2(30.0, 20.0));
+        assert_eq!(edge_auto_scroll(cells, at(477.0, 377.0), &Drag::Select), vec2(30.0, 20.0));
+        // On the boundary line itself nothing steps: the comparisons are strict.
+        assert_eq!(edge_auto_scroll(cells, at(476.0, 376.0), &Drag::Select), Vec2::ZERO);
+        // The left/top bands are half as wide and step backwards.
+        assert_eq!(edge_auto_scroll(cells, at(104.0, 104.0), &Drag::Select), vec2(-30.0, -20.0));
+        assert_eq!(edge_auto_scroll(cells, at(112.0, 112.0), &Drag::Select), Vec2::ZERO);
+        // Row and column header drags scroll along their own axis only.
+        assert_eq!(edge_auto_scroll(cells, at(492.0, 392.0), &Drag::Rows(0)), vec2(0.0, 20.0));
+        assert_eq!(edge_auto_scroll(cells, at(492.0, 392.0), &Drag::Cols(0)), vec2(30.0, 0.0));
+        let cols = RangeRef::cols(0, 0);
+        let move_cols = Drag::MoveCols { source: cols, before: None };
+        assert_eq!(edge_auto_scroll(cells, at(492.0, 392.0), &move_cols), vec2(30.0, 0.0));
+        // Resizing never auto-scrolls, at either edge.
+        let resize_col = Drag::ResizeCol { col: 0, start: 0.0, orig: 0.0 };
+        assert_eq!(edge_auto_scroll(cells, at(104.0, 250.0), &resize_col), Vec2::ZERO);
+        let resize_row = Drag::ResizeRow { row: 0, start: 0.0, orig: 0.0 };
+        assert_eq!(edge_auto_scroll(cells, at(492.0, 392.0), &resize_row), Vec2::ZERO);
+        // A fill on a grid too short for separate vertical bands does not scroll rows,
+        // where a border move at the same point still does.
+        let short = Rect::from_min_max(pos2(100.0, 100.0), pos2(500.0, 130.0));
+        let fill = Drag::Fill { target: None, menu: false };
+        assert_eq!(edge_auto_scroll(short, at(300.0, 120.0), &fill), Vec2::ZERO);
+        let mov = Drag::Move { grab: CellRef::new(0, 0), to: None };
+        assert_eq!(edge_auto_scroll(short, at(300.0, 120.0), &mov), vec2(0.0, 20.0));
+    }
+}
+
+#[cfg(test)]
+mod context_menu_shortcut_tests {
+    use super::{cell_menu_shortcut, shortcut_ascii};
+
+    #[test]
+    fn ascii_fallbacks_use_the_modifier_names_the_menu_shortcut_column_understands() {
+        assert_eq!(shortcut_ascii("⌘X"), "Cmd+X");
+        assert_eq!(shortcut_ascii("⌃⌘V"), "Ctrl+Cmd+V");
+        assert_eq!(shortcut_ascii("⌘⇧F2"), "Cmd+Shift+F2");
+        assert_eq!(shortcut_ascii("⌘⌥V"), "Cmd+Option+V");
+        assert_eq!(shortcut_ascii("Shift+F2"), "Shift+F2");
+        assert_eq!(shortcut_ascii("Delete"), "Delete");
+    }
+
+    /// The cell menu's table shows only real bindings, with this platform's keys. The rendering
+    /// path (symbols, the other real Paste Special binding, then ASCII) is exercised by the
+    /// simulated macOS menu in tests/context_menu_layout.rs.
+    #[test]
+    fn cell_menu_shortcuts_are_platform_accurate_and_only_real_bindings() {
+        assert_eq!(cell_menu_shortcut("edit.cut", false), Some("Ctrl+X"));
+        assert_eq!(cell_menu_shortcut("edit.copy", true), Some("⌘C"));
+        assert_eq!(cell_menu_shortcut("edit.paste", false), Some("Ctrl+V"));
+        assert_eq!(cell_menu_shortcut("ui:pasteSpecial", false), Some("Ctrl+Alt+V"));
+        assert_eq!(cell_menu_shortcut("ui:pasteSpecial", true), Some("⌃⌘V"));
+        assert_eq!(cell_menu_shortcut("ui:insertCells", false), Some("Ctrl+Shift+="));
+        assert_eq!(cell_menu_shortcut("ui:insertCells", true), Some("⌘⇧="));
+        assert_eq!(cell_menu_shortcut("ui:deleteCells", false), Some("Ctrl+-"));
+        assert_eq!(cell_menu_shortcut("ui:deleteCells", true), Some("⌘-"));
+        assert_eq!(cell_menu_shortcut("edit.clearContents", false), Some("Delete"));
+        assert_eq!(cell_menu_shortcut("ui:newComment", false), Some("Ctrl+Shift+F2"));
+        assert_eq!(cell_menu_shortcut("ui:newComment", true), Some("⌘⇧F2"));
+        assert_eq!(cell_menu_shortcut("ui:newNote", true), Some("Shift+F2"));
+        assert_eq!(cell_menu_shortcut("ui:formatCells", false), Some("Ctrl+1"));
+        assert_eq!(cell_menu_shortcut("ui:formatCells", true), Some("⌘1"));
+        assert_eq!(cell_menu_shortcut("ui:insertLink", true), Some("⌘K"));
+        assert_eq!(cell_menu_shortcut("ui:defineName", true), Some("⌘F3"));
+        assert_eq!(cell_menu_shortcut("ui:defineName", false), None, "Ctrl+F3 is Name Manager, not Define Name");
+        assert_eq!(cell_menu_shortcut("ui:pickList", false), None, "Alt+Down depends on the cell's validation or filter");
+        assert_eq!(cell_menu_shortcut("ui:pickList", true), None);
+        assert_eq!(cell_menu_shortcut("ui:refreshQuery", true), None);
+        assert_eq!(cell_menu_shortcut("home.insertCopiedCells", true), None);
     }
 }

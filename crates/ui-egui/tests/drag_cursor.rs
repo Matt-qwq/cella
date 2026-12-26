@@ -4,7 +4,7 @@ use cella_engine::Session;
 use cella_engine::core::{CellRef, RangeRef, Value};
 use cella_ui_egui::SheetApp;
 use cella_ui_egui::grid::{Drag, Geo, freeze_handles};
-use egui::{CursorIcon, Event, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
+use egui::{CursorIcon, Event, Key, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
 use serde_json::json;
 
 type Harness = egui_kittest::Harness<'static, SheetApp>;
@@ -149,6 +149,33 @@ fn fill_keeps_crosshair_and_still_extends_a_series() {
     assert_cursor(&h, CursorIcon::Cell);
     let sh = h.state().session.active().unwrap().wb.active().unwrap();
     assert_eq!((0..5).map(|c| sh.value(CellRef::new(1, c))).collect::<Vec<_>>(), (1..=5).map(|n| Value::Number(n as f64)).collect::<Vec<_>>());
+}
+
+#[test]
+fn escape_mid_left_fill_cancels_before_release_writes() {
+    let mut h = harness();
+    h.state_mut().session.execute("selection.set", json!({"range": "A2:B2"})).unwrap();
+    h.run_steps(2);
+    let undo = h.state().session.active().unwrap().undo.len();
+    let start = selection_rect(&h).right_bottom();
+    press(&mut h, start);
+    let target = cell(&h, "E2").center();
+    move_with_cursor(&mut h, target, CursorIcon::Crosshair);
+    assert!(matches!(h.state().grid.drag, Drag::Fill { menu: false, .. }), "a left-button handle drag is filling");
+
+    frame(&mut h, Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    frame(&mut h, Event::Key { key: Key::Escape, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
+    assert_eq!(h.state().grid.drag, Drag::None, "Esc ends the fill drag");
+
+    // The button comes up after Esc: no fill slips through on release.
+    button(&mut h, target, false);
+    h.run_steps(2);
+    let sh = h.state().session.active().unwrap().wb.active().unwrap();
+    assert_eq!(sh.value(CellRef::parse("C2").unwrap()), Value::Empty);
+    assert_eq!(sh.value(CellRef::parse("D2").unwrap()), Value::Empty);
+    assert_eq!(sh.value(CellRef::parse("E2").unwrap()), Value::Empty);
+    assert_eq!(h.state().session.active().unwrap().undo.len(), undo, "a cancelled fill writes no undo step");
+    assert!(h.state().session.clipboard.is_none());
 }
 
 #[test]

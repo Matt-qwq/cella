@@ -152,7 +152,7 @@ fn on_target(r: &Reference, host: &str, target: &str) -> bool {
     match &r.sheet {
         SheetSel::Current => host.eq_ignore_ascii_case(target),
         SheetSel::Named(n) => n.eq_ignore_ascii_case(target),
-        SheetSel::Span(..) => false,
+        SheetSel::Span(..) | SheetSel::External { .. } | SheetSel::ExternalName { .. } => false,
     }
 }
 

@@ -465,27 +465,40 @@ impl KeptReader {
             }
         }
         // Links to external workbooks: `[1]` in formulas is the position in <externalReferences>,
-        // so they are kept all together or not at all.
-        let ids: Vec<&str> =
-            wb_xml.child("externalReferences").map(|e| e.kids("externalReference").filter_map(|x| x.attr("id")).collect()).unwrap_or_default();
+        // so each book is kept at its own position. A reference without an id, without a
+        // relationship, or whose part cannot be kept leaves an id-less placeholder element
+        // at its position — no relationship or part is fabricated for it — and later books
+        // keep their numbers (never shifted onto earlier ones). A damaged book therefore
+        // no longer destroys intact later books, whose cached data mixed expressions need.
+        let ids: Vec<Option<&str>> =
+            wb_xml.child("externalReferences").map(|e| e.kids("externalReference").map(|x| x.attr("id")).collect()).unwrap_or_default();
         if !ids.is_empty() {
-            let roots: Option<Vec<PreservedRel>> =
-                ids.iter().map(|id| wb_rels.iter().find(|r| r.id == *id && is_kind(r, &["externalLink"])).cloned()).collect();
-            let kept = match roots {
-                Some(roots) => self.keep(cx, &mut p, &roots, &mut seen),
-                None => Err("a link has no part".into()),
-            };
-            match kept {
-                Ok(()) => {
-                    let mut x = format!("<externalReferences xmlns:r=\"{NS_REL}\">");
-                    for id in &ids {
-                        let _ = write!(x, "<externalReference r:id=\"{}\"/>", esc_attr(id));
+            let mut x = format!("<externalReferences xmlns:r=\"{NS_REL}\">");
+            let mut kept_any = false;
+            for (i, id) in ids.iter().enumerate() {
+                let book_no = i + 1;
+                let rel = (*id).and_then(|id| wb_rels.iter().find(|r| r.id == id && !r.external && is_kind(r, &["externalLink"])).cloned());
+                match rel {
+                    Some(rel) => match self.keep(cx, &mut p, std::slice::from_ref(&rel), &mut seen) {
+                        Ok(()) => {
+                            kept_any = true;
+                            let _ = write!(x, "<externalReference r:id=\"{}\"/>", esc_attr((*id).unwrap_or_default()));
+                        }
+                        Err(why) => {
+                            cx.warn(format!("external link [{book_no}] was dropped: {why}"));
+                            x.push_str("<externalReference/>");
+                        }
+                    },
+                    None => {
+                        cx.warn(format!("external link [{book_no}] was dropped: a link has no part"));
+                        x.push_str("<externalReference/>");
                     }
-                    x.push_str("</externalReferences>");
-                    p.elements.push(PreservedXml { slot: "externalReferences".into(), xml: x });
-                    cx.warn("links to external workbooks were kept; they are not followed or refreshed");
                 }
-                Err(why) => cx.warn(format!("links to external workbooks were dropped: {why}")),
+            }
+            x.push_str("</externalReferences>");
+            p.elements.push(PreservedXml { slot: "externalReferences".into(), xml: x });
+            if kept_any {
+                cx.warn("links to external workbooks were kept; they are not followed or refreshed");
             }
         }
         // Excel trusts the saved cell values only when both are present; without them it

@@ -202,10 +202,13 @@ struct Args {
     configs: bool,
     /// Subpixel (LCD) cell text, on unless `--no-subpixel` (the A/B switch).
     subpixel: bool,
+    /// Explicit opt-in: price the current-row/column focus highlight (`SheetApp::focus_crosshair`),
+    /// off unless `--focus-crosshair`.
+    focus_crosshair: bool,
 }
 
 fn parse_args(args: &[String]) -> Result<Args, String> {
-    let mut out = Args { rows: 1_000_000, frames: DEFAULT_FRAMES, json: false, check: false, configs: true, subpixel: true };
+    let mut out = Args { rows: 1_000_000, frames: DEFAULT_FRAMES, json: false, check: false, configs: true, subpixel: true, focus_crosshair: false };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let (flag, inline) = match a.split_once('=') {
@@ -228,8 +231,9 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--check" => out.check = true,
             "--no-configs" => out.configs = false,
             "--no-subpixel" => out.subpixel = false,
+            "--focus-crosshair" => out.focus_crosshair = true,
             "-h" | "--help" => {
-                println!("usage: frame_time [--rows=N] [--frames=N] [--json] [--check] [--no-configs] [--no-subpixel]");
+                println!("usage: frame_time [--rows=N] [--frames=N] [--json] [--check] [--no-configs] [--no-subpixel] [--focus-crosshair]");
                 return Err(String::new());
             }
             other => return Err(format!("unknown argument `{other}`")),
@@ -259,6 +263,12 @@ fn run() -> Result<(), String> {
     let (session, doc) = workbook(args.rows)?;
     let mut harness = app_harness(session);
     harness.state_mut().ui.subpixel_text = args.subpixel;
+    if args.focus_crosshair {
+        harness.state_mut().focus_crosshair = true;
+        if !harness.state().focus_crosshair {
+            return Err("--focus-crosshair did not enable SheetApp::focus_crosshair".to_string());
+        }
+    }
     // Warm-up: the first frames build the layout, the fonts and the caches every later frame
     // reuses. They are not what a session pays per frame.
     harness.run_steps(6);

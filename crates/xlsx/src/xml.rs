@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use cella_model::{PhoneticProps, PhoneticRun, PhoneticString};
+use cella_model::{Color, PhoneticProps, PhoneticRun, PhoneticString, RichRun};
 use quick_xml::Reader;
 use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
@@ -84,6 +84,99 @@ pub fn rich_text(e: &El) -> String {
         }
     }
     decode_xstring(&s)
+}
+
+/// How many rich runs one string item may contribute. Past it the item reads as plain text: the
+/// runs are formatting hints, and a hostile part must not grow the model past the text it already
+/// holds (the concatenation is the cell value either way).
+const MAX_RICH_RUNS: usize = 1024;
+
+/// `u/@val` values the model keeps (ISO/IEC 29500-1 §18.18.88 `ST_Underline`); anything else
+/// reads as a plain `single`.
+const RICH_UNDERLINES: &[&str] = &["single", "double", "singleAccounting", "doubleAccounting", "none"];
+/// `vertAlign/@val` values the model keeps (§18.18.93 `ST_VerticalAlignRun`).
+const RICH_VERT_ALIGNS: &[&str] = &["baseline", "superscript", "subscript"];
+
+/// The rich runs of a string item (`<si>` or `<is>`): one [`RichRun`] per `<r>`, in document
+/// order, with the bounded `<rPr>` properties modelled. An item without `<r>` children gives
+/// none; an item past [`MAX_RICH_RUNS`] runs gives none either (its text still reads through
+/// [`rich_text`]). Unknown `<rPr>` children are dropped, never carried as raw XML.
+pub fn rich_runs(e: &El) -> Vec<RichRun> {
+    let mut runs = Vec::new();
+    for r in e.kids("r") {
+        if runs.len() >= MAX_RICH_RUNS {
+            return Vec::new();
+        }
+        let mut run = RichRun { text: decode_xstring(&r.kids("t").map(|t| t.text.as_str()).collect::<String>()), ..RichRun::default() };
+        if let Some(pr) = r.child("rPr") {
+            let flag = |name: &str| pr.child(name).map(|c| c.flag("val", true)).unwrap_or(false);
+            run.bold = flag("b");
+            run.italic = flag("i");
+            run.strike = flag("strike");
+            run.underline = pr.child("u").and_then(|u| {
+                let v = u.attr("val").map(str::trim).filter(|v| RICH_UNDERLINES.contains(v)).unwrap_or("single");
+                (v != "none").then(|| v.to_string())
+            });
+            run.size = pr.child("sz").and_then(|sz| sz.attr_f64("val")).filter(|n| *n > 0.0 && *n <= 4096.0);
+            run.font =
+                pr.child("rFont").and_then(|f| f.attr("val")).map(|v| v.trim()).filter(|v| !v.is_empty()).map(|v| v.chars().take(255).collect());
+            run.color = pr.child("color").map(|c| crate::styles::read_color(c, &[])).filter(|c| *c != Color::Auto);
+            run.vert_align =
+                pr.child("vertAlign").and_then(|v| v.attr("val")).map(str::trim).filter(|v| RICH_VERT_ALIGNS.contains(v)).map(str::to_string);
+        }
+        runs.push(run);
+    }
+    runs
+}
+
+/// Whether parsed runs are worth keeping as rich text: more than one segment, or one formatted
+/// segment. A single unformatted run is the same string the plain path already writes.
+pub fn rich_is_formatted(runs: &[RichRun]) -> bool {
+    runs.len() > 1 || runs.first().is_some_and(RichRun::has_format)
+}
+
+/// The `<r>` elements for `runs`, appended to `s` (the body of an inline string). Validated
+/// again on the way out, like [`push_si_body`]: the model is public and restored from JSON, so
+/// damaged data is dropped, never written back invalid. `<rPr>` children follow the schema
+/// sequence (`CT_RPr`); each run's text goes through [`push_t_el`], spaces and escapes included.
+pub fn push_rich_runs(s: &mut String, runs: &[RichRun]) {
+    for run in runs {
+        if run.text.is_empty() {
+            continue;
+        }
+        s.push_str("<r>");
+        if run.has_format() {
+            s.push_str("<rPr>");
+            if let Some(font) = &run.font {
+                let _ = write!(s, "<rFont val=\"{}\"/>", esc_attr(font));
+            }
+            if run.bold {
+                s.push_str("<b/>");
+            }
+            if run.italic {
+                s.push_str("<i/>");
+            }
+            if run.strike {
+                s.push_str("<strike/>");
+            }
+            if let Some(color) = &run.color {
+                let _ = write!(s, "<color {}/>", crate::styles::color_attrs(color));
+            }
+            if let Some(size) = run.size.filter(|n| n.is_finite() && *n > 0.0 && *n <= 4096.0) {
+                let _ = write!(s, "<sz val=\"{}\"/>", num(size));
+            }
+            if let Some(u) = run.underline.as_deref().filter(|u| *u != "none") {
+                let v = if RICH_UNDERLINES.contains(&u) { u } else { "single" };
+                let _ = write!(s, "<u val=\"{}\"/>", esc_attr(v));
+            }
+            if let Some(v) = run.vert_align.as_deref().filter(|v| RICH_VERT_ALIGNS.contains(v)) {
+                let _ = write!(s, "<vertAlign val=\"{}\"/>", esc_attr(v));
+            }
+            s.push_str("</rPr>");
+        }
+        push_t_el(s, &run.text);
+        s.push_str("</r>");
+    }
 }
 
 /// The phonetic (furigana) data of a string item: its `<rPh>` runs in document order, and its

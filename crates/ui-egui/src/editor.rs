@@ -44,6 +44,21 @@ pub struct EditState {
     /// it commits, so the editor must not take them (an Esc that cancelled the cell instead of the
     /// composition loses what was typed).
     pub ime: bool,
+    /// This edit was opened by the composition's first preedit, which has not committed yet.
+    /// The editor widget must not take egui focus until it does: gaining focus interrupts the
+    /// IME composition (egui clears it), which would drop the opening syllable. While this is
+    /// set, the grid routes preedit/commit updates into `text` itself.
+    pub opened_by_ime: bool,
+    /// The cell text as it was before this edit began (typing-open replacements included).
+    /// A cancelled opening composition restores this, never an empty submittable editor.
+    pub original_text: String,
+    /// The in-flight preedit segment currently reflected at the end of `text` (empty when
+    /// none): commits append to the committed prefix, preedit updates replace only this.
+    pub ime_segment: String,
+    /// A freshly begun edit session: the text widget's undo stack (keyed by widget id
+    /// in egui memory) still holds the previous session's steps; the widget clears it
+    /// on first show, before processing any key of this session.
+    pub fresh: bool,
     pub request_focus: bool,
     /// The text changed programmatically: push `caret` into the widget on the next frame.
     pub sync_caret: bool,
@@ -56,6 +71,7 @@ pub struct EditState {
 impl EditState {
     pub fn new(sheet: usize, cell: CellRef, text: String, enter_mode: bool, from_formula_bar: bool) -> EditState {
         let caret = text.chars().count();
+        let original_text = text.clone();
         EditState {
             sheet,
             locale: Default::default(),
@@ -71,6 +87,10 @@ impl EditState {
             autocomplete: vec![],
             ac_index: 0,
             ime: false,
+            opened_by_ime: false,
+            original_text,
+            ime_segment: String::new(),
+            fresh: true,
             request_focus: true,
             sync_caret: true,
             caret_to_end: true,

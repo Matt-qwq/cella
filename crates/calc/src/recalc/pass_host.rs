@@ -1102,7 +1102,9 @@ impl PassHost<'_> {
         let outer_out_of_stack = std::mem::replace(&mut self.out_of_stack, false);
         let v = {
             let mut ev = Evaluator::new(self, k.0, k.1).at_base(base);
-            ev.value(expr)
+            // A pure external reference adjudicates at this cell's own entry (its saved
+            // result is this cell's business); anything else evaluates normally.
+            ev.pure_external_value(expr).unwrap_or_else(|| ev.value(expr))
         };
         let out_of_stack = std::mem::replace(&mut self.out_of_stack, outer_out_of_stack);
         if out_of_stack && self.depth > 1 && self.suspend.is_none() {
@@ -1376,6 +1378,9 @@ impl Host for PassHost<'_> {
             || sh.cells.iter_range(range).any(|(c, cell)| c != anchor && (cell.formula.is_some() || !cell.value.is_empty()))
             || sh.merges.iter().any(|m| m.intersects(&range));
         (!blocked).then_some(range)
+    }
+    fn external_value(&mut self, book: u32, sheet: &str, cell: CellRef) -> Option<Value> {
+        self.wb.external_value(book, sheet, cell)
     }
     fn cell_value(&mut self, sheet: usize, c: CellRef) -> Value {
         let k = (sheet, c);

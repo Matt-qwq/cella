@@ -105,6 +105,50 @@ fn run() -> Result<(), String> {
         fkeys.iter().cloned().fold(0.0, f64::max)
     );
 
+    // Continuous cell switching: type a character and Tab (commit + move right) across 100
+    // cells, then 200 bare ArrowRight selection moves. The Tab frame is the per-cell cost a
+    // fast typist pays while moving; the arrow frames are pure selection movement + repaint.
+    app.cancel_edit();
+    app.run("selection.set", json!({"range": "A1"})).map_err(|e| e.to_string())?;
+    for _ in 0..2 {
+        frame(&ctx, &mut app, vec![]);
+    }
+    let key_ev = |k: Key| Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+    let mut tabs = Vec::new();
+    for _ in 0..100 {
+        frame(&ctx, &mut app, vec![Event::Text("x".into())]);
+        tabs.push(frame(&ctx, &mut app, vec![key_ev(Key::Tab)]));
+    }
+    eprintln!(
+        "cell switch (Tab commit+move right), {} switches: p50 {:.2} ms, p95 {:.2} ms, max {:.2} ms",
+        tabs.len(),
+        pct(&tabs, 0.50),
+        pct(&tabs, 0.95),
+        tabs.iter().cloned().fold(0.0, f64::max)
+    );
+    // The switches really landed: every Tab-committed cell holds the typed "x".
+    let filled = (0..100u32)
+        .filter(|&col| {
+            let cell = cella_engine::core::CellRef::new(0, col);
+            app.session.active().and_then(|d| d.wb.active()).is_some_and(|sh| sh.value(cell) == cella_engine::core::Value::Text("x".into()))
+        })
+        .count();
+    eprintln!("tab-switch filled cells: {filled}/100");
+    if filled != 100 {
+        return Err("tab switching did not land every typed cell".into());
+    }
+    let mut arrows = Vec::new();
+    for _ in 0..200 {
+        arrows.push(frame(&ctx, &mut app, vec![key_ev(Key::ArrowRight)]));
+    }
+    eprintln!(
+        "selection move (ArrowRight), {} moves: p50 {:.2} ms, p95 {:.2} ms, max {:.2} ms",
+        arrows.len(),
+        pct(&arrows, 0.50),
+        pct(&arrows, 0.95),
+        arrows.iter().cloned().fold(0.0, f64::max)
+    );
+
     // The motion round's M5 at scale: an undo of an edit made somewhere in a million rows, and the
     // frames that paint its marker. The range comes from the selection, so nothing scans the cells.
     let baseline = {

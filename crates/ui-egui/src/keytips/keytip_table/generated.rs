@@ -188,7 +188,6 @@ pub const SEQUENCES: &[(&str, Entry)] = &[
     ("NHI", Entry::Finish(Action::Control("insert.chart.hierarchy"))), // Excel: Hierarchy Chart; Hierarchy (kind TBD)
     ("NI1", Entry::Finish(Action::Command("insert.chart"))), // Excel: Waterfall Chart; Waterfall (kind TBD)
     ("NI2", Entry::Finish(Action::Dialog("insertLink"))), // Excel: Link
-    ("NJ", Entry::Finish(Action::Pending("insert.object"))), // pending; Excel: Object; insert.object missing; reserved until the command lands
     ("NM1T", Entry::Finish(Action::Command("insert.picture"))), // Excel: SmartArt Picture; containment(Picture)
     ("NM2", Entry::Finish(Action::Command("insert.chart"))), // Excel: Map Chart; Map (kind TBD)
     ("NN1", Entry::Finish(Action::Control("insert.chart.line"))), // Excel: Line Chart; Line chart (kind TBD)
@@ -199,13 +198,10 @@ pub const SEQUENCES: &[(&str, Entry)] = &[
     ("NPI", Entry::Finish(Action::Command("insert.picture"))), // Excel: Place in Cell Menu; Picture in cell (source TBD)
     ("NPO", Entry::Finish(Action::Command("insert.picture"))), // Excel: Place over Cells Menu; Picture over cells (source TBD)
     ("NQ", Entry::Finish(Action::Control("insert.chart.pie"))), // Excel: Pie Chart; Pie (kind TBD)
-    ("NR", Entry::Finish(Action::Command("insert.recommendedCharts"))), // Excel: Recommended Charts
     ("NSA", Entry::Finish(Action::Control("insert.chart.statistic"))), // Excel: Statistical Chart; Statistical chart (kind TBD)
-    ("NSC", Entry::Finish(Action::Pending("insert.screenshot"))), // pending; Excel: Screenshot Menu; Screenshot; reserved until the command lands
     ("NSD", Entry::Finish(Action::Command("insert.chart"))), // Excel: Combo Chart; Combo (kind TBD)
     ("NSF", Entry::Finish(Action::Command("insert.slicer"))), // Excel: Slicer
     ("NSH", Entry::Finish(Action::Command("insert.shape"))), // Excel: Shapes
-    ("NSP", Entry::Finish(Action::Command("insert.recommendedPivotTables"))), // Excel: Recommended PivotTables
     ("NST", Entry::Finish(Action::Command("insert.timeline"))), // Excel: Timeline
     ("NSZ", Entry::Finish(Action::Command("insert.pivotChart"))), // Excel: PivotChart; PivotChart; reserved until the command lands
     ("NT", Entry::Finish(Action::Command("insert.table"))), // Excel: Table
@@ -289,7 +285,6 @@ pub const SEQUENCES: &[(&str, Entry)] = &[
     ("AF1P", Entry::Finish(Action::Command("insert.picture"))), // Excel: Picture from File (source TBD)
     ("AFA", Entry::Finish(Action::Pending("data.fromAccess"))), // pending; Excel: Get External Data: From Access; gap #12 Get & Transform; reserved until the command lands
     ("AFC", Entry::Finish(Action::Command("data.forecastSheet"))), // Excel: Forecast Sheet; IN FLIGHT: vangel76 PR #325; reserved until the command lands
-    ("AFE", Entry::Finish(Action::Pending("data.analyzeData"))),   // pending; Excel: Analyze Data; AI feature GAP; reserved until the command lands
     ("AFF", Entry::Finish(Action::Command("edit.flashFill"))),     // Excel: Flash Fill
     ("AFO", Entry::Finish(Action::Pending("data.fromOtherSources"))), // pending; Excel: Get External Data: From Other Sources; gap #12; reserved until the command lands
     ("AFT", Entry::Finish(Action::Pending("data.fromText"))), // pending; Excel: Get External Data: From Text; gap #12; reserved until the command lands
@@ -345,7 +340,6 @@ pub const SEQUENCES: &[(&str, Entry)] = &[
     ("RC", Entry::Finish(Action::Dialog("comment"))),               // Excel: New Comment
     ("RD", Entry::Finish(Action::Command("review.deleteComment"))), // Excel: Delete Comment
     ("RG", Entry::Finish(Action::Pending("review.showChanges"))),   // pending; Excel: Track Changes; reserved until the command lands
-    ("RL", Entry::Finish(Action::Pending("review.translate"))),     // pending; Excel: Translate; feature gap; reserved until the command lands
     ("RN", Entry::Finish(Action::Command("review.nextComment"))),   // Excel: Next Comment
     ("RH", Entry::Finish(Action::Command("review.showComments"))),  // Excel: Show Comments
     ("RO", Entry::Finish(Action::Command("review.protectWorkbook"))), // Excel: Protect and Share Workbook
@@ -353,7 +347,6 @@ pub const SEQUENCES: &[(&str, Entry)] = &[
     ("RPS", Entry::Finish(Action::Dialog("protectSheet"))),         // Excel: Protect Sheet
     ("RAR", Entry::Finish(Action::Dialog("allowEditRanges"))),      // Excel: Allow Edit Ranges
     ("RPW", Entry::Finish(Action::Command("review.protectWorkbook"))), // Excel: Protect Workbook
-    ("RRS", Entry::Finish(Action::Pending("review.smartLookup"))),  // pending; Excel: Smart Lookup; feature gap; reserved until the command lands
     ("RS", Entry::Finish(Action::Dialog("spelling"))),              // Excel: Spelling
     ("RTN", Entry::Finish(Action::Command("review.newNote"))),      // Excel: New Note
     ("RTC", Entry::Finish(Action::Command("review.convertToComments"))), // Excel: Convert to Comments
@@ -362,6 +355,7 @@ pub const SEQUENCES: &[(&str, Entry)] = &[
     ("RT", Entry::Continue),                                        // Excel: Notes Menu; group level:
     ("RV", Entry::Finish(Action::Command("review.previousComment"))), // Excel: Previous Comment
     ("WA", Entry::Finish(Action::Command("view.arrangeAll"))),      // Excel: Arrange All
+    ("WB", Entry::Finish(Action::Control("view.statusBarMenu"))),   // Cella-only: opens the status bar items menu
     ("WC", Entry::Finish(Action::Command("view.customViews"))),     // Excel: Custom Views
     ("WF", Entry::Continue),                                        // Excel: Freeze Panes Menu; group level:
     ("WFC", Entry::Finish(Action::Command("view.freezeFirstColumn"))), // Excel: Freeze First Column
@@ -400,7 +394,6 @@ pub const SEQUENCES: &[(&str, Entry)] = &[
     ("JCH", Entry::Finish(Action::Control("chart.changeTypeMenu"))), // Excel: Change Chart Type
     ("JCC", Entry::Finish(Action::Command("chart.changeType"))),    // Excel: Chart: Change Chart Type; containment(Change Chart Type)
     ("JTS", Entry::Finish(Action::Command("table.style"))),         // Excel: Table: table style
-    ("JIS", Entry::Finish(Action::Command("draw.inkToShape"))),     // Excel: Ink to Shape
     ("JIE", Entry::Finish(Action::Command("draw.eraser"))),         // Excel: Eraser
     ("JIP", Entry::Finish(Action::Command("draw.pen"))),            // Excel: Pen
     ("JIL", Entry::Finish(Action::Command("draw.lasso"))),          // Excel: Select Objects / Lasso

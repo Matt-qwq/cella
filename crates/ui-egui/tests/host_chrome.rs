@@ -2,7 +2,7 @@
 
 use cella_engine::Session;
 use cella_ui_egui::{Chrome, Services, SheetApp, backstage::Page};
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 
 fn harness(chrome: Chrome) -> egui_kittest::Harness<'static, SheetApp> {
     let mut session = Session::new();
@@ -24,7 +24,9 @@ fn harness(chrome: Chrome) -> egui_kittest::Harness<'static, SheetApp> {
 #[test]
 fn the_title_bar_and_file_tab_are_drawn_by_default() {
     let h = harness(Chrome::default());
-    assert!(h.query_by_label("AutoSave").is_some(), "the title bar is drawn");
+    let autosave = h.query_by_label("AutoSave").expect("the title bar is drawn");
+    assert_eq!(autosave.accesskit_node().role(), egui::accesskit::Role::CheckBox, "AutoSave is the one named switch");
+    assert_eq!(autosave.accesskit_node().toggled(), Some(egui::accesskit::Toggled::False), "AutoSave starts off");
     assert!(h.query_by_label("File").is_some(), "the File tab is drawn");
 }
 

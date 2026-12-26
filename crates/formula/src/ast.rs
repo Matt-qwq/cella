@@ -30,11 +30,11 @@ pub struct Anchor {
 const _: () = assert!(std::mem::size_of::<Anchor>() == 12);
 const _: () = assert!(std::mem::size_of::<RefKind>() == 24);
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::size_of::<SheetSel>() == 48);
+const _: () = assert!(std::mem::size_of::<SheetSel>() == 56);
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<StructRef>() == 96);
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::size_of::<Reference>() == 72);
+const _: () = assert!(std::mem::size_of::<Reference>() == 80);
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Expr>() == 96);
 
@@ -111,6 +111,46 @@ pub enum SheetSel {
     Named(String),
     /// 3-D span `Sheet1:Sheet3`.
     Span(String, String),
+    /// A reference into a linked workbook: `[1]SrcSheet!A1`, where `book` is the 1-based
+    /// position in the workbook's `<externalReferences>`. The linked file is never opened;
+    /// evaluation resolves the reference from the cached data read out of the file itself.
+    External {
+        book: u32,
+        sheet: String,
+    },
+    /// A reference into a linked workbook named by file: `'[Book.xlsx]SrcSheet'!A1`. The
+    /// book number is resolved when the formula evaluates (unique file-name match among
+    /// the linked books); the linked file is never opened.
+    ExternalName {
+        file: String,
+        sheet: String,
+    },
+}
+
+impl SheetSel {
+    /// `[12]Sheet` → `External { book: 12, sheet }`; anything else (no brackets, book 0, an
+    /// empty sheet part) is an ordinary sheet name.
+    pub fn from_external_name(name: &str) -> Option<SheetSel> {
+        let rest = name.strip_prefix('[')?;
+        let (digits, sheet) = rest.split_once(']')?;
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) || sheet.is_empty() {
+            return None;
+        }
+        let book: u32 = digits.parse().ok()?;
+        (book >= 1).then(|| SheetSel::External { book, sheet: sheet.to_string() })
+    }
+
+    /// `[Book.xlsx]Sheet` → `ExternalName { file: "Book.xlsx", sheet }` when the bracketed
+    /// part is a file name rather than a book number. Digit-led names stay with
+    /// [`SheetSel::from_external_name`]; anything without brackets is an ordinary sheet name.
+    pub fn from_file_name(name: &str) -> Option<SheetSel> {
+        let rest = name.strip_prefix('[')?;
+        let (file, sheet) = rest.split_once(']')?;
+        if file.is_empty() || file.bytes().all(|b| b.is_ascii_digit()) || sheet.is_empty() {
+            return None;
+        }
+        Some(SheetSel::ExternalName { file: file.to_string(), sheet: sheet.to_string() })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -162,6 +202,40 @@ impl Reference {
             _ => None,
         }
     }
+}
+
+/// The reference a tree is nothing but, parentheses aside: `((Sheet!A1))` is a pure
+/// reference, `=-Sheet!A1` and `Sheet!A1%` are not (their unary operators belong to the
+/// result, so a saved whole-cell value must never stand in for the referenced cell).
+pub fn pure_ref(e: &Expr) -> Option<&Reference> {
+    let mut cur = e;
+    loop {
+        match cur {
+            Expr::Paren(x) => cur = x,
+            Expr::Ref(r) => return Some(r),
+            _ => return None,
+        }
+    }
+}
+
+/// Whether the tree mentions an external reference anywhere (iterative walk; used at read
+/// time to mark sheets whose formulas need offline external resolution).
+pub fn has_external_ref(e: &Expr) -> bool {
+    let mut stack: Vec<&Expr> = vec![e];
+    while let Some(x) = stack.pop() {
+        match x {
+            Expr::Ref(r) if matches!(r.sheet, SheetSel::External { .. } | SheetSel::ExternalName { .. }) => return true,
+            Expr::Paren(y) | Expr::Unary(_, y) => stack.push(y),
+            Expr::Binary(_, a, b) => {
+                stack.push(a);
+                stack.push(b);
+            }
+            Expr::Call(_, args) | Expr::Invoke(_, args) => stack.extend(args.iter()),
+            Expr::Array(rows) => stack.extend(rows.iter().flat_map(|row| row.iter())),
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Structured reference `Table1[[#Headers],[Col1]:[Col3]]`, `[@Col]`.

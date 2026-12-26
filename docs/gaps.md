@@ -1,5 +1,13 @@
 # Gaps
 
+> **Scope note (2026-12-23):** [product-scope.md](product-scope.md) is the authority for
+> what counts as a gap. The eleven UI-hidden Excel features there (translate, Smart
+> Lookup, Analyze Data, thesaurus, SmartArt, recommended charts/pivots, Stocks,
+> Geography, Maps, Object) are scope decisions, not shortfalls to implement in the UI,
+> and the three removed features (screenshot insertion, signature line, ink-to-shape)
+> must not reappear as gaps. File-format fidelity for content Cella does
+> not surface (for example legacy OLE parts on read) is unaffected.
+
 > **Last reviewed:** 2026-12-08 · **Last updated:** 2026-12-08 · **Change:** 12-08: **the 200 x 200 command-sequence soak is clean and no entry is marked `Open`.** §3's last open item — a hand-hidden row inside a filter reading back as the filter's — is closed, and with it the two other seeds the soak found (`=XLOOKUP` read back as `=@XLOOKUP`, and a `SUM` that held the value from before the edit). Writing the filter's two stores back honestly exposed five more round-trip losses (a filter-hidden row's height, style and outline were dropped by a save), all fixed; the fuzz invariant now compares the line the sheet means rather than the line map each store holds. 12-08: **the list is back on top, and §5's composed accent is fixed.** The feel round (12-01) and the motion round (12-02) are closed and 0.13.0 shipped, so nothing here is on hold any more. §5's open item — the PDF writer splitting an item by source characters, which drew a composing mark twice and extracted it apart from its base — is closed: when no installed face covers the character, the item now shapes with the document's own face, whose shaper composes `e` + U+0301 into one glyph. Verified in a mount namespace with `/usr/share/fonts` emptied (`unshare -m`, then `mount -t tmpfs none /usr/share/fonts`), where the whole crate passes 52/52. 12-01: **§1's pinned corpus landed** — eighteen real-world
 > workbooks pinned by commit and sha256, fetched and verified by `cargo xtask corpus --fetch`
 > ([corpus.md](corpus.md)); what is left is running it where a network exists. 12-01: **the ranked list is on hold in favour of the feel
@@ -69,6 +77,10 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 
 
 ### 1. XLSX proven on a local real-world corpus; the pinned corpus remains (FF)
+- **Rechecked (2026-12-26): still missing locally.** The pinned manifest still lists 18 workbooks; on
+  this machine `target/pinned-corpus/` does not exist, so local objects are 0/18 and no corpus run
+  happened this round (fetch needs network approval). CI likewise still has no corpus step. Evidence:
+  `plan/ui-next/next-20261226-142523/E-release/logs/E1-pinned.json`.
 - **Landed (12-01): the pinned corpus.** A local folder of 3,199 workbooks proved the reader once
   (11-03, below) but could not be shared or re-run; `corpus/pinned.txt` now pins **eighteen real-world
   workbooks** from Apache POI's test data by **commit** (the bytes cannot move under a tag) and by
@@ -122,6 +134,13 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 - **Estimate:** 0–1 h to pin a corpus for CI; the proof itself is met. [file-format-parity.md](file-format-parity.md)
 
 ### 2. Large workbooks: what remains of the open/save problem (P, H)
+- **Measured (2026-12-26): the perf gate depends on how it is invoked.** Direct release-binary medians
+  (n=3) pass every 100k budget (worst save.xlsx 77% of budget) and every 1M budget; through
+  `scripts/build.sh xtask perf` (systemd scope, CPUQuota=150%) save.xlsx runs 338 ms against 300 and
+  open.xlsx 860 ms against 520 at 100k. Isolating the limits, CPUQuota=150% alone reproduces the
+  overrun and nice alone does not, so the gate number measures the build scope's 1.5-core cap on the
+  parallel save/recalc paths, not a code regression. 100M cells and the formal 1M gate were not run
+  (see the final ledger). Evidence: `plan/ui-next/next-20261226-142523/D-scale/REPORT.md`.
 - **Landed (10-24):** the read path streams a worksheet as it decompresses, decodes windows on
   eight threads, packs row bands inside those threads (`BandBatch`), and inflates the next window
   while the last decodes; the write path walks the store once and compresses at level 3. The 118 MB
@@ -618,6 +637,16 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   estimate is superseded by those waves.
 
 ### 3. Some unmodelled XLSX content is dropped on save (FF)
+- **Landed (2026-12-26): external-link books are kept one by one, and file-named references bind.** A
+  missing r:id on the first externalReference no longer drops the whole group: each book is kept at
+  its own position (an id-less placeholder, no fabricated rel/part, no renumbering), so a damaged
+  first book no longer destroys intact later books (sample rounds hold 99/100/101, and 99/106/107
+  after changing the addend). File-named references (`'[Book.xlsx]Src'!A1`) now bind by unique file
+  name with the two-hop r:id check, finite rectangles aggregate (one missing cell fails the whole
+  formula), and oversized external parts degrade to an empty book with a warning instead of failing
+  the open. Excel's closed-workbook behaviour for a dynamic FILTER over external data differs (this
+  build spills the cached values) — recorded as a difference in convention, not a failure. Evidence:
+  `plan/ui-next/next-20261226-142523/B-fidelity/REPORT.md`, `C-external/REPORT.md`.
 - **Landed (11-26, found by opening a workbook Microsoft ships as a data-model sample):** the pass-through kept a
   data model only when a report's *cache definition* related it (`powerPivotData`). The file Excel actually saves
   relates it from the **workbook** (`xl/_rels/workbook.xml.rels` → `model/item.data`), which the walk never looked at,

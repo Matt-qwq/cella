@@ -1,7 +1,7 @@
 //! Ribbon-style widgets: icon buttons, large buttons, split buttons, colour palettes, and the
 //! message box / toast overlays.
 
-use egui::{Align2, Color32, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use egui::{Align2, Color32, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
 use crate::SheetApp;
 use crate::i18n;
@@ -61,33 +61,67 @@ pub const CONTROL_H: f32 = 22.0;
 ///
 /// `label` is the field's accessible name (the text beside it in a form is a separate node).
 pub fn text_field(ui: &mut Ui, id: egui::Id, label: &str, text: &mut String, width: f32, password: bool) -> egui::Response {
+    text_field_inner(ui, id, label, None, text, width, password)
+}
+
+/// A single-line search field: the shared field with a hint inside the empty box. Used by the
+/// command palette, which has no separate caption beside its input.
+pub fn search_field(ui: &mut Ui, id: egui::Id, label: &str, hint: &str, text: &mut String, width: f32) -> egui::Response {
+    let hint = tr(ui, hint).to_string();
+    text_field_inner(ui, id, label, Some(hint.as_str()), text, width, false)
+}
+
+fn text_field_inner(ui: &mut Ui, id: egui::Id, label: &str, hint: Option<&str>, text: &mut String, width: f32, password: bool) -> egui::Response {
     let t = Tokens::get(ui.ctx());
     let enabled = ui.is_enabled();
     let height = CONTROL_H.max(ui.spacing().interact_size.y.min(24.0));
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    // Reserve the tint's slot under the field's text: the TextEdit paints its value first, so
+    // filling this slot after it would cover the text with an opaque hover colour.
+    let background = ui.painter().add(egui::Shape::Noop);
     let mut child =
         ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(6.0, 2.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
-    let resp = child.add(
-        egui::TextEdit::singleline(text)
-            .id(id)
-            .frame(egui::Frame::NONE)
-            .margin(egui::Margin::ZERO)
-            .desired_width((width - 12.0).max(8.0))
-            .font(theme::ui_font(13.0))
-            .password(password),
-    );
-    // The whole box reacts to the pointer, not just the text inside it.
-    let resp = ui.interact(rect, id.with("field_box"), Sense::hover()).union(resp);
-    let hot = resp.hovered() || resp.has_focus();
-    if hot && enabled {
-        ui.painter().rect_filled(rect, 4.0, t.hover);
+    let mut edit = egui::TextEdit::singleline(text)
+        .id(id)
+        .frame(egui::Frame::NONE)
+        .margin(egui::Margin::ZERO)
+        .desired_width((width - 12.0).max(8.0))
+        .font(theme::ui_font(13.0))
+        .password(password);
+    if let Some(hint) = hint {
+        edit = edit.hint_text(hint);
     }
-    let border = if resp.has_focus() { t.accent } else { t.input_border };
-    ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.0, border), StrokeKind::Inside);
-    // The colon belongs to the label beside the field, not to the field's name.
+    let resp = child.add(edit);
+    // The accessible name belongs on the real TextEdit's own node. Naming the hover wrapper below
+    // instead leaves the input node unnamed and gives assistive technology two input nodes for one
+    // field; the wrapper only extends the pointer hit area.
     let name = tr(ui, label).trim_end_matches([':', '：']).to_string();
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, name.clone()));
+    if !name.is_empty() {
+        ui.ctx().accesskit_node_builder(resp.id, |node| node.set_label(name));
+    }
+    // The union must keep the real TextEdit's id (the first argument): `take_first_focus` and
+    // callers request focus and load TextEditState through `response.id`. The hover wrapper only
+    // extends the pointer hit area and contributes its hover flags; it must not become the
+    // returned identity or focus lands on the wrapper and typing never reaches the field.
+    let focused = resp.has_focus();
+    let wrapper = ui.interact(rect, id.with("field_box"), Sense::hover());
+    let resp = resp.union(wrapper);
+    let hot = resp.hovered() || focused;
+    if hot && enabled {
+        ui.painter().set(background, egui::Shape::rect_filled(rect, 4.0, t.hover));
+    }
+    let border = if focused { t.accent } else { t.input_border };
+    ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.0, border), StrokeKind::Inside);
     resp
+}
+
+/// How the shared text-button body inks itself. A tone is not another `bool`: a call site that
+/// reads `true, false, true` cannot say which flag is the fill and which the destructive ink.
+#[derive(Clone, Copy)]
+enum ButtonTone {
+    Primary,
+    Ghost,
+    Danger,
 }
 
 /// A text button in the app's vocabulary: 28 px tall, a 6 px corner, 72 px at least. `primary`
@@ -99,7 +133,32 @@ pub fn text_field(ui: &mut Ui, id: egui::Id, label: &str, text: &mut String, wid
 /// text on a pale green fill at about 2:1. The muted fill and dim ink here read at better than
 /// 4.5:1 in both themes.
 pub fn text_button(ui: &mut Ui, label: &str, primary: bool, enabled: bool) -> Response {
-    text_button_sized(ui, label, primary, enabled, vec2(72.0, 28.0))
+    let tone = if primary { ButtonTone::Primary } else { ButtonTone::Ghost };
+    text_button_sized(ui, label, tone, enabled, vec2(72.0, 28.0))
+}
+
+/// A constrained floating bar pinned at `at` on the Tooltip layer: the shared host for one-off
+/// floating chrome (the Data Validation range picker's bar). Owns the layer, window-clamping and
+/// interactivity plus the `Tokens` frame/insets, and returns this frame's bar rect so the caller
+/// can hit-test against it in the same frame. What the bar shows — and any state it drives — stays
+/// with the caller.
+pub(crate) fn floating_action_bar(ctx: &egui::Context, id: egui::Id, at: Pos2, contents: impl FnOnce(&mut Ui)) -> Rect {
+    let t = Tokens::get(ctx);
+    egui::Area::new(id)
+        .fixed_pos(at)
+        .order(egui::Order::Tooltip)
+        .constrain(true)
+        .interactable(true)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(t.menu_bg)
+                .stroke(Stroke::new(1.0, t.input_border))
+                .corner_radius(6.0)
+                .inner_margin(egui::Margin::symmetric(8, 5))
+                .show(ui, contents)
+        })
+        .response
+        .rect
 }
 
 /// The same button as [`text_button`] at the height of a control row: a card or a pane row that
@@ -107,16 +166,41 @@ pub fn text_button(ui: &mut Ui, label: &str, primary: bool, enabled: bool) -> Re
 /// and the height is the row's own. Everything else — fill, outline, ink, corner — is the shared
 /// body's.
 pub fn text_button_compact(ui: &mut Ui, label: &str, primary: bool, enabled: bool) -> Response {
-    text_button_sized(ui, label, primary, enabled, vec2(0.0, CONTROL_H))
+    let tone = if primary { ButtonTone::Primary } else { ButtonTone::Ghost };
+    text_button_sized(ui, label, tone, enabled, vec2(0.0, CONTROL_H))
 }
 
-fn text_button_sized(ui: &mut Ui, label: &str, primary: bool, enabled: bool, min_size: Vec2) -> Response {
+/// A compact ghost button whose enabled ink is [`Tokens::danger`]: a destructive row action, such
+/// as Delete in the Comments pane, reads as danger without becoming a filled primary. It shares
+/// the family's body, so its shape, outline, disabled ink and accessible name are the same as
+/// [`text_button_compact`]'s. Disabled, it is the ordinary dim button.
+///
+/// Danger here is text, so it keeps body-text contrast on the surface behind the button: on the
+/// light, dark and high-contrast pane fills it reads at 6.5:1, 5.5:1 and 8.3:1. The Comments
+/// card must therefore sit on a token surface, not the literal white card the pane used to draw.
+pub fn danger_button_compact(ui: &mut Ui, label: &str, enabled: bool) -> Response {
+    text_button_sized(ui, label, ButtonTone::Danger, enabled, vec2(0.0, CONTROL_H))
+}
+
+fn text_button_sized(ui: &mut Ui, label: &str, tone: ButtonTone, enabled: bool, min_size: Vec2) -> Response {
     let t = Tokens::get(ui.ctx());
-    let (fill, stroke, ink) = match (primary, enabled) {
-        (true, true) => (t.accent, Stroke::NONE, if t.dark { Color32::BLACK } else { Color32::WHITE }),
-        (true, false) => (t.hover, Stroke::new(1.0, t.input_border), t.text_dim),
-        (false, true) => (Color32::TRANSPARENT, Stroke::new(1.0, t.input_border), t.text),
-        (false, false) => (Color32::TRANSPARENT, Stroke::new(1.0, t.input_border), t.text_dim),
+    let (fill, stroke) = match tone {
+        ButtonTone::Primary if enabled => (t.accent, Stroke::NONE),
+        ButtonTone::Primary => (t.hover, Stroke::new(1.0, t.input_border)),
+        ButtonTone::Ghost | ButtonTone::Danger => (Color32::TRANSPARENT, Stroke::new(1.0, t.input_border)),
+    };
+    let ink = match tone {
+        ButtonTone::Primary if enabled => {
+            if t.dark {
+                Color32::BLACK
+            } else {
+                Color32::WHITE
+            }
+        }
+        ButtonTone::Primary => t.text_dim,
+        ButtonTone::Danger if enabled => t.danger,
+        ButtonTone::Ghost if enabled => t.text,
+        ButtonTone::Ghost | ButtonTone::Danger => t.text_dim,
     };
     let name = tr(ui, label);
     ui.scope(|ui| {
@@ -555,6 +639,17 @@ pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
     let Some((title, msg)) = app.message.clone() else { return };
     let title = app.ui.language.tr(&title).to_owned();
     let msg = app.ui.language.tr_error(&msg);
+    // A message raised by an Enter/Esc confirm earlier in this same frame (a dialog's OK
+    // refused and set it while handling that keypress) would be dismissed by that very
+    // keypress here, in its birth frame, before the user ever sees it. Dismissal keys
+    // count only from the next frame the same text is drawn (temp data, touched every
+    // frame the box stands, is dropped once it stops being drawn).
+    let born = egui::Id::unique(("message_box_born", title.as_str(), msg.as_str()));
+    let seen_before = ctx.data_mut(|d| {
+        let seen = d.get_temp::<bool>(born).unwrap_or(false);
+        d.insert_temp(born, true);
+        seen
+    });
     let mut close = false;
     egui::Modal::new(egui::Id::unique("message_box")).show(ctx, |ui| {
         ui.set_width(380.0);
@@ -569,7 +664,9 @@ pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
         });
         ui.add_space(8.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button(tr(ui, "  OK  ")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)) {
+            if ui.button(tr(ui, "  OK  ")).clicked()
+                || (seen_before && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)))
+            {
                 close = true;
             }
         });
@@ -909,11 +1006,56 @@ const MENU_ARROW_RIGHT: f32 = 8.0;
 /// push a letter off its column.
 pub const MENU_LETTER_ROOM: f32 = 18.0;
 
+/// Where a row's real keyboard shortcut ends, from the row's right edge. The shortcut column sits
+/// left of the mnemonic letter's column ([`MENU_LETTER_RIGHT`]) and never shares it.
+pub const MENU_SHORTCUT_RIGHT: f32 = 44.0;
+
+/// The width of the real-shortcut column. Every row of a menu that shows shortcuts reserves it,
+/// even when the row has none, so the labels end on one edge and the shortcuts on another. The
+/// longest binding the cell menu shows ("Ctrl+Shift+F2") fits.
+pub const MENU_SHORTCUT_COLUMN: f32 = 80.0;
+
+/// The air between the label's clip edge and the real-shortcut column.
+const MENU_SHORTCUT_GAP: f32 = 8.0;
+
+/// The extra left inset for a menu that puts icons beside its labels. Every row of that menu
+/// reserves it, so the labels still share one edge.
+pub const MENU_ICON_ROOM: f32 = 20.0;
+
 /// The extra left inset a menu with check marks gives its labels, so the ticks get a column.
 const MENU_CHECK_ROOM: f32 = 16.0;
 
 fn menu_font(ui: &egui::Ui) -> egui::FontId {
     egui::TextStyle::Button.resolve(ui.style())
+}
+
+/// `label` narrowed with a trailing ellipsis when it does not fit `max_width` in the row's label
+/// face. A label that fits is returned unchanged; the caller keeps the full text in its tooltip
+/// and accessible name.
+fn fit_menu_label(ui: &egui::Ui, label: &str, max_width: f32) -> String {
+    if max_width <= 0.0 || label.is_empty() {
+        return String::new();
+    }
+    let measure = |text: &str| ui.painter().layout_no_wrap(text.to_string(), menu_font(ui), Color32::PLACEHOLDER).size().x;
+    if measure(label) <= max_width {
+        return label.to_string();
+    }
+    let ellipsis = "…";
+    let ellipsis_width = measure(ellipsis);
+    if ellipsis_width > max_width {
+        return String::new();
+    }
+    let budget = max_width - ellipsis_width;
+    let mut out = String::new();
+    for ch in label.chars() {
+        out.push(ch);
+        if measure(&out) > budget {
+            out.pop();
+            break;
+        }
+    }
+    out.push_str(ellipsis);
+    out
 }
 
 /// The one width a menu's rows share: its widest label plus the row's insets and letter column,
@@ -928,17 +1070,99 @@ pub fn menu_width(ui: &egui::Ui, labels: &[&str], min: f32) -> f32 {
     (widest + MENU_TEXT_INSET + MENU_LETTER_ROOM + MENU_LETTER_RIGHT).max(min)
 }
 
+/// The one width every row of a menu with the icon and real-shortcut columns shares: its widest
+/// label plus those columns' insets. Menus that show neither keep [`menu_width`] and their existing
+/// geometry.
+pub fn menu_width_with_columns(ui: &egui::Ui, labels: &[&str], icon_column: bool, min: f32) -> f32 {
+    let font = menu_font(ui);
+    let widest = labels
+        .iter()
+        .filter(|label| **label != "-")
+        .map(|label| ui.painter().layout_no_wrap((*label).to_string(), font.clone(), Color32::PLACEHOLDER).size().x)
+        .fold(0.0_f32, f32::max);
+    let left = MENU_TEXT_INSET + if icon_column { MENU_ICON_ROOM } else { 0.0 };
+    let right = MENU_SHORTCUT_RIGHT + MENU_SHORTCUT_COLUMN + MENU_SHORTCUT_GAP;
+    (widest + left + right).max(min)
+}
+
+/// The width of the widest label in a menu, without the row's insets or columns.
+pub fn menu_label_width(ui: &egui::Ui, labels: &[&str]) -> f32 {
+    let font = menu_font(ui);
+    labels
+        .iter()
+        .filter(|label| **label != "-")
+        .map(|label| ui.painter().layout_no_wrap((*label).to_string(), font.clone(), Color32::PLACEHOLDER).size().x)
+        .fold(0.0_f32, f32::max)
+}
+
+/// The width the real-shortcut column needs to show every shortcut whole, at the 11 px face the
+/// column paints with.
+pub fn menu_shortcut_text_width(ui: &egui::Ui, shortcuts: &[Option<&str>]) -> f32 {
+    let font = crate::theme::ui_font(11.0);
+    shortcuts
+        .iter()
+        .filter_map(|shortcut| *shortcut)
+        .map(|shortcut| ui.painter().layout_no_wrap(shortcut.to_string(), font.clone(), Color32::PLACEHOLDER).size().x)
+        .fold(0.0_f32, f32::max)
+}
+
+/// The width the shortcut column gets inside a menu whose inner width is `inner_width`: its full
+/// width while the labels fit, otherwise the column gives way first (down to the widest shortcut,
+/// so no binding is cut), and only then are labels ellipsized. The mnemonic letter column never
+/// takes part in that trade.
+pub fn menu_shortcut_column_width(inner_width: f32, label_width: f32, shortcut_min: f32, icon_column: bool) -> f32 {
+    let fixed = MENU_TEXT_INSET + if icon_column { MENU_ICON_ROOM } else { 0.0 } + MENU_SHORTCUT_RIGHT + MENU_SHORTCUT_GAP;
+    let floor = shortcut_min.min(MENU_SHORTCUT_COLUMN);
+    (inner_width - fixed - label_width).clamp(floor, MENU_SHORTCUT_COLUMN)
+}
+
 /// One row of a context menu. Every menu in the app draws its rows through this, so a menu never
 /// looks different from its neighbours: the label, the keyboard letter at the right edge, the
 /// hover fill, the disabled ink. Drawn rather than built from a widget, because egui styles a menu
 /// button differently inside its own menus (no frame) than in an `Area` (a bordered box): the row
 /// must look the same in both hosts.
 pub fn menu_row(ui: &mut egui::Ui, label: &str, accel: Option<char>, enabled: bool, selected: bool, width: f32) -> egui::Response {
-    menu_entry(ui, label, accel, None, false, enabled, selected, width)
+    menu_entry(ui, label, accel, None, false, None, false, None, false, 0.0, enabled, selected, width)
 }
 
-/// [`menu_row`] with the two things a plain action row does not carry: a check mark (the status
-/// bar's chooser) and the extra column it needs.
+/// One row of the cell context menu: [`menu_row`] plus an optional leading icon and a real keyboard
+/// shortcut in its own column, left of the mnemonic letter. The shortcut column is always
+/// reserved, and `icon_column` reserves the icon slot on every row of the menu, so labels share one
+/// edge even when only a few rows carry an icon. Other menus keep [`menu_row`] and its geometry.
+#[allow(clippy::too_many_arguments)]
+pub fn menu_row_with_columns(
+    ui: &mut egui::Ui,
+    label: &str,
+    accel: Option<char>,
+    shortcut: Option<&str>,
+    icon: Option<Icon>,
+    icon_column: bool,
+    enabled: bool,
+    selected: bool,
+    width: f32,
+) -> egui::Response {
+    menu_row_with_columns_fitted(ui, label, accel, shortcut, icon, icon_column, enabled, selected, width, MENU_SHORTCUT_COLUMN)
+}
+
+/// [`menu_row_with_columns`] with the shortcut column narrowed to fit a small window; labels that
+/// no longer fit are ellipsized while the mnemonic letter column stays where it is.
+#[allow(clippy::too_many_arguments)]
+pub fn menu_row_with_columns_fitted(
+    ui: &mut egui::Ui,
+    label: &str,
+    accel: Option<char>,
+    shortcut: Option<&str>,
+    icon: Option<Icon>,
+    icon_column: bool,
+    enabled: bool,
+    selected: bool,
+    width: f32,
+    shortcut_width: f32,
+) -> egui::Response {
+    menu_entry(ui, label, accel, None, false, icon, icon_column, shortcut, true, shortcut_width, enabled, selected, width)
+}
+
+/// [`menu_row`] with the extra columns a menu may carry: check marks, icons and real shortcuts.
 #[allow(clippy::too_many_arguments)]
 fn menu_entry(
     ui: &mut egui::Ui,
@@ -946,6 +1170,11 @@ fn menu_entry(
     accel: Option<char>,
     checked: Option<bool>,
     check_column: bool,
+    icon: Option<Icon>,
+    icon_column: bool,
+    shortcut: Option<&str>,
+    shortcut_column: bool,
+    shortcut_width: f32,
     enabled: bool,
     selected: bool,
     width: f32,
@@ -957,11 +1186,30 @@ fn menu_entry(
         ui.painter().rect_filled(rect, 0.0, t.hover);
     }
     let ink = if enabled { t.text } else { t.text_disabled };
-    let x = rect.left() + MENU_TEXT_INSET + if check_column { MENU_CHECK_ROOM } else { 0.0 };
-    // A label wider than the menu (a runtime name, a longer translation) is clipped before the
-    // letter column rather than growing the row and taking the letter with it.
-    let clip = Rect::from_min_max(pos2(x, rect.top()), pos2(rect.right() - MENU_LETTER_RIGHT - 8.0, rect.bottom()));
-    ui.painter().with_clip_rect(clip).text(pos2(x, rect.center().y), Align2::LEFT_CENTER, label, menu_font(ui), ink);
+    let x = rect.left() + MENU_TEXT_INSET + if check_column { MENU_CHECK_ROOM } else { 0.0 } + if icon_column { MENU_ICON_ROOM } else { 0.0 };
+    // A label wider than the menu (a runtime name, a longer translation) is ellipsized before the
+    // letter column (or the shortcut column) rather than growing the row and taking the column
+    // with it.
+    let shortcut_room = shortcut_width.max(0.0);
+    let has_shortcut_column = shortcut_column && shortcut_room > 0.0;
+    let label_right = if has_shortcut_column {
+        rect.right() - MENU_SHORTCUT_RIGHT - shortcut_room - MENU_SHORTCUT_GAP
+    } else {
+        rect.right() - MENU_LETTER_RIGHT - 8.0
+    };
+    let clip = Rect::from_min_max(pos2(x, rect.top()), pos2(label_right.max(x), rect.bottom()));
+    let label_text: std::borrow::Cow<'_, str> = if shortcut_column {
+        std::borrow::Cow::Owned(fit_menu_label(ui, label, (label_right - x).max(0.0)))
+    } else {
+        std::borrow::Cow::Borrowed(label)
+    };
+    let shown: &str = label_text.as_ref();
+    let elided = shortcut_column && shown != label;
+    ui.painter().with_clip_rect(clip).text(pos2(x, rect.center().y), Align2::LEFT_CENTER, shown, menu_font(ui), ink);
+    if icon_column && let Some(icon) = icon {
+        let at = pos2(rect.left() + MENU_TEXT_INSET + MENU_ICON_ROOM * 0.5, rect.center().y);
+        crate::icons::paint(ui.painter(), Rect::from_center_size(at, vec2(14.0, 14.0)), icon, ink);
+    }
     if check_column {
         let at = pos2(rect.left() + MENU_TEXT_INSET + 5.0, rect.center().y);
         if checked == Some(true) {
@@ -971,22 +1219,27 @@ fn menu_entry(
             ));
         }
     }
+    // The letter and the shortcut use the same inks: disabled rows keep the column full, a
+    // highlighted row takes the label's ink, and the resting ink is the dim one.
+    let hint_ink = if !enabled {
+        t.text_disabled
+    } else if selected || resp.hovered() {
+        t.text
+    } else {
+        t.text_dim
+    };
     if let Some(c) = accel {
-        // A disabled row keeps its letter too, in the disabled ink: the column stays full and the
-        // key is still learnable, as in Excel's greyed menu items. On a highlighted row the letter
-        // takes the label's ink: dim ink on the dark theme's hover fill measured 4.6:1.
-        let letter_ink = if !enabled {
-            t.text_disabled
-        } else if selected || resp.hovered() {
-            t.text
-        } else {
-            t.text_dim
-        };
         let at = pos2(rect.right() - MENU_LETTER_RIGHT, rect.center().y);
-        ui.painter().text(at, Align2::RIGHT_CENTER, c.to_ascii_uppercase().to_string(), crate::theme::ui_font(11.0), letter_ink);
+        ui.painter().text(at, Align2::RIGHT_CENTER, c.to_ascii_uppercase().to_string(), crate::theme::ui_font(11.0), hint_ink);
+    }
+    if has_shortcut_column && let Some(shortcut) = shortcut {
+        let right = rect.right() - MENU_SHORTCUT_RIGHT;
+        let left = right - shortcut_room;
+        let clip = Rect::from_min_max(pos2(left, rect.top()), pos2(right + 1.0, rect.bottom()));
+        ui.painter().with_clip_rect(clip).text(pos2(right, rect.center().y), Align2::RIGHT_CENTER, shortcut, crate::theme::ui_font(11.0), hint_ink);
     }
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
-    resp
+    if elided { resp.on_hover_text(label) } else { resp }
 }
 
 /// The width [`check_row`] needs for `label` and nothing else: the tick column, the label, and the
@@ -1011,7 +1264,7 @@ pub fn check_row_width_with_detail(ui: &egui::Ui, label: &str, detail: &str) -> 
 /// fill, the shared height — with the tally the value's cell shows elsewhere on the sheet.
 pub fn check_row(ui: &mut egui::Ui, label: &str, checked: bool, detail: Option<&str>, width: f32) -> egui::Response {
     // A check row keeps its tick column whether or not the tick is on, so the labels line up.
-    let resp = menu_entry(ui, label, None, Some(checked), true, true, false, width);
+    let resp = menu_entry(ui, label, None, Some(checked), true, None, false, None, false, 0.0, true, false, width);
     if let Some(detail) = detail {
         let t = Tokens::get(ui.ctx());
         let at = pos2(resp.rect.right() - MENU_TEXT_INSET, resp.rect.center().y);
@@ -1072,6 +1325,56 @@ pub fn menu_separator(ui: &mut egui::Ui, width: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(width, MENU_ROW_HEIGHT), Sense::hover());
     let y = rect.center().y;
     ui.painter().line_segment([pos2(rect.left() + MENU_TEXT_INSET, y), pos2(rect.right() - MENU_TEXT_INSET, y)], Stroke::new(1.0, t.separator));
+}
+
+/// Where a right-click menu opens inside `bounds` for the cell it belongs to: below the cell
+/// first, then above it, then beside it, and finally clamped into the window. The left edge follows
+/// `anchor.x` (the pointer, or the cell's centre for Shift+F10) unless it has to move back into the
+/// window. The returned rectangle is never taller than the room the chosen side leaves, so a menu
+/// too tall for that room scrolls vertically instead of growing beyond it. `gap` is the air between
+/// the menu and the cell.
+pub fn place_menu(cell: Rect, anchor: Pos2, size: Vec2, bounds: Rect, gap: f32) -> Rect {
+    let width = size.x.min(bounds.width()).max(0.0);
+    let height = size.y.min(bounds.height()).max(0.0);
+    let preferred_left = if anchor.x + width > bounds.right() { anchor.x - width } else { anchor.x };
+    let left = preferred_left.clamp(bounds.left(), (bounds.right() - width).max(bounds.left()));
+    let clamped_top = |y: f32, h: f32| y.clamp(bounds.top(), (bounds.bottom() - h).max(bounds.top()));
+
+    // Below the cell: the preferred position.
+    let below = cell.bottom() + gap;
+    if below + height <= bounds.bottom() + 0.5 && below >= bounds.top() - 0.5 {
+        return Rect::from_min_size(pos2(left, clamped_top(below, height)), vec2(width, height));
+    }
+    // Above the cell: the first retreat.
+    let above = cell.top() - gap - height;
+    if above >= bounds.top() - 0.5 && cell.top() - gap <= bounds.bottom() + 0.5 {
+        return Rect::from_min_size(pos2(left, clamped_top(above, height)), vec2(width, height));
+    }
+    // Beside the cell: the second retreat, which keeps the cell's value uncovered.
+    let side_y = clamped_top(cell.top(), height);
+    let right = cell.right() + gap;
+    if right >= bounds.left() - 0.5 && right + width <= bounds.right() + 0.5 {
+        return Rect::from_min_size(pos2(right, side_y), vec2(width, height));
+    }
+    let left_side = cell.left() - gap - width;
+    if left_side >= bounds.left() - 0.5 && left_side + width <= bounds.right() + 0.5 {
+        return Rect::from_min_size(pos2(left_side, side_y), vec2(width, height));
+    }
+    // No side has room for the width: keep the cell uncovered where there is any vertical room,
+    // and let the rows scroll within what is left.
+    let below_space = (bounds.bottom() - below).max(0.0);
+    let above_space = (cell.top() - gap - bounds.top()).max(0.0);
+    if below_space.max(above_space) > 0.0 {
+        if below_space >= above_space {
+            let h = height.min(below_space);
+            Rect::from_min_size(pos2(left, clamped_top(below, h)), vec2(width, h))
+        } else {
+            let h = height.min(above_space);
+            Rect::from_min_size(pos2(left, clamped_top(cell.top() - gap - h, h)), vec2(width, h))
+        }
+    } else {
+        Rect::from_min_size(pos2(left, bounds.top()), vec2(width, height))
+    }
 }
 
 /// A row that opens a submenu: the same row as its siblings, with its arrow in the column outside
@@ -1213,7 +1516,7 @@ pub fn menu_list_with(
         }
         let accel = letters.get(i).copied().flatten();
         let hit = row.enabled && typed.is_some() && typed == accel;
-        let resp = menu_entry(ui, row.label, accel, row.checked, check_column, row.enabled, nav == Some(i), width);
+        let resp = menu_entry(ui, row.label, accel, row.checked, check_column, None, false, None, false, 0.0, row.enabled, nav == Some(i), width);
         on_row(i, &resp, ui);
         if chosen.is_none() && row.enabled && (resp.clicked() || hit) {
             chosen = Some(i);
@@ -1256,4 +1559,290 @@ pub fn list_row(ui: &mut egui::Ui, label: &str, detail: Option<&str>, current: b
     }
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     resp
+}
+
+/// Width of the widest label in a command-search result set, for one shared name column across
+/// all rows. Measured in the same face the rows paint with.
+pub fn search_label_width(ui: &egui::Ui, labels: &[&str]) -> f32 {
+    let font = menu_font(ui);
+    labels.iter().map(|label| ui.painter().layout_no_wrap((*label).to_string(), font.clone(), Color32::PLACEHOLDER).size().x).fold(0.0_f32, f32::max)
+}
+
+/// A narrow string that fits `max_width` in `font`, with a trailing ellipsis when it has to give
+/// way. Shared by the search row's name, path, shortcut and reason columns.
+fn fit_search_text(ui: &egui::Ui, text: &str, max_width: f32, font: &egui::FontId) -> String {
+    if max_width <= 0.0 || text.is_empty() {
+        return String::new();
+    }
+    let measure = |s: &str| ui.painter().layout_no_wrap(s.to_string(), font.clone(), Color32::PLACEHOLDER).size().x;
+    if measure(text) <= max_width {
+        return text.to_string();
+    }
+    let ellipsis = "…";
+    let ew = measure(ellipsis);
+    if ew > max_width {
+        return String::new();
+    }
+    let budget = max_width - ew;
+    let mut out = String::new();
+    for ch in text.chars() {
+        out.push(ch);
+        if measure(&out) > budget {
+            out.pop();
+            break;
+        }
+    }
+    out.push_str(ellipsis);
+    out
+}
+
+/// The air between a search row's text columns.
+const SEARCH_ROW_GAP: f32 = 12.0;
+
+/// Which selection-applicability tag a narrow search row paints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SearchMarkerFit {
+    /// The normal-width selection sentence.
+    Normal,
+    /// The short tag that fits when the sentence does not.
+    Short,
+}
+
+/// The horizontal slots of one search row, measured from the row's text inset.
+#[derive(Clone, Copy, Debug)]
+struct SearchRowColumns {
+    label_room: f32,
+    show_shortcut: bool,
+    content_right: f32,
+    marker_left: Option<f32>,
+    marker_fit: Option<SearchMarkerFit>,
+    path_right: f32,
+}
+
+/// Split a search row's available text width into its columns. The shared name column and a real
+/// shortcut keep their room first; the selection marker uses its normal-width sentence when that
+/// fits whole, falls back to its short tag, and is omitted rather than clipped when neither fits.
+/// The path gives way before either column is cut.
+fn search_row_columns(
+    available: f32,
+    label_col: f32,
+    has_shortcut: bool,
+    shortcut_room: f32,
+    marker_normal_room: f32,
+    marker_short_room: f32,
+) -> SearchRowColumns {
+    let label_col = label_col.max(0.0).min(available);
+    // The name wins over the shortcut when the row is too narrow for both. With room for the
+    // name column and the shortcut, the path takes whatever is left and may ellipsize.
+    let show_shortcut = has_shortcut && shortcut_room > 0.0 && label_col + SEARCH_ROW_GAP + shortcut_room < available;
+    let content_right = if show_shortcut { available - shortcut_room - SEARCH_ROW_GAP } else { available };
+    let label_room = label_col.min(content_right.max(0.0));
+    let fits = |room: f32| room > 0.0 && label_room + SEARCH_ROW_GAP + room <= content_right;
+    let (marker_left, marker_fit) = if fits(marker_normal_room) {
+        (Some((content_right - marker_normal_room).max(0.0)), Some(SearchMarkerFit::Normal))
+    } else if fits(marker_short_room) {
+        (Some((content_right - marker_short_room).max(0.0)), Some(SearchMarkerFit::Short))
+    } else {
+        (None, None)
+    };
+    let path_right = marker_left.map_or(content_right, |left| (left - SEARCH_ROW_GAP).max(0.0));
+    SearchRowColumns { label_room, show_shortcut, content_right, marker_left, marker_fit, path_right }
+}
+
+/// One result row of the command search: the action name, its menu path, a real platform
+/// shortcut, an optional selection-applicability marker (normal-width sentence, short fallback tag
+/// and complete accessible/tooltip sentence), and (when unavailable) the reason. It shares
+/// `list_row`'s 20 px row, insets, fills and button semantics. The whole description rides in the
+/// accessible description and the tooltip so an elided path is still readable from the keyboard
+/// or a screen reader.
+#[allow(clippy::too_many_arguments)]
+pub fn search_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    label_width: f32,
+    path: Option<&str>,
+    shortcut: Option<&str>,
+    // `(normal-width visible sentence, short visible fallback, complete accessible/tooltip
+    // sentence)` for an applicable command. Deliberately a plain painted tag, not a widget: it
+    // adds no focus stop and only `enabled` rows draw it.
+    marker: Option<(&str, &str, &str)>,
+    enabled: bool,
+    reason: Option<&str>,
+    selected: bool,
+    width: f32,
+) -> egui::Response {
+    let t = Tokens::get(ui.ctx());
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, MENU_ROW_HEIGHT), sense);
+    if selected || (enabled && resp.hovered()) {
+        ui.painter().rect_filled(rect, 0.0, t.hover);
+    }
+    let ink = if enabled { t.text } else { t.text_disabled };
+    let dim = if enabled { t.text_dim } else { t.text_disabled };
+    let x = rect.left() + MENU_TEXT_INSET;
+    let right = rect.right() - MENU_TEXT_INSET;
+    let available = (right - x).max(0.0);
+    let gap = SEARCH_ROW_GAP;
+    let label_font = menu_font(ui);
+    let small_font = crate::theme::ui_font(11.0);
+    let marker = marker.filter(|_| enabled);
+    let marker_normal_room =
+        marker.map_or(0.0, |(normal, _, _)| ui.painter().layout_no_wrap(normal.to_string(), small_font.clone(), Color32::PLACEHOLDER).size().x);
+    let marker_short_room =
+        marker.map_or(0.0, |(_, short, _)| ui.painter().layout_no_wrap(short.to_string(), small_font.clone(), Color32::PLACEHOLDER).size().x);
+    let shortcut = if enabled { shortcut.filter(|s| !s.trim().is_empty()) } else { None };
+    let shortcut_room =
+        shortcut.map(|s| ui.painter().layout_no_wrap(s.to_string(), small_font.clone(), Color32::PLACEHOLDER).size().x).unwrap_or(0.0);
+    let label_col = label_width.max(0.0);
+    let columns = search_row_columns(available, label_col, shortcut.is_some(), shortcut_room, marker_normal_room, marker_short_room);
+    let reason = reason.map(str::trim).filter(|s| !s.is_empty());
+    if enabled {
+        let label_room = columns.label_room;
+        let content_right = x + columns.content_right;
+        let marker_left = columns.marker_left.map(|left| x + left);
+        let clip = Rect::from_min_max(pos2(x, rect.top()), pos2(x + label_room, rect.bottom()));
+        let shown = fit_search_text(ui, label, label_room, &label_font);
+        ui.painter().with_clip_rect(clip).text(pos2(x, rect.center().y), Align2::LEFT_CENTER, shown, label_font.clone(), ink);
+
+        // The path gives way to the marker; only when the shared label column would leave no
+        // visible path does a marked row start its path at its own label's end inside that
+        // column's unused tail. Unmarked rows, and rows whose marker does not fit whole, keep
+        // the shared layout.
+        let path_right = x + columns.path_right;
+        let shared_path_left = x + label_room + gap;
+        let mut path_left = shared_path_left;
+        if marker_left.is_some() {
+            let shared_visible = path.filter(|p| !p.is_empty()).is_some_and(|path| {
+                let path_room = path_right - shared_path_left;
+                path_room > 0.0 && fit_search_text(ui, path, path_room, &label_font).chars().any(|ch| ch != '…')
+            });
+            if !shared_visible {
+                let label_px = ui.painter().layout_no_wrap(label.to_string(), label_font.clone(), Color32::PLACEHOLDER).size().x;
+                path_left = (x + label_px.min(label_col) + gap).min(shared_path_left);
+            }
+        }
+        if let Some(path) = path.filter(|p| !p.is_empty())
+            && path_left < path_right
+        {
+            let path_room = path_right - path_left;
+            let clip = Rect::from_min_max(pos2(path_left, rect.top()), pos2(path_right, rect.bottom()));
+            let shown = fit_search_text(ui, path, path_room, &label_font);
+            ui.painter().with_clip_rect(clip).text(pos2(path_left, rect.center().y), Align2::LEFT_CENTER, shown, label_font.clone(), dim);
+        }
+        if let Some((normal, short, _)) = marker
+            && let Some(left) = marker_left
+            && let Some(fit) = columns.marker_fit
+        {
+            let tag = match fit {
+                SearchMarkerFit::Normal => normal,
+                SearchMarkerFit::Short => short,
+            };
+            let clip = Rect::from_min_max(pos2(left, rect.top()), pos2(content_right, rect.bottom()));
+            ui.painter().with_clip_rect(clip).text(pos2(content_right, rect.center().y), Align2::RIGHT_CENTER, tag, small_font.clone(), t.accent);
+        }
+    } else {
+        let reason_w = reason.map(|r| ui.painter().layout_no_wrap(r.to_string(), small_font.clone(), Color32::PLACEHOLDER).size().x).unwrap_or(0.0);
+        let reserved_reason = reason_w.min(available * 0.45);
+        let label_room = label_col.min((available - gap - reserved_reason).max(0.0));
+        let clip = Rect::from_min_max(pos2(x, rect.top()), pos2(x + label_room, rect.bottom()));
+        let shown = fit_search_text(ui, label, label_room, &label_font);
+        ui.painter().with_clip_rect(clip).text(pos2(x, rect.center().y), Align2::LEFT_CENTER, shown, label_font.clone(), ink);
+        let after_label = (x + label_room + gap).min(right);
+        let reason_room = (right - after_label).max(0.0);
+        let shown_reason = reason.map(|reason| fit_search_text(ui, reason, reason_room, &small_font)).unwrap_or_default();
+        let reason_w = if shown_reason.is_empty() {
+            0.0
+        } else {
+            ui.painter().layout_no_wrap(shown_reason.clone(), small_font.clone(), Color32::PLACEHOLDER).size().x
+        };
+        if let Some(path) = path.filter(|p| !p.is_empty()) {
+            let path_right = if reason_w > 0.0 { (right - reason_w - gap).max(after_label) } else { right };
+            let path_room = path_right - after_label;
+            if path_room > 0.0 {
+                let clip = Rect::from_min_max(pos2(after_label, rect.top()), pos2(path_right, rect.bottom()));
+                let shown = fit_search_text(ui, path, path_room, &label_font);
+                ui.painter().with_clip_rect(clip).text(pos2(after_label, rect.center().y), Align2::LEFT_CENTER, shown, label_font.clone(), dim);
+            }
+        }
+        if !shown_reason.is_empty() && reason_room > 0.0 {
+            let clip = Rect::from_min_max(pos2(after_label, rect.top()), pos2(right, rect.bottom()));
+            ui.painter().with_clip_rect(clip).text(pos2(right, rect.center().y), Align2::RIGHT_CENTER, shown_reason, small_font.clone(), t.text_dim);
+        }
+    }
+    if columns.show_shortcut
+        && let Some(shortcut) = shortcut
+    {
+        let left = right - shortcut_room;
+        let clip = Rect::from_min_max(pos2(left, rect.top()), pos2(right, rect.bottom()));
+        ui.painter().with_clip_rect(clip).text(pos2(right, rect.center().y), Align2::RIGHT_CENTER, shortcut, small_font.clone(), dim);
+    }
+    let mut detail = String::new();
+    if let Some(path) = path.filter(|p| !p.is_empty()) {
+        detail.push_str(path);
+    }
+    if let Some(shortcut) = shortcut {
+        if !detail.is_empty() {
+            detail.push_str(" · ");
+        }
+        detail.push_str(shortcut);
+    }
+    if let Some(reason) = reason {
+        if !detail.is_empty() {
+            detail.push_str(" · ");
+        }
+        detail.push_str(reason);
+    }
+    if let Some((_, _, full_marker)) = marker {
+        if !detail.is_empty() {
+            detail.push_str(" · ");
+        }
+        detail.push_str(full_marker);
+    }
+    let full = (!detail.is_empty()).then(|| format!("{label} — {detail}"));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    // Set the selectable-row state directly: `WidgetInfo::selected` writes a toggle's pressed
+    // state, which assistive technology reads as an on/off switch.
+    ui.ctx().accesskit_node_builder(resp.id, |node| {
+        node.set_selected(selected);
+        if let Some(full) = &full {
+            node.set_description(full.clone());
+        }
+    });
+    match full {
+        Some(full) => resp.on_hover_text(full),
+        None => resp,
+    }
+}
+
+#[cfg(test)]
+mod search_layout_tests {
+    use super::{SearchMarkerFit, search_row_columns};
+
+    #[test]
+    fn wide_rows_show_the_selection_sentence_and_narrow_rows_fall_back_to_the_short_tag() {
+        // Wide: the normal-width selection sentence fits whole, before the real shortcut.
+        let wide = search_row_columns(420.0, 150.0, true, 30.0, 115.0, 38.0);
+        assert!(wide.show_shortcut);
+        assert!((wide.label_room - 150.0).abs() < 0.01);
+        assert_eq!(wide.marker_fit, Some(SearchMarkerFit::Normal));
+        let marker_left = wide.marker_left.expect("the selection sentence fits whole");
+        assert!((wide.path_right - (marker_left - 12.0)).abs() < 0.01, "the path stops a gap before the marker");
+        assert_eq!(wide.content_right, 378.0);
+
+        // Narrower: the sentence no longer fits, but the short tag does; the path has already
+        // given way and the name/shortcut columns stay intact.
+        let short = search_row_columns(280.0, 150.0, true, 30.0, 115.0, 38.0);
+        assert!(short.show_shortcut, "the real shortcut survives the marker degradation");
+        assert_eq!(short.label_room, 150.0, "the shared name column is not squeezed");
+        assert_eq!(short.marker_fit, Some(SearchMarkerFit::Short));
+        assert_eq!(short.path_right, 188.0);
+
+        // Narrowest: even the short tag cannot fit whole, so it is omitted rather than clipped.
+        let none = search_row_columns(220.0, 150.0, true, 30.0, 115.0, 38.0);
+        assert!(none.show_shortcut);
+        assert_eq!(none.label_room, 150.0);
+        assert_eq!(none.marker_fit, None);
+        assert!(none.marker_left.is_none(), "no marker is painted when it cannot fit whole");
+        assert_eq!(none.path_right, 178.0);
+    }
 }

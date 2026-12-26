@@ -7,7 +7,24 @@ use egui::{Color32, Rect, Ui, pos2, vec2};
 use serde_json::json;
 
 use crate::SheetApp;
+use crate::i18n::Language;
 use crate::icons::Icon;
+
+/// A built-in theme's name as the menu shows it, in the interface language. The serialized
+/// name (`themes()`'s own spelling, written to the workbook and taken by `pageLayout.theme`)
+/// never changes with the language: only this display text does.
+fn theme_label(lang: Language, name: &str) -> &str {
+    match name {
+        "Craft" => lang.tr("Craft"),
+        "Slate" => lang.tr("Slate"),
+        "Meadow" => lang.tr("Meadow"),
+        "Ember" => lang.tr("Ember"),
+        "Ocean" => lang.tr("Ocean"),
+        "Orchid" => lang.tr("Orchid"),
+        "Graphite" => lang.tr("Graphite"),
+        other => lang.tr(other),
+    }
+}
 
 pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
     let lang = app.ui.language;
@@ -25,8 +42,11 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
         egui::Popup::menu(&themes).show(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let themes = cella_engine::cmd::view::themes();
-            let labels: Vec<&str> = themes.iter().map(|(name, _)| *name).collect();
-            let letters = crate::widgets::menu_letters(&labels);
+            // Letters come from the serialized English names, so a Chinese menu still
+            // answers to the same Latin key as the English one.
+            let names: Vec<&str> = themes.iter().map(|(name, _)| *name).collect();
+            let labels: Vec<&str> = names.iter().map(|name| theme_label(lang, name)).collect();
+            let letters = crate::widgets::menu_letters(&names);
             let typed = crate::widgets::typed_menu_letter(ui);
             // A plain row, plus the strip's own room: the label keeps the same air before the strip
             // that a plain row keeps before its letter, and the strip ends where the widest label
@@ -40,7 +60,7 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
             let enabled = ui.is_enabled();
             for (i, (name, colors)) in themes.iter().enumerate() {
                 let accel = letters.get(i).copied().flatten();
-                let row = crate::widgets::menu_row(ui, name, accel, enabled, false, width);
+                let row = crate::widgets::menu_row(ui, theme_label(lang, name), accel, enabled, false, width);
                 let x = row.rect.right() - crate::widgets::MENU_LETTER_RIGHT - crate::widgets::MENU_LETTER_ROOM - strip;
                 for (n, c) in colors.iter().skip(4).take(6).enumerate() {
                     let at = Rect::from_min_size(pos2(x + n as f32 * (chip + gap), row.rect.center().y - chip / 2.0), vec2(chip, chip));

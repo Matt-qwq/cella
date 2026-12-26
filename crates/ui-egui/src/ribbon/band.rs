@@ -58,6 +58,14 @@ pub(super) const FIELD_TEXT_INSET: f32 = 8.0;
 pub(super) const FIELD_CARET_INSET: f32 = 11.0;
 /// Space kept at both ends of the band.
 const EDGE: f32 = 6.0;
+/// The room kept clear at the band's right edge for the ribbon's scroll chevron: its 18 px button,
+/// the 2 px inset from the area's edge, and 2 px of air. No cell is painted inside it, and a band
+/// that overflows allocates this much trailing air, so the last cell still clears the chevron when
+/// the ribbon is scrolled to its end.
+pub(super) const RAIL: f32 = 22.0;
+/// How far past the measured limit a cell may reach and still be painted: the last page's last
+/// cell ends exactly on the rail, and float noise must not take it away.
+const LIMIT_SLACK: f32 = 0.5;
 
 /// What a cell is, which decides its width and how it paints.
 #[derive(Clone, Copy, PartialEq)]
@@ -242,45 +250,160 @@ pub(crate) struct Band<'a> {
     /// The right edge of the last cell actually painted, so the » button can sit beside the
     /// content instead of at the far edge of a gap.
     drawn_right: f32,
-    /// The right edge past which a cell is not drawn at all (the » zone). `INFINITY` when the
-    /// whole band fits. Set by the ribbon for this frame; the limit itself comes from the last
-    /// frame's measurement.
+    /// The right edge past which a cell is not drawn at all (the chevron's rail). `INFINITY` when
+    /// the whole band fits. The limit comes from the scroll area's clip rect and the last frame's
+    /// natural width, or from the `ribbon_band_limit` override a test may set.
     limit: f32,
+    /// Whether the band overflowed its viewport, as the ribbon measured it last frame. An
+    /// overflowing band ends with a trailing rail so the last page reaches its last cell.
+    overflow: bool,
+    /// The left edge past which a cell is not painted either: the left chevron's rail, once the
+    /// band is scrolled. `-INFINITY` at the first page, where there is no left chevron.
+    left_limit: f32,
+    /// Where the band's content starts, in the scroll area's content coordinates. A page snaps to
+    /// the control edges measured from here, so scrolled pages begin on a control, not inside one.
+    content_origin: f32,
+    /// Every cell's left edge in content coordinates, sorted at `finish`: the edges the ribbon's
+    /// chevrons page to.
+    breaks: Vec<f32>,
+    /// The key the measurements are published under (the ribbon stamps its tab; see `Band::new`).
+    key: String,
+    /// The widest control in the band, published so the ribbon can overlap its pages by it.
+    max_cell: f32,
 }
 
 impl<'a> Band<'a> {
     /// Starts a band at the cursor. `prefix` is the armed keytip prefix ("" when none).
     pub(crate) fn new(ui: &'a mut Ui, prefix: &str) -> Self {
         let origin = pos2(ui.cursor().min.x + EDGE, ui.cursor().min.y);
-        let limit = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::unique("ribbon_band_limit"))).unwrap_or(f32::INFINITY);
-        Self { ui, prefix: prefix.to_string(), origin, x: origin.x, groups: 0, drawn_right: origin.x, limit }
+        // The band is laid out inside the ribbon's horizontal scroll area, so the visible right
+        // edge is the clip rect's. Whether it overflows is answered from the previous frame's
+        // natural width — the width is only known once the groups are laid out, the same two-frame
+        // pattern the ribbon's chevrons already use for their own measure.
+        // Which band this is: the ribbon stamps the tab before it draws, so a band in another
+        // surface (the paper view draws one too) keeps its own measurement instead of overwriting
+        // the ribbon's.
+        let key: String = ui.ctx().data(|d| d.get_temp(egui::Id::unique("ribbon_band_key"))).unwrap_or_default();
+        let override_limit = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::unique("ribbon_band_limit")));
+        // The ribbon answers "does the band overflow" from its own content/viewport measure (the
+        // previous frame's), so a band that fits never spends its last 22 px on a rail for a
+        // chevron that is not there.
+        let overflow: bool = ui.ctx().data(|d| d.get_temp(egui::Id::unique("ribbon_band_overflow"))).unwrap_or(false);
+        // While the keytip prefixes are armed the band hides nothing: a brace of letters has to be
+        // able to reach every command on the tab, including the ones the first page cut off.
+        let armed: bool = ui.ctx().data(|d| d.get_temp(egui::Id::unique("ribbon_keytips_armed")).unwrap_or(false));
+        // The visible band is the scroll area's viewport, not the clip rect (which a scroll area
+        // hands its content wider than the window). The ribbon stamps it each frame as
+        // (left, width, scrolled); with no stamp (the paper view's band, the first frame) nothing
+        // is hidden. Screen coordinates, so a cell's own rect compares directly.
+        let view: Option<(f32, f32, bool)> = ui.ctx().data(|d| d.get_temp(egui::Id::unique("ribbon_band_view")).unwrap_or(None));
+        // The window is the last word: whatever the stamped viewport says, the band may not paint
+        // past the window's own right edge (minus the rail), because that is what a person sees.
+        let window = ui.ctx().content_rect();
+        let (limit, left) = match view {
+            Some((left, width, scrolled)) if !armed => (
+                if overflow { (left + width).min(window.right()) - RAIL } else { f32::INFINITY },
+                if scrolled { left.max(window.left()) + RAIL } else { f32::NEG_INFINITY },
+            ),
+            _ => (f32::INFINITY, f32::NEG_INFINITY),
+        };
+        let limit = override_limit.unwrap_or(limit);
+        // The left chevron owns the same rail once the band is scrolled: a control under it is not
+        // painted either, so both ends of a page show whole controls.
+        let left_limit = left;
+        let content_origin = ui.cursor().min.x;
+        Self {
+            ui,
+            prefix: prefix.to_string(),
+            origin,
+            x: origin.x,
+            groups: 0,
+            drawn_right: origin.x,
+            limit,
+            overflow,
+            left_limit,
+            content_origin,
+            breaks: Vec::new(),
+            key,
+            max_cell: 0.0,
+        }
     }
 
     /// One group: `f` fills its rows left to right, then the hairline after it is drawn.
     pub(crate) fn group(&mut self, f: impl FnOnce(&mut Group)) {
         let mut x = self.x;
-        if self.groups > 0 {
-            let t = Tokens::get(self.ui.ctx());
+        let separator = if self.groups > 0 {
             let line = x + SEP_GAP;
+            x = line + SEP_W + SEP_GAP;
+            Some(line)
+        } else {
+            None
+        };
+        let limit = self.limit;
+        let mut g = Group {
+            ui: &mut *self.ui,
+            prefix: &self.prefix,
+            origin: pos2(x, self.origin.y + PAD),
+            row_x: [x, x],
+            cells: 0,
+            limit,
+            left_limit: self.left_limit,
+            // Nothing painted yet: a group that paints nothing must not report its own start as
+            // the band's painted end (that is how a hidden tail group kept the end at its x).
+            drawn_right: f32::NEG_INFINITY,
+            painted: 0,
+            content_origin: self.content_origin,
+            breaks: Vec::new(),
+            max_cell: 0.0,
+        };
+        f(&mut g);
+        let drawn = g.drawn_right;
+        let painted = g.painted;
+        let rows = g.row_x;
+        let widest = g.max_cell;
+        self.breaks.append(&mut g.breaks);
+        drop(g);
+        self.max_cell = self.max_cell.max(widest);
+        // A hairline only where a group actually painted: a separator with no control after it is a
+        // stray line at the edge, and a group the rail dropped kept its layout, not its paint.
+        if let Some(line) = separator
+            && painted > 0
+        {
+            let t = Tokens::get(self.ui.ctx());
             let top = self.origin.y + PAD + 2.0;
             let bottom = self.origin.y + PAD + ROW_H[0] + GAP + ROW_H[1] - 2.0;
             self.ui.painter().line_segment([pos2(line, top), pos2(line, bottom)], Stroke::new(SEP_W, t.separator));
-            x = line + SEP_W + SEP_GAP;
         }
-        let limit = self.limit;
-        let mut g =
-            Group { ui: &mut *self.ui, prefix: &self.prefix, origin: pos2(x, self.origin.y + PAD), row_x: [x, x], cells: 0, limit, drawn_right: x };
-        f(&mut g);
-        self.x = g.row_x[0].max(g.row_x[1]);
-        self.drawn_right = self.drawn_right.max(g.drawn_right);
+        self.x = rows[0].max(rows[1]);
+        self.drawn_right = self.drawn_right.max(drawn);
         self.groups += 1;
     }
 
     /// Reserve the band in the parent layout, so a scroll area knows how wide it is.
     pub(crate) fn finish(self) -> Rect {
-        let w = self.x - self.origin.x + EDGE;
-        let drawn = self.drawn_right;
-        self.ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("ribbon_band_end"), drawn));
+        // The natural width is what the controls need; an overflowing band also reserves the rail,
+        // so at full scroll the last cell ends a chevron-width before the viewport's edge instead
+        // of under it. Both are published for the tests that pin "whole cells, last page reachable".
+        let natural = self.x - self.origin.x + EDGE;
+        let w = natural + if self.overflow { RAIL } else { 0.0 };
+        // No painted cell anywhere (a fully hidden band): report the band's own start.
+        let drawn = if self.drawn_right.is_finite() { self.drawn_right } else { self.origin.x };
+        let mut breaks = self.breaks;
+        breaks.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        breaks.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+        let widest = self.max_cell;
+        let limit = self.limit;
+        let key = self.key.as_str();
+        let end_id = egui::Id::unique(("ribbon_band_end", key));
+        let breaks_id = egui::Id::unique(("ribbon_band_breaks", key));
+        let widest_id = egui::Id::unique(("ribbon_band_max_cell", key));
+        let limit_id = egui::Id::unique(("ribbon_band_limit", key));
+        self.ui.ctx().data_mut(|d| {
+            d.insert_temp(end_id, drawn);
+            d.insert_temp(breaks_id, breaks);
+            d.insert_temp(widest_id, widest);
+            d.insert_temp(limit_id, limit);
+        });
         self.ui.allocate_space(vec2(w, BAND_H)).1
     }
 }
@@ -292,10 +415,21 @@ pub(crate) struct Group<'u, 'p> {
     origin: Pos2,
     row_x: [f32; 2],
     cells: u32,
-    /// See [`Band::limit`]: past this x a cell is dropped whole.
+    /// See [`Band::limit`]: past this x a cell is laid out but not painted.
     limit: f32,
+    /// See [`Band::left_limit`]: before this x a cell is laid out but not painted.
+    left_limit: f32,
     /// The right edge of the rightmost cell this group painted.
     drawn_right: f32,
+    /// How many of this group's cells were actually painted. A group with none draws no hairline:
+    /// a separator with no control after it is a stray line at the edge.
+    painted: u32,
+    /// See [`Band::content_origin`]: this group's cells report their edges relative to it.
+    content_origin: f32,
+    /// The left edge of every cell this group placed, in content coordinates.
+    breaks: Vec<f32>,
+    /// The widest control this group placed: two pages must overlap by at least that much.
+    max_cell: f32,
 }
 
 impl Group<'_, '_> {
@@ -431,15 +565,19 @@ impl Group<'_, '_> {
     /// from the labels, so a longer translation widens the column instead of overlapping it.
     pub(crate) fn pair(&mut self, top: Cell<'_>, bottom: Cell<'_>) -> ((Response, Response), (Response, Response)) {
         let w = self.cell_width(&top).max(self.cell_width(&bottom));
-        let a = self.halves(&top, w);
-        let b = self.halves(&bottom, w);
+        // One column, one decision: the rows share the width, so a column that would run past
+        // either rail is hidden in both rather than leaving half a column on screen.
+        let right = (self.row_x[0] + w).max(self.row_x[1] + w);
+        let hide = right > self.limit + LIMIT_SLACK || self.row_x[0] < self.left_limit - LIMIT_SLACK || self.row_x[1] < self.left_limit - LIMIT_SLACK;
+        let a = self.halves_at(&top, w, hide);
+        let b = self.halves_at(&bottom, w, hide);
         (a, b)
     }
 
     /// A cell placed at `w`, as `(main, caret)`. A cell without a caret segment answers its own
     /// caret, as `split` does, so a caller never has to unwrap a missing half.
-    fn halves(&mut self, c: &Cell<'_>, w: f32) -> (Response, Response) {
-        let (main, arrow) = self.place_at(c, w);
+    fn halves_at(&mut self, c: &Cell<'_>, w: f32, hide: bool) -> (Response, Response) {
+        let (main, arrow) = self.place_at_inner(c, w, hide);
         match arrow {
             Some(a) => (main, a),
             None => (main.clone(), main),
@@ -447,17 +585,37 @@ impl Group<'_, '_> {
     }
 
     fn place_at(&mut self, c: &Cell<'_>, w: f32) -> (Response, Option<Response>) {
+        self.place_at_inner(c, w, false)
+    }
+
+    /// Place one cell at `w`. A cell that would run past the rail is laid out, interacted and
+    /// named as usual, but not painted: its layout, its id and its accessible name stay, so nothing
+    /// shifts and the command is still in the band's own tree (assistive technology and the tests
+    /// that drive it keep their handle), while what a person sees is whole controls only. The row
+    /// still advances by the cell's width, so the visible prefix keeps exactly the layout it has in
+    /// a window that fits and scrolling never re-flows the band.
+    fn place_at_inner(&mut self, c: &Cell<'_>, w: f32, hide: bool) -> (Response, Option<Response>) {
         let span = c.kind == Kind::Primary;
         let r = self.take(c.row, w, span);
         let id = self.next_id(c.cmd);
-        // A cell that would run into the » zone is dropped whole: half a glyph beside the button
-        // reads as a rendering fault, and the command is in the » menu anyway.
-        if r.right() > self.limit {
-            let nowhere = Rect::from_min_size(pos2(-1.0e4, -1.0e4), vec2(1.0, 1.0));
-            let dead = self.ui.interact(nowhere, id, Sense::hover());
+        // Whole cells only: half a word, half a glyph or half a column beside a chevron reads as
+        // a rendering fault, and the chevron pages to the rest of the band.
+        let hidden = hide || r.right() > self.limit + LIMIT_SLACK || r.left() < self.left_limit - LIMIT_SLACK;
+        // Every cell is a place a page may start: the edges go to the ribbon's chevrons, and the
+        // widest one tells the ribbon how much overlap two pages need to lose nothing.
+        self.breaks.push(r.left() - self.content_origin);
+        self.max_cell = self.max_cell.max(r.width());
+        if hidden {
+            // A control that is not on screen must not take a click, a hover, a tooltip or a screen
+            // reader's focus. Its response is anchored on the band's edge all the same: a menu an
+            // off-page command opens by shortcut (the paste menu, HFS) lands on screen instead of
+            // at a far corner. Sense::hover takes no click and no focus; no name is registered, so
+            // the command is absent from the accessibility tree.
+            let on_rail = if r.right() > self.limit { self.limit - 12.0 } else { self.left_limit };
+            let anchor = Rect::from_min_size(pos2(on_rail.max(0.0), r.top()), vec2(12.0, r.height()));
+            let dead = self.ui.interact(anchor, id, Sense::hover());
             return (dead.clone(), Some(dead));
         }
-        self.drawn_right = self.drawn_right.max(r.right());
         let (main, arrow) = if c.split_segment() {
             let main = Rect::from_min_size(r.min, vec2((r.width() - SPLIT_W).max(1.0), r.height()));
             let arrow = Rect::from_min_max(pos2(main.right(), r.top()), r.max);
@@ -465,6 +623,8 @@ impl Group<'_, '_> {
         } else {
             (self.ui.interact(r, id, Sense::click()), None)
         };
+        self.painted = self.painted.wrapping_add(1);
+        self.drawn_right = self.drawn_right.max(r.right());
         // A split cell lights up as one control, so either half answers for the background.
         let hot = main.hovered() || arrow.as_ref().is_some_and(|a| a.hovered());
         let pressed = main.is_pointer_button_down_on() || arrow.as_ref().is_some_and(|a| a.is_pointer_button_down_on());
@@ -538,10 +698,28 @@ impl Group<'_, '_> {
         }
     }
 
-    /// Put a real widget in a cell (the font-size field, which edits text in its own `Ui`).
+    /// Put a real widget in a cell (the font-size field, the table-style gallery, which run their
+    /// own `Ui`). A widget past either rail is not built at all — the same rule a cell follows, so a
+    /// control the band is not showing takes no click, no hover and no focus, and contributes no
+    /// accessibility node.
     pub(crate) fn widget(&mut self, row: usize, w: f32, f: impl FnOnce(&mut Ui, Rect)) -> Rect {
         let r = self.take(row, w, false);
+        self.breaks.push(r.left() - self.content_origin);
+        self.max_cell = self.max_cell.max(r.width());
+        let hidden = r.right() > self.limit + LIMIT_SLACK || r.left() < self.left_limit - LIMIT_SLACK;
+        if !hidden {
+            self.painted = self.painted.wrapping_add(1);
+            self.drawn_right = self.drawn_right.max(r.right());
+        }
         let mut child = self.ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        if hidden {
+            // Still built: the field owns the edit state and the commit-on-blur that runs when it
+            // scrolls away, and its keytip needs the widget to exist. It is clipped to nothing and
+            // disabled, so it paints nothing, takes no pointer and cannot be focused from the
+            // screen; the shortcut path (HFS and friends) still runs its command.
+            child.set_clip_rect(Rect::NOTHING);
+            child.disable();
+        }
         f(&mut child, r);
         r
     }
@@ -666,7 +844,8 @@ mod tests {
         let out = in_band(|g, out| {
             let c = Cell::new(Icon::SortFilter, "data.sort").label("Sort").split();
             let label = g.label_width("Sort");
-            let (main, arrow) = g.halves(&c, g.cell_width(&c));
+            let w = g.cell_width(&c);
+            let (main, arrow) = g.halves_at(&c, w, false);
             out.push((main.rect, arrow.rect, label));
         });
         let (main, arrow, label) = out[0];
@@ -683,7 +862,8 @@ mod tests {
         // because there is no label between the glyph and the caret.
         let out = in_band(|g, out| {
             let c = Cell::new(Icon::Underline, "home.underline").row(1).split();
-            let (main, arrow) = g.halves(&c, g.cell_width(&c));
+            let w = g.cell_width(&c);
+            let (main, arrow) = g.halves_at(&c, w, false);
             out.push((main.rect, arrow.rect));
         });
         let (main, arrow) = out[0];
@@ -763,5 +943,95 @@ mod tests {
         assert_eq!(widths[0], ICON_W);
         // The second group starts after the hairline and the room either side of it.
         assert_eq!(widths[1], ICON_W + SEP_GAP + SEP_W + SEP_GAP + ICON_W);
+    }
+
+    /// Runs one frame with the rail at `limit` px, the way the ribbon's scroll area sets it.
+    fn in_band_limited<T>(limit: f32, f: impl FnOnce(&mut Group, &mut Vec<T>)) -> Vec<T> {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::font_definitions());
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("ribbon_band_limit"), limit));
+        let mut out: Vec<T> = Vec::new();
+        let mut once = Some(f);
+        let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut band = Band::new(ui, "");
+            band.group(|g| {
+                if let Some(f) = once.take() {
+                    f(g, &mut out);
+                }
+            });
+        });
+        frame.textures_delta.clear(); // nothing consumes the atlas in a headless test
+        out
+    }
+
+    #[test]
+    fn a_cell_that_would_run_past_the_rail_is_not_painted() {
+        // The rail sits where the second cell ends. The third paints nothing and takes no input,
+        // but its response is anchored on the rail (a menu it opens by shortcut must land on
+        // screen, not at a far corner). The cells that stay do not move (the next test).
+        let probe = in_band(|g, out| {
+            let mut rights = Vec::new();
+            for cmd in ["home.bold", "home.italic", "home.underline"] {
+                rights.push(g.cell(Cell::new(Icon::Underline, cmd)).rect.right());
+            }
+            out.push((rights, g.painted));
+        });
+        assert_eq!(probe[0].1, 3, "with no rail every cell paints");
+        let rail = probe[0].0[1];
+        let out = in_band_limited(rail, |g, out| {
+            let mut seen = Vec::new();
+            for cmd in ["home.bold", "home.italic", "home.underline"] {
+                let r = g.cell(Cell::new(Icon::Underline, cmd));
+                seen.push((r.rect.right(), r.has_focus(), r.clicked()));
+            }
+            out.push((seen, g.painted));
+        });
+        assert_eq!(out[0].1, 2, "two cells paint; the third does not");
+        let (right, focused, clicked) = out[0].0[2];
+        assert!((right - rail).abs() < 0.5, "the hidden cell answers from the rail, not from its layout: {right} vs {rail}");
+        assert!(!focused && !clicked, "and it takes no focus and no click: {focused} {clicked}");
+    }
+
+    #[test]
+    fn hiding_the_tail_does_not_move_the_cells_that_stay() {
+        let cells = |g: &mut Group, out: &mut Vec<f32>| {
+            for cmd in ["home.bold", "home.italic", "home.underline"] {
+                out.push(g.cell(Cell::new(Icon::Underline, cmd)).rect.left());
+            }
+        };
+        let full = in_band(|g, out| cells(g, out));
+        let cut = in_band_limited(full[1] + ICON_W, |g, out| cells(g, out));
+        assert_eq!(&cut[..2], &full[..2], "the visible prefix keeps its layout: the rail never re-flows the band");
+    }
+
+    #[test]
+    fn a_column_that_would_run_past_the_rail_hides_both_rows() {
+        // The paired column is measured from its wider label, so the pair makes one decision: the
+        // labelled row and the row under it are hidden together, never one half of the column.
+        let pair = |g: &mut Group, out: &mut Vec<(f32, f32, bool, u32)>| {
+            let ((top, _), (bottom, _)) =
+                g.pair(Cell::new(Icon::Paste, "home.paste").label("Paste with a long label"), Cell::new(Icon::Sum, "formulas.autoSum").row(1));
+            out.push((top.rect.right(), bottom.rect.right(), top.has_focus() || bottom.has_focus(), g.painted));
+        };
+        let probe = in_band(|g, out| pair(g, out));
+        assert_eq!(probe[0].3, 2, "with no rail the pair paints both halves");
+        let rail = probe[0].0 - 1.0;
+        let cut = in_band_limited(rail, |g, out| pair(g, out));
+        assert_eq!(cut[0].3, 0, "one column, one decision: both halves hidden");
+        assert!((cut[0].0 - rail).abs() < 0.5 && (cut[0].1 - rail).abs() < 0.5, "both halves answer from the rail: {cut:?}");
+        assert!(!cut[0].2, "and neither takes focus: {cut:?}");
+    }
+
+    #[test]
+    fn a_group_with_nothing_painted_draws_no_hairline() {
+        // A hidden group must not leave its separator behind as a stray line at the edge; the cell
+        // itself keeps its place and its name.
+        let out = in_band_limited(0.0, |g, out| {
+            let r = g.cell(Cell::new(Icon::Underline, "home.bold"));
+            out.push((r.rect.right(), r.has_focus(), r.clicked(), g.painted));
+        });
+        assert_eq!(out[0].3, 0, "nothing painted past a rail at the band's start");
+        assert!(out[0].0 > 0.0 && out[0].0 <= 12.5, "the hidden cell answers from a sliver on the band's edge: {}", out[0].0);
+        assert!(!out[0].1 && !out[0].2, "and it takes no focus and no click: {} {}", out[0].1, out[0].2);
     }
 }

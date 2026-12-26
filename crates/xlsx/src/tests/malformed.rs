@@ -337,3 +337,162 @@ fn ordinary_overlapping_column_ranges_keep_last_declaration() {
     assert!(last.hidden);
     assert_eq!(wb.styles.get(last.style.unwrap()).num_fmt.as_str(), "0.00");
 }
+
+// ---------------------------------------------------------------------------
+// P5-B L3 seeded corruption matrix (FOLLOWUP-PLAN-20261224 §P5-B): truncated
+// zip x3, bad XML x3, missing key part x3, over-limit declaration x2, all
+// generated from a fixed-seed LCG so the denominator is reproducible. The
+// hand-written cases above stay; these add the seeded sweep and the
+// "error or warning is reachable" assertion per case.
+
+struct Lcg(u64);
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 >> 11
+    }
+}
+
+fn error_or_warning_reachable(bytes: &[u8]) -> bool {
+    match read_xlsx(bytes) {
+        Err(_) => true,
+        Ok((_, report)) => !report.warnings.is_empty(),
+    }
+}
+
+#[test]
+fn seeded_truncations_and_byte_flips_never_panic() {
+    let good = write_xlsx(&cella_model::Workbook::new()).unwrap();
+    let mut lcg = Lcg(0xC31_1A0);
+    // Truncated zip x3 at seeded cut points: the end-of-central-directory is
+    // gone, so the failure must reach the caller as an error or a warning.
+    for case in 0..3 {
+        let cut = 1 + (lcg.next() % (good.len() as u64 - 1)) as usize;
+        assert!(error_or_warning_reachable(&good[..cut]), "truncation case {case} at {cut} reported nothing");
+    }
+    // Seeded single-byte flips x40: whatever survives the reader must still
+    // write out and read back (no panic, no half-model that breaks saving).
+    for case in 0..40 {
+        let pos = (lcg.next() % good.len() as u64) as usize;
+        let mut bytes = good.clone();
+        bytes[pos] ^= 0xFF;
+        if let Ok((wb, _)) = read_xlsx(&bytes) {
+            let out = write_xlsx(&wb).unwrap();
+            read_xlsx(&out).unwrap();
+        }
+        let _ = case;
+    }
+}
+
+#[test]
+fn seeded_bad_xml_and_missing_parts_report() {
+    // Bad XML x3, each on a component the workbook actually requires: the
+    // workbook part itself, styles (a cell carries s="1"), and the workbook
+    // relationships. [Content_Types].xml is not parsed by this reader, so a
+    // broken one is silently tolerated and is not a case here; truncated
+    // worksheet XML is covered by deeply_nested_and_broken_xml, and shared
+    // strings stream tolerantly (see the rels case below).
+    let broken_wb = make_zip(&[
+        ("_rels/.rels", super::ROOT_RELS.as_bytes()),
+        ("[Content_Types].xml", super::CT.as_bytes()),
+        ("xl/workbook.xml", b"<workbook><sheets><sheet"),
+    ]);
+    assert!(error_or_warning_reachable(&broken_wb), "broken workbook.xml reported nothing");
+    let styles_rel =
+        r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#;
+    let styled = r#"<sheetData><row r="1"><c r="A1" s="1"><v>5</v></c></row></sheetData>"#;
+    let broken_styles = minimal(styled, &[("xl/styles.xml", "<styleSheet><<<")], styles_rel, "");
+    let styles_reported = match read_xlsx(&broken_styles) {
+        Err(_) => true,
+        Ok((_, rep)) => rep.warnings.iter().any(|w| w.contains("styles")),
+    };
+    assert!(styles_reported, "broken styles.xml (used by s=\"1\") reported nothing");
+    let shared_rel = r#"<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>"#;
+    let text_cell = r#"<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>"#;
+    // Third bad-XML case: the workbook relationships, which the reader
+    // parses strictly (pkg.rels propagates the error). Shared strings are
+    // deliberately not used here: they stream through a tolerant parser
+    // (unmatched ends and truncation keep the strings already read), so a
+    // truncated sst is tolerated by design; their absence is covered by the
+    // missing-part case below.
+    let broken_rels = make_zip(&[
+        ("_rels/.rels", super::ROOT_RELS.as_bytes()),
+        ("[Content_Types].xml", super::CT.as_bytes()),
+        (
+            "xl/workbook.xml",
+            br#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#,
+        ),
+        ("xl/_rels/workbook.xml.rels", b"<<<broken"),
+        (
+            "xl/worksheets/sheet1.xml",
+            br#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>"#,
+        ),
+    ]);
+    assert!(error_or_warning_reachable(&broken_rels), "broken workbook rels reported nothing");
+
+    // Missing key part x3: workbook.xml itself, the styles part the rels
+    // declare, the sharedStrings part the rels declare.
+    let no_wb = make_zip(&[("_rels/.rels", super::ROOT_RELS.as_bytes()), ("[Content_Types].xml", super::CT.as_bytes())]);
+    assert!(matches!(read_xlsx(&no_wb), Err(IoError::Format(_))), "a package without workbook.xml must be a format error");
+    // The missing-part cases keep the same materially referencing cells, so
+    // the absence is observable: the styled cell needs styles.xml and the
+    // t="s" cell needs sharedStrings.xml.
+    let no_styles = minimal(styled, &[], styles_rel, "");
+    let styles_missing_reported = match read_xlsx(&no_styles) {
+        Err(_) => true,
+        Ok((_, rep)) => rep.warnings.iter().any(|w| w.contains("missing part") && w.contains("styles")),
+    };
+    assert!(styles_missing_reported, "missing styles.xml (used by s=\"1\") reported nothing");
+    let no_shared = minimal(text_cell, &[], shared_rel, "");
+    let shared_missing_reported = match read_xlsx(&no_shared) {
+        Err(_) => true,
+        Ok((_, rep)) => rep.warnings.iter().any(|w| w.contains("missing part") && w.contains("sharedStrings")),
+    };
+    assert!(shared_missing_reported, "missing sharedStrings.xml (used by t=\"s\") reported nothing");
+}
+
+#[test]
+fn seeded_over_limit_declarations_are_refused_on_other_parts() {
+    // Over-limit declaration x2 on parts other than the worksheet (the
+    // worksheet case is zip_bomb_is_rejected above): refused on the declared
+    // size before decompression, with the reader's own cap.
+    let Ok(over) = u32::try_from(crate::max_part() + 1) else { return };
+    let body = "<sheetData><row r=\"1\"><c r=\"A1\"><v>7</v></c></row></sheetData>";
+    let bytes = declaring(minimal(body, &[], "", ""), "xl/workbook.xml", over);
+    assert!(matches!(read_xlsx(&bytes), Err(IoError::TooLarge(_))), "workbook.xml over the cap must be refused");
+    let styles = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>"#;
+    // The styles part is only opened through its relationship, so declare one.
+    let styles_rel =
+        r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#;
+    let bytes = declaring(minimal(body, &[("xl/styles.xml", styles)], styles_rel, ""), "xl/styles.xml", over);
+    assert!(matches!(read_xlsx(&bytes), Err(IoError::TooLarge(_))), "styles.xml over the cap must be refused");
+}
+
+/// P5-B probe (lead review): a shared-strings part truncated mid-text still
+/// recovers the referenced string's visible prefix (the streaming parser
+/// closes unclosed elements at EOF); truncated mid-tag, the strings already
+/// read survive and the damage is signalled — by the "shared strings are
+/// damaged" warning, or by the missing-reference warning when a cell points
+/// past what was kept. Neither case may fail the whole open.
+#[test]
+fn truncated_shared_strings_recover_visible_prefix() {
+    use cella_core::CellRef;
+    let shared_rel = r#"<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>"#;
+    let body = r#"<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row></sheetData>"#;
+    // EOF inside the referenced string's text: the visible prefix recovers.
+    let mid_text = minimal(body, &[("xl/sharedStrings.xml", "<sst count=\"1\" uniqueCount=\"1\"><si><t>oops")], shared_rel, "");
+    let (wb, _) = read_xlsx(&mid_text).expect("a part truncated mid-text still opens");
+    let s = wb.sheet(0).unwrap();
+    assert_eq!(s.value(CellRef::new(0, 0)), cella_core::Value::text("oops"), "the visible prefix is recovered");
+    // EOF inside the second string's tag: the first string survives whole and
+    // the loss is signalled, never silently empty.
+    let mid_tag = minimal(body, &[("xl/sharedStrings.xml", "<sst count=\"2\" uniqueCount=\"2\"><si><t>first</t></si><si><t")], shared_rel, "");
+    let (wb, rep) = read_xlsx(&mid_tag).expect("a part truncated mid-tag still opens");
+    let s = wb.sheet(0).unwrap();
+    assert_eq!(s.value(CellRef::new(0, 0)), cella_core::Value::text("first"), "the complete string before the cut survives");
+    assert!(
+        rep.warnings.iter().any(|w| w.contains("shared strings are damaged") || w.contains("missing shared strings")),
+        "the truncated second string is signalled, got no such warning: {:?}",
+        rep.warnings
+    );
+}

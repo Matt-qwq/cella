@@ -32,22 +32,14 @@ const ALL_CHARTS: [(&str, &str, &str); 20] = [
     ("combo", "", "Combo"),
 ];
 
-/// The chart types listed on the dialog's current tab.
-fn chart_choices(d: &Dialog) -> Vec<(String, String, String)> {
-    if d.tab == "All Charts" {
-        return ALL_CHARTS.iter().map(|(t, s, l)| (t.to_string(), s.to_string(), l.to_string())).collect();
-    }
-    let field = |x: &Json, k: &str| x.get(k).and_then(Json::as_str).unwrap_or("").to_string();
-    d.result
-        .as_ref()
-        .and_then(Json::as_array)
-        .map(|a| a.iter().map(|x| (field(x, "type"), field(x, "subtype"), field(x, "label"))).collect())
-        .unwrap_or_default()
+/// Every chart type the Insert Chart dialog offers.
+fn chart_choices() -> Vec<(String, String, String)> {
+    ALL_CHARTS.iter().map(|(t, s, l)| (t.to_string(), s.to_string(), l.to_string())).collect()
 }
 
-/// Selects entry `i` of the current tab: OK inserts it.
+/// Selects entry `i` of the chart list: OK inserts it.
 pub(super) fn select_chart(d: &mut Dialog, i: usize) {
-    let Some((t, sub, _)) = chart_choices(d).into_iter().nth(i) else { return };
+    let Some((t, sub, _)) = chart_choices().into_iter().nth(i) else { return };
     d.list_index = i;
     d.values.insert("type".into(), json!(t));
     d.values.insert("subtype".into(), json!(sub));
@@ -63,17 +55,8 @@ fn chart_icon(t: &str) -> Icon {
     }
 }
 
-pub(super) fn recommended_charts(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
-    ui.horizontal(|ui| {
-        for tab in ["Recommended Charts", "All Charts"] {
-            if ui.selectable_label(d.tab == tab, crate::widgets::tr(ui, tab)).clicked() && d.tab != tab {
-                d.tab = tab.to_string();
-                select_chart(d, 0);
-            }
-        }
-    });
-    ui.separator();
-    let choices = chart_choices(d);
+pub(super) fn insert_chart(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
+    let choices = chart_choices();
     let t = crate::theme::Tokens::get(ui.ctx());
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
@@ -198,6 +181,11 @@ pub(super) fn move_chart(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
     let lang = app.ui.language;
     let t = theme::Tokens::get(ui.ctx());
     let object = |d: &Dialog| d.values.get("where").and_then(Json::as_str) == Some("object");
+    // Read focus and let a composing IME remove Enter before the Name field draws. The field
+    // gives up focus when it handles Enter itself, so the button row cannot decide from focus
+    // afterwards; it also must not read an Enter the IME still owns.
+    let ime_owns_enter = super::show::dialog_ime_owns_enter(ui);
+    let focused_before = ui.memory(|m| m.focused());
     ui.add_space(4.0);
     if ui.radio(!object(d), lang.tr("New sheet")).clicked() {
         d.set_value("where", json!("newSheet"));
@@ -205,12 +193,15 @@ pub(super) fn move_chart(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
     // A taken name is refused here, before OK runs the command (Excel's rule); a blank one falls
     // back to the workbook's next ChartN, which the command itself picks.
     let mut refusal = None;
+    let mut name_was_focused = false;
     if !object(d) {
         ui.horizontal(|ui| {
             ui.add_space(22.0);
             ui.label(lang.tr("Name:"));
             let mut name = d.values.get("name").and_then(Json::as_str).unwrap_or("").to_string();
-            if ui.add(egui::TextEdit::singleline(&mut name).desired_width(220.0)).changed() {
+            let field = ui.add(egui::TextEdit::singleline(&mut name).desired_width(220.0));
+            name_was_focused = focused_before.is_some_and(|id| id == field.id);
+            if field.changed() {
                 d.values.insert("name".into(), json!(name));
             }
         });
@@ -253,11 +244,27 @@ pub(super) fn move_chart(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let ok = super::show::dialog_button(ui, "OK", true, refusal.is_none());
-            if ok.clicked() || (refusal.is_none() && ui.input(|i| i.key_pressed(Key::Enter))) {
-                *confirm = true;
+            // Start with the default button focused so a fresh dialog still confirms plain Enter.
+            // The sizing pass can ignore the request, so keep asking until OK has focus; a disabled
+            // OK is not focused, and after the first real focus a click on another control wins.
+            if refusal.is_none() && !d.focus_initialized {
+                if ok.has_focus() {
+                    d.focus_initialized = true;
+                } else {
+                    ok.request_focus();
+                }
             }
             ui.add_space(8.0);
             let cancel = super::show::dialog_button(ui, "Cancel", false, true);
+            // Cancel wins the same Enter that also lands on the button row, and an Enter that
+            // belongs to the Name field only confirms when OK is enabled. Other focused controls
+            // keep their own click and do not submit this dialog.
+            let cancel_takes_enter = cancel.has_focus() || cancel.clicked();
+            let enter_confirms =
+                !cancel_takes_enter && name_was_focused && !ime_owns_enter && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
+            if refusal.is_none() && !cancel_takes_enter && (ok.clicked() || enter_confirms) {
+                *confirm = true;
+            }
             if cancel.clicked() {
                 *open = false;
             }

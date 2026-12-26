@@ -360,6 +360,21 @@ fn icon() -> Option<egui::IconData> {
     Some(egui::IconData { width: img.width(), height: img.height(), rgba: img.into_raw() })
 }
 
+/// The display backend winit actually selected, from the real display handle
+/// (env vars can lie: WAYLAND_SOCKET may be consumed before we read them, and
+/// empty strings do not mean what winit thinks they mean).
+fn display_backend(cc: &eframe::CreationContext) -> cella_ui_egui::DisplayBackend {
+    use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+    match cc.display_handle() {
+        Ok(handle) => match handle.as_raw() {
+            RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_) => cella_ui_egui::DisplayBackend::X11,
+            RawDisplayHandle::Wayland(_) => cella_ui_egui::DisplayBackend::Wayland,
+            _ => cella_ui_egui::DisplayBackend::Other,
+        },
+        Err(_) => cella_ui_egui::DisplayBackend::Other,
+    }
+}
+
 fn main() -> eframe::Result<()> {
     // First, so the panic hook and every start-up warning are recorded (`logging`).
     let logger = logging::install();
@@ -495,6 +510,13 @@ fn main() -> eframe::Result<()> {
                 let Some(mut app) = pending.take() else {
                     return Err("the app was already created".into());
                 };
+                let backend = display_backend(cc);
+                if let Some(spot) = cella_ui_egui::x11_ime_spot_for_backend(backend) {
+                    app.x11_ime_spot = spot;
+                }
+                if let Some(wayland) = cella_ui_egui::wayland_ime_for_backend(backend) {
+                    app.wayland_ime = wayland;
+                }
                 // Catalog the machine's fonts before the first frame: without the catalog no
                 // workbook font is ever bound, so a file set in 宋体 drew in a substitute family and
                 // its bold and italic fell back to Latin faces with no Chinese glyphs.

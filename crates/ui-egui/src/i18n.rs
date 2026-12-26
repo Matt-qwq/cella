@@ -277,6 +277,17 @@ mod tests {
             "(Select All Search Results)",
             "Only the first {n} values are listed.",
             "Clear Filter",
+            "Clear Column",
+            "Column filtered",
+            "Column unfiltered",
+            "A→Z",
+            "Z→A",
+            "Sort by Fill Colour",
+            "Sorts by fill colour value; equal colours stay grouped.",
+            "No fill and theme colours can't be filtered here.",
+            "This filter covers a table; sorting is unavailable here.",
+            "Clear the filter before sorting.",
+            "This filter can't be shown here; changing it replaces the rule.",
             "Apply",
             "Do you want to save the changes you made to {title}?",
             "Don't Save",
@@ -393,6 +404,74 @@ mod tests {
                 }),
                 "{english:?} => {chinese:?} holds no Chinese"
             );
+        }
+    }
+
+    /// Format Cells' Number page names its example columns "Current" and "Preview", and labels the
+    /// format-code field with the short "Format code" (the same text is its accessible name). The
+    /// long label the field used to carry stays in the catalogue for the other surfaces that read it.
+    #[test]
+    fn format_cells_current_preview_and_format_code_read_in_both_languages() {
+        for (key, english, chinese) in [
+            ("Format Cells|Current", "Current", "当前"),
+            ("Preview", "Preview", "预览"),
+            ("Format code", "Format code", "格式代码"),
+            ("Type (custom format code):", "Type (custom format code):", "类型（自定义格式代码）："),
+        ] {
+            assert_eq!(Language::En.tr(key), english, "{key}");
+            assert_eq!(Language::Zh.tr(key), chinese, "{key}");
+        }
+    }
+
+    /// The File view's back arrow names where it goes ("Back to worksheet"), and the Comments pane's
+    /// empty state opens the existing New Comment dialog with a button. The rest of both surfaces,
+    /// and the recent list and print page beside them, reuse entries that were already here: a
+    /// second wording for the same control would drift. English is the source language, so every
+    /// key also reads as itself there.
+    #[test]
+    fn the_file_back_arrow_and_comments_pane_read_in_both_languages() {
+        for (key, english, chinese) in [
+            ("Back", "Back", "返回"),
+            ("Back to worksheet", "Back to worksheet", "返回工作表"),
+            ("New Comment", "New Comment", "新建批注"),
+            ("New Comment…", "New Comment…", "新建批注…"),
+            ("There are no comments on this sheet.", "There are no comments on this sheet.", "此工作表没有批注。"),
+            ("Send", "Send", "发送"),
+            ("Reply…", "Reply…", "回复…"),
+            ("Resolve", "Resolve", "解决"),
+            ("Resolved", "Resolved", "已解决"),
+            ("Reopen", "Reopen", "重新打开"),
+            ("Delete", "Delete", "删除"),
+            ("No recent workbooks yet.", "No recent workbooks yet.", "还没有最近使用的工作簿。"),
+            ("Open…", "Open…", "打开…"),
+            ("Browse…", "Browse…", "浏览…"),
+            ("Modified", "Modified", "修改时间"),
+            ("Printer", "Printer", "打印机"),
+            ("Copies", "Copies", "份数"),
+            ("Print Active Sheets", "Print Active Sheets", "打印活动工作表"),
+            ("Save as type", "Save as type", "保存类型"),
+        ] {
+            assert_eq!(Language::En.tr(key), english, "{key}");
+            assert_eq!(Language::Zh.tr(key), chinese, "{key}");
+        }
+    }
+
+    /// Command search tells the keyboard user how to pick a non-exact result.
+    #[test]
+    fn the_command_search_select_hint_reads_in_both_languages() {
+        assert_eq!(Language::En.tr("↓ to select, Enter to run"), "↓ to select, Enter to run");
+        assert_eq!(Language::Zh.tr("↓ to select, Enter to run"), "↓ 选中，Enter 执行");
+    }
+
+    /// Command search's selection marker paints the normal-width sentence first, keeps the short
+    /// tag for tight rows, and keeps the complete accessible sentence in both languages.
+    #[test]
+    fn the_command_search_selection_markers_read_in_both_languages() {
+        for (english, chinese) in
+            [("Applies to selection", "适用于选区"), ("Applies", "适用"), ("Applies to the current selection", "适用于当前选区")]
+        {
+            assert_eq!(Language::En.tr(english), english, "{english}");
+            assert_eq!(Language::Zh.tr(english), chinese, "{english}");
         }
     }
 

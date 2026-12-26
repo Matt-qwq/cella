@@ -188,6 +188,109 @@ fn overflow_leaves_the_worksheet_scrollbar_reachable() {
     }
 }
 
+/// A user's tab colour is theirs: it stays a band under the name, and the active tab still
+/// carries the accent rule above it. The rule is the state; the colour is the sheet's identity.
+#[test]
+fn a_coloured_active_tab_keeps_its_band_and_the_active_rule() {
+    use cella_ui_egui::theme::{Tokens, color32};
+    let mut h = harness_with(900.0, 3, 1);
+    h.state_mut().run("sheet.tabColor", json!({"sheet": 1, "color": "#FF0000"})).unwrap();
+    h.state_mut().run("sheet.tabColor", json!({"sheet": 0, "color": "#00C000"})).unwrap();
+    h.run_steps(20);
+    let t = Tokens::get(&h.ctx);
+    let active = active_tab_rect(&h, "Tab01");
+    let rules: Vec<Rect> = h
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::Rect(r) if r.fill == t.accent && (r.rect.height() - 2.5).abs() < 0.01 => Some(r.rect),
+            _ => None,
+        })
+        .collect();
+    assert!(rules.iter().any(|r| active.contains_rect(*r)), "the active tab keeps its 2.5 px accent rule");
+    let red = color32([0xFF, 0x00, 0x00]);
+    assert!(
+        h.output().shapes.iter().any(|s| matches!(&s.shape, Shape::Rect(r) if r.fill == red && (r.rect.height() - 3.0).abs() < 0.01)),
+        "the user's tab colour is still painted as a 3 px band"
+    );
+}
+
+/// Browsing with the wheel may leave the active tab out of the viewport; the edge affordance
+/// brings it back without activating another sheet.
+#[test]
+fn browsing_away_offers_a_way_back_to_the_active_tab() {
+    use egui_kittest::kittest::Queryable as _;
+    let mut h = harness(700.0, 0);
+    let (_, clip) = tab(&h, "Tab00").unwrap();
+    h.input_mut().events.extend([
+        Event::PointerMoved(clip.center()),
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            phase: egui::TouchPhase::Start,
+            delta: vec2(0.0, 0.0),
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        },
+    ]);
+    h.step();
+    h.input_mut().events.push(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        phase: egui::TouchPhase::Move,
+        delta: vec2(-1200.0, 0.0),
+        modifiers: Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    h.step();
+    h.input_mut().events.push(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        phase: egui::TouchPhase::End,
+        delta: vec2(0.0, 0.0),
+        modifiers: Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    h.run_steps(40);
+    assert!(!tab(&h, "Tab00").is_some_and(|(r, c)| c.contains_rect(r)), "the wheel browsed away from the active tab");
+    let button = h.get_by_label("Go To").rect();
+    assert!(button.left() >= clip.right() - 0.5, "the return button sits beside the strip, not over a tab: {button:?} vs {clip:?}");
+    h.get_by_label("Go To").click();
+    h.run_steps(40);
+    assert_visible(&h, "Tab00");
+}
+
+/// The status bar's right cluster keeps its zoom controls whole at the minimum window width; the
+/// figures are the part that gives way, never the slider.
+#[test]
+fn a_narrow_status_bar_keeps_the_zoom_controls_whole() {
+    use egui_kittest::kittest::Queryable as _;
+    let mut session = Session::new();
+    session.new_workbook();
+    session.execute("range.setValues", json!({"range": "A1:B2", "values": [[1, 2], [3, 4]]})).unwrap();
+    session.execute("selection.set", json!({"range": "A1:B2"})).unwrap();
+    let mut app = SheetApp::new(session, Default::default());
+    app.ui.set_status_stats([true; 6]);
+    let mut fonts_ready = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(640.0, 120.0)).build_ui_state(
+        move |ui, app: &mut SheetApp| {
+            if !fonts_ready {
+                ui.ctx().set_fonts(cella_ui_egui::theme::font_definitions());
+                fonts_ready = true;
+                return;
+            }
+            cella_ui_egui::tabs::status_bar(app, ui);
+        },
+        app,
+    );
+    h.run_steps(20);
+    let zoom = h.get_by_label("100%").rect();
+    assert!(zoom.right() <= 640.5, "the zoom percentage stays inside the window: {zoom:?}");
+    let slider = h.get_by_label("Zoom").rect();
+    assert!(slider.width() >= 60.0, "the zoom slider keeps a usable track: {slider:?}");
+    if let Some(sum) = h.query_by_label_contains("Sum:") {
+        assert!(sum.rect().right() <= slider.left(), "the figures stop before the zoom cluster: {sum:?} vs {slider:?}");
+    }
+}
+
 #[test]
 fn right_clicking_a_tab_activates_its_sheet_so_the_menu_acts_on_it() {
     let mut h = harness(1200.0, 0);
@@ -349,9 +452,9 @@ fn right_clicking_the_status_figures_opens_the_figure_chooser() {
     h.step();
     h.input_mut().events.push(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(10);
-    assert!(h.state().status_stats[0], "Sum starts on, as Excel's default");
+    assert!(h.state().ui.status_stats()[0], "Sum starts on, as Excel's default");
     assert!(h.query_by_label("Sum").is_some(), "the right-click opened the figure chooser");
     h.get_by_label("Sum").click();
     h.run_steps(5);
-    assert!(!h.state().status_stats[0], "the chooser turned Sum off");
+    assert!(!h.state().ui.status_stats()[0], "the chooser turned Sum off");
 }

@@ -1,4 +1,4 @@
-use super::show::{form_fields, ok_cancel};
+use super::show::{button_row, dialog_ime_owns_enter, form_fields, ok_cancel};
 use super::{Dialog, Field};
 
 use egui::{Color32, vec2};
@@ -7,24 +7,48 @@ use serde_json::{Map, Value as Json, json};
 use crate::SheetApp;
 
 pub(super) fn goal_seek(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool) {
+    // Read focus and let a composing IME remove Enter before the three fields draw. A single-line
+    // field gives up focus while handling Enter, so the button row cannot decide from focus later.
+    let ime_owns_enter = dialog_ime_owns_enter(ui);
+    let focused_before = ui.memory(|m| m.focused());
     let get = |k: &str| d.values.get(k).and_then(Json::as_str).unwrap_or("").to_string();
     let (mut set, mut to, mut changing) = (get("set"), get("to"), get("changing"));
+    let mut fields = Vec::with_capacity(3);
     egui::Grid::new("gs").show(ui, |ui| {
         ui.label(crate::widgets::tr(ui, "Set cell:"));
-        ui.text_edit_singleline(&mut set);
+        fields.push(ui.text_edit_singleline(&mut set).id);
         ui.end_row();
         ui.label(crate::widgets::tr(ui, "To value:"));
-        ui.text_edit_singleline(&mut to);
+        fields.push(ui.text_edit_singleline(&mut to).id);
         ui.end_row();
         ui.label(crate::widgets::tr(ui, "By changing cell:"));
-        ui.text_edit_singleline(&mut changing);
+        fields.push(ui.text_edit_singleline(&mut changing).id);
         ui.end_row();
     });
+    let field_was_focused = focused_before.is_some_and(|id| fields.contains(&id));
     d.values.insert("set".into(), json!(set.clone()));
     d.values.insert("to".into(), json!(to.clone()));
     d.values.insert("changing".into(), json!(changing.clone()));
     let mut open = true;
-    ok_cancel(ui, confirm, &mut open);
+    let buttons = button_row(ui, &[("OK", true, true), ("Cancel", false, true)]);
+    // A fresh Goal Seek confirms plain Enter through its default OK, as it did before the field
+    // guard. The sizing pass can ignore a focus request; keep asking until OK has it once.
+    if !d.focus_initialized {
+        if buttons[0].has_focus() {
+            d.focus_initialized = true;
+        } else {
+            buttons[0].request_focus();
+        }
+    }
+    let cancel_takes_enter = buttons[1].has_focus() || buttons[1].clicked();
+    let enter_confirms =
+        !cancel_takes_enter && field_was_focused && !ime_owns_enter && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    if !cancel_takes_enter && (buttons[0].clicked() || enter_confirms) {
+        *confirm = true;
+    }
+    if buttons[1].clicked() {
+        open = false;
+    }
     if *confirm {
         match app.run("data.goalSeek", json!({"set": set, "to": to.parse::<f64>().unwrap_or(0.0), "changing": changing})) {
             Ok(r) => {

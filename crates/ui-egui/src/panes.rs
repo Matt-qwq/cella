@@ -1,14 +1,34 @@
-//! Right-hand task panes: Comments, Watch Window, Selection Pane, Format Chart.
+//! Right-hand task panes: Comments, Watch Window, Selection Pane, Format Chart and Queries &
+//! Connections.
 
-use egui::{Color32, Ui, vec2};
+pub(crate) mod pane_width;
+
+use egui::{Ui, vec2};
 use serde_json::{Value as Json, json};
 
-use crate::SheetApp;
 use crate::theme::{self, Tokens};
+use crate::{PaneKind, SheetApp};
 
 /// The square every per-row action button takes (bring forward, send backward, delete). A row
 /// reserves these and their gaps before it hands the rest to [`crate::widgets::list_row`].
 const ROW_ACTION: f32 = 22.0;
+
+/// Below this content width, a comment's actions move to a wrapping row of their own. The two
+/// compact buttons then fit one at a time instead of pushing each other and the address out.
+const COMPACT_COMMENT_WIDTH: f32 = 220.0;
+
+/// The temporary store of unsent comment replies, keyed by document, sheet and cell address.
+fn comment_drafts_id() -> egui::Id {
+    egui::Id::unique("cella.comment_reply_drafts")
+}
+
+/// Drop every unsent comment reply. A closed Comments pane owns no draft: the comment a draft
+/// belonged to may be deleted and another created in its cell before the pane is opened again.
+fn clear_comment_drafts(ctx: &egui::Context) {
+    ctx.data_mut(|data| {
+        data.remove_temp::<std::collections::HashMap<(u64, String, String), String>>(comment_drafts_id());
+    });
+}
 
 pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     // The Comments pane is engine state (`review.showComments`, so agents can drive it); the other
@@ -19,26 +39,49 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     } else if app.grid.pane.is_some() && app.session.comments_pane {
         app.run_or_alert("review.showComments", json!({"on": false}));
     }
-    let Some(pane) = app.grid.pane.clone().or_else(|| app.session.comments_pane.then(|| "comments".to_string())) else { return };
+    let pane = app.grid.pane.clone().or_else(|| app.session.comments_pane.then(|| "comments".to_string()));
+    let Some(pane) = pane else {
+        // No Comments pane: it was closed by command, by another pane, or by a window switch.
+        clear_comment_drafts(ui.ctx());
+        return;
+    };
+    if pane != "comments" {
+        clear_comment_drafts(ui.ctx());
+    }
     let t = Tokens::get(ui.ctx());
-    // Capped at half the window so a pane can never cover the sheet, whatever its content asks for.
-    let max = (ui.available_width() / 2.0).max(300.0);
-    let panel = egui::Panel::right("task_pane").default_size(300.0).max_size(max).resizable(true);
-    panel.frame(egui::Frame::NONE.fill(t.ribbon).inner_margin(10)).show(ui, |ui| {
+    let kind = match pane.as_str() {
+        "comments" => PaneKind::Comments,
+        "watch" => PaneKind::Watch,
+        "selection" => PaneKind::Selection,
+        "formatChart" => PaneKind::FormatChart,
+        "queries" => PaneKind::Queries,
+        _ => return,
+    };
+    let title = match kind {
+        PaneKind::Comments => "Comments",
+        PaneKind::Watch => "Watch Window",
+        PaneKind::Selection => "Selection",
+        PaneKind::FormatChart => format_pane_title(app),
+        PaneKind::Queries => "Queries & Connections",
+        PaneKind::PivotFields => "PivotTable Fields",
+    };
+    let frame = egui::Frame::NONE.fill(t.ribbon).inner_margin(10);
+    pane_width::pane_panel(app, ui, kind, "task_pane", frame, |app, ui| {
         ui.horizontal(|ui| {
-            let title = match pane.as_str() {
-                "comments" => "Comments",
-                "watch" => "Watch Window",
-                "selection" => "Selection",
-                "formatChart" => format_pane_title(app),
-                "queries" => "Queries & Connections",
-                _ => "",
-            };
-            ui.label(egui::RichText::new(crate::widgets::tr(ui, title)).font(theme::ui_bold(15.0)));
+            // The close button claims its corner first. The title gets the rest and truncates
+            // there, so a long title can never push the close button out of a narrow pane.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if crate::widgets::icon_button(ui, crate::icons::Icon::Close, t.text_dim, "Close", vec2(22.0, 22.0)).clicked() {
+                let close = crate::widgets::icon_button(ui, crate::icons::Icon::Close, t.text_dim, "Close", vec2(22.0, 22.0));
+                let title_room = ui.available_width();
+                ui.allocate_ui_with_layout(vec2(title_room, 22.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(crate::widgets::tr(ui, title)).font(theme::ui_bold(15.0))).truncate());
+                });
+                if close.clicked() {
                     if pane == "comments" {
                         app.run_or_alert("review.showComments", json!({"on": false}));
+                        // Clear before the ScrollArea below draws this closing frame, so the
+                        // comment list cannot write the unsent draft back after it is dropped.
+                        clear_comment_drafts(ui.ctx());
                     }
                     app.grid.pane = None;
                 }
@@ -76,57 +119,169 @@ fn title_of(kind: Option<&str>) -> &'static str {
 fn comments(app: &mut SheetApp, ui: &mut Ui) {
     let Some(d) = app.session.active() else { return };
     let Some(sh) = d.wb.active() else { return };
+    let t = Tokens::get(ui.ctx());
+    // The pane is a column, not a content-sized box: clamp this frame to the width it was given,
+    // as the old per-card frame did, so a long author or the shared reply field cannot ask the
+    // resizable panel to widen by a few points.
+    ui.set_width(ui.available_width());
+    let doc_uid = d.uid;
+    let sheet = sh.name.clone();
     let list: Vec<(String, cella_engine::model::Comment)> = sh.comments.iter().map(|(c, m)| (c.a1(), m.clone())).collect();
+    // An unfinished reply is transient interface state, so it is keyed by document, sheet and
+    // cell instead of by the address alone: the same cell on another sheet is another comment.
+    // Drafts whose comment no longer exists are dropped, so a reply is never handed to the next
+    // comment that lands in that cell (deleted here or by any other command).
+    let drafts_id = comment_drafts_id();
+    let mut drafts: std::collections::HashMap<(u64, String, String), String> = ui.ctx().data_mut(|data| data.get_temp(drafts_id)).unwrap_or_default();
+    // Drop only the drafts whose own document, sheet and cell no longer holds a comment. Checking
+    // the drafts themselves is bounded by what the user started typing, not by every sheet and
+    // comment in the workbook, and leaves the drafts of other open workbooks alone.
+    drafts.retain(|(doc, sheet, cell), reply| {
+        if reply.is_empty() {
+            return false;
+        }
+        let Some(document) = app.session.documents().iter().find(|d| d.uid == *doc) else { return false };
+        let Some(open) = document.wb.sheets.iter().find(|s| s.name == *sheet) else { return false };
+        cella_engine::core::CellRef::parse(cell).is_some_and(|at| open.comments.contains_key(&at))
+    });
+
     if list.is_empty() {
-        ui.label(egui::RichText::new(crate::widgets::tr(ui, "No comments on this sheet yet. Select a cell and choose New Comment.")).italics());
+        ui.label(egui::RichText::new(crate::widgets::tr(ui, "There are no comments on this sheet.")).color(t.text_dim));
+        ui.add_space(8.0);
+        if crate::widgets::text_button(ui, "New Comment…", false, true).clicked() {
+            app.open_dialog("comment", json!({"threaded": true}));
+        }
+        ui.ctx().data_mut(|data| data.insert_temp(drafts_id, drafts));
+        return;
     }
+
     for (cell, c) in list {
-        egui::Frame::NONE
-            .fill(if c.resolved { Color32::from_gray(240) } else { Color32::WHITE })
-            .corner_radius(6.0)
-            .inner_margin(8.0)
-            .stroke(egui::Stroke::new(1.0, Color32::from_gray(215)))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    if ui.link(egui::RichText::new(&cell).strong()).clicked() {
-                        let _ = app.run("selection.set", json!({"cell": cell}));
-                        app.grid.ensure_visible = true;
-                    }
-                    ui.label(egui::RichText::new(&c.author).color(Color32::from_gray(90)));
-                    if c.resolved {
-                        ui.label(egui::RichText::new(crate::widgets::tr(ui, "Resolved")).small().color(Color32::from_rgb(0x10, 0x7C, 0x41)));
-                    }
-                });
-                ui.label(&c.text);
-                for (a, txt) in &c.replies {
-                    ui.label(egui::RichText::new(format!("↳ {a}: {txt}")).color(Color32::from_gray(60)));
-                }
-                let key = egui::Id::unique(("reply", &cell));
-                let mut draft: String = ui.ctx().data_mut(|m| m.get_temp(key)).unwrap_or_default();
-                // The reply field owns its line and the actions share the one below it, right
-                // aligned: three dialog buttons beside a field inside 280 px leave the field about
-                // forty, wide enough for three dots and no more.
-                let field = ui.add(egui::TextEdit::singleline(&mut draft).hint_text(crate::widgets::tr(ui, "Reply…")).desired_width(f32::INFINITY));
-                let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if crate::widgets::text_button_compact(ui, "Delete", false, true).clicked() {
-                            app.run_or_alert("review.deleteComment", json!({"cell": cell}));
-                        }
-                        if crate::widgets::text_button_compact(ui, if c.resolved { "Reopen" } else { "Resolve" }, false, true).clicked() {
-                            app.run_or_alert("review.resolveComment", json!({"cell": cell, "resolved": !c.resolved}));
-                        }
-                        let send = crate::widgets::text_button_compact(ui, "Send", false, true).clicked();
-                        if (entered || send) && !draft.is_empty() {
-                            app.run_or_alert("review.replyComment", json!({"cell": cell, "text": draft}));
-                            draft.clear();
-                        }
+        let key = (doc_uid, sheet.clone(), cell.clone());
+        let mut draft = drafts.remove(&key).unwrap_or_default();
+        let field_id = egui::Id::unique(("cella.comment_reply_field", doc_uid, sheet.as_str(), cell.as_str()));
+        let mut deleted = false;
+
+        // The item is flat on the pane: no card, no second surface. At a normal width the address
+        // and author take the left side and wrap, while the row's actions keep their columns on
+        // the right. Narrower than that, the actions get a wrapping row of their own so they can
+        // never be squeezed out of reach or widen the panel.
+        if ui.available_width() < COMPACT_COMMENT_WIDTH {
+            ui.horizontal_wrapped(|ui| comment_meta(app, ui, &cell, &c, &t));
+            ui.horizontal_wrapped(|ui| {
+                comment_resolve_button(app, ui, &cell, c.resolved);
+                comment_delete_button(app, ui, &cell, &mut deleted);
+            });
+        } else {
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                    comment_delete_button(app, ui, &cell, &mut deleted);
+                    comment_resolve_button(app, ui, &cell, c.resolved);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
+                        ui.horizontal_wrapped(|ui| comment_meta(app, ui, &cell, &c, &t));
                     });
                 });
-                ui.ctx().data_mut(|m| m.insert_temp(key, draft));
             });
-        ui.add_space(6.0);
+        }
+
+        ui.label(egui::RichText::new(&c.text).color(t.text));
+        for (a, txt) in &c.replies {
+            // Indent the reply and name its author, rather than a glyph the interface font may
+            // not carry: the arrow this drew was a font-dependent icon in content.
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(12.0);
+                ui.label(egui::RichText::new(format!("{a}:")).color(t.text_dim));
+                ui.label(egui::RichText::new(txt).color(t.text));
+            });
+        }
+
+        // The reply is the shared field, named for assistive technology, and keeps its full row:
+        // Resolve/Delete stay in the header and Send gets its own line below the field.
+        let width = ui.available_width();
+        // Enter surrenders the field's focus inside the TextEdit. Remember the focus before and
+        // after the field is drawn: the response the shared field returns is the hover wrapper's
+        // union and does not carry the TextEdit's id, so its own lost_focus() cannot answer this.
+        let was_focused = ui.memory(|m| m.has_focus(field_id));
+        let field = crate::widgets::text_field(ui, field_id, "Reply…", &mut draft, width, false);
+        let focused = ui.memory(|m| m.has_focus(field_id));
+        if draft.is_empty() && !focused {
+            // The shared field has no placeholder slot; paint the hint inside its empty box in
+            // the secondary token, so the placeholder still reads at body contrast.
+            ui.painter().text(
+                egui::pos2(field.rect.left() + 6.0, field.rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                crate::widgets::tr(ui, "Reply…"),
+                theme::ui_font(13.0),
+                t.text_dim,
+            );
+        }
+        let entered = was_focused && !focused && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if entered {
+            // On Enter the field surrenders focus before the grid is drawn later in the frame.
+            // Take that key out of the frame so the grid does not read it as Move Down/confirm
+            // just because the reply field let go of the keyboard.
+            ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+            });
+        }
+        let can_send = !draft.trim().is_empty();
+        let mut send = false;
+        // The row owns its 22 px height: a bare with_layout in the top-down pane would centre the
+        // button in all the space left below it, far away from the field it sends from.
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if crate::widgets::text_button_compact(ui, "Send", false, can_send).clicked() {
+                    send = true;
+                }
+            });
+        });
+        if can_send && (send || entered) {
+            app.run_or_alert("review.replyComment", json!({"cell": cell, "text": draft}));
+            draft.clear();
+        }
+        if !deleted && !draft.is_empty() {
+            drafts.insert(key, draft);
+        }
+        ui.add_space(12.0);
+    }
+    ui.ctx().data_mut(|data| data.insert_temp(drafts_id, drafts));
+}
+
+/// The address, author and resolved marker of one comment. The caller owns the wrapping layout,
+/// because the same metadata sits on the wide row and on its own narrow row.
+fn comment_meta(app: &mut SheetApp, ui: &mut Ui, cell: &str, c: &cella_engine::model::Comment, t: &Tokens) {
+    ui.scope(|ui| {
+        // The address is the one way into the comment: keep it cobalt, and underline it at rest,
+        // not only under the pointer.
+        ui.visuals_mut().hyperlink_color = t.accent;
+        if ui.link(egui::RichText::new(cell).strong().color(t.accent).underline()).clicked() {
+            let _ = app.run("selection.set", json!({"cell": cell}));
+            app.grid.ensure_visible = true;
+        }
+    });
+    let room = ui.available_size_before_wrap().x;
+    let author_width = ui.painter().layout_no_wrap(c.author.clone(), theme::ui_font(13.0), t.text_dim).size().x;
+    if author_width > room {
+        // Start the author on a line of its own so it never squeezes the address or the row's
+        // actions. end_row, not a zero-height spacer: a zero-height allocation is not a row break
+        // in a wrapping layout.
+        ui.end_row();
+    }
+    ui.label(egui::RichText::new(&c.author).color(t.text_dim));
+    if c.resolved {
+        ui.label(egui::RichText::new(crate::widgets::tr(ui, "Resolved")).small().color(t.text_dim));
+    }
+}
+
+fn comment_resolve_button(app: &mut SheetApp, ui: &mut Ui, cell: &str, resolved: bool) {
+    if crate::widgets::text_button_compact(ui, if resolved { "Reopen" } else { "Resolve" }, false, true).clicked() {
+        app.run_or_alert("review.resolveComment", json!({"cell": cell, "resolved": !resolved}));
+    }
+}
+
+fn comment_delete_button(app: &mut SheetApp, ui: &mut Ui, cell: &str, deleted: &mut bool) {
+    if crate::widgets::danger_button_compact(ui, "Delete", true).clicked() {
+        app.run_or_alert("review.deleteComment", json!({"cell": cell}));
+        *deleted = true;
     }
 }
 

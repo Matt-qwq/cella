@@ -102,6 +102,27 @@ fn err(e: CellError) -> Ev {
     Ev::V(Value::Error(e))
 }
 
+/// Pure-direct external adjudication: `structured` is the linked book's saved value,
+/// `provenance` this cell's saved result (already fingerprint-checked by the caller).
+/// A book error always surfaces; a valid saved result wins a disagreement with valid
+/// book data (the file's own presented result is kept, the read warned); an absent,
+/// invalidated or erroneous saved result leaves the book data speaking alone.
+fn adjudicate_external(structured: Option<Value>, provenance: Option<&Value>) -> Value {
+    match (structured, provenance) {
+        (Some(Value::Error(e)), _) => Value::Error(e),
+        (Some(s), Some(p)) if !matches!(p, Value::Error(_)) => {
+            if s == *p {
+                s
+            } else {
+                p.clone()
+            }
+        }
+        (Some(s), _) => s,
+        (None, Some(p)) => p.clone(),
+        (None, None) => Value::Error(CellError::Ref),
+    }
+}
+
 /// Which answer a one-pair criteria aggregate reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CriteriaFold {
@@ -115,6 +136,12 @@ pub trait Host {
     fn workbook(&self) -> &Workbook;
     /// The current value of a cell (evaluating it first if it is dirty).
     fn cell_value(&mut self, sheet: usize, c: CellRef) -> Value;
+    /// The offline cached value of one external reference (`[book]sheet!cell`), from the
+    /// linked workbook's saved data as read from this file. `None` when the book has no
+    /// entry for the cell. The linked file itself is never opened.
+    fn external_value(&mut self, _book: u32, _sheet: &str, _cell: CellRef) -> Option<Value> {
+        None
+    }
     fn now_serial(&self) -> f64;
     fn random(&mut self) -> f64;
     /// Called when a volatile or dynamic-reference function is used.
@@ -411,6 +438,44 @@ impl<'h> Evaluator<'h> {
         self.deref(ev)
     }
 
+    /// The value of a **pure direct** external reference formula — the whole tree is one
+    /// external cell reference — adjudicated between the linked book's saved data and this
+    /// cell's own saved result. `None` when the tree is anything else (the caller evaluates
+    /// normally; external subreferences then resolve from saved book data only).
+    ///
+    /// Adjudication (the two offline sources' ages are unknowable): a real error in the
+    /// linked book's data always surfaces; a valid saved cell result that disagrees with
+    /// valid book data is kept (with the read-time conflict warning) rather than silently
+    /// replaced; a missing or invalidated saved result (formula edited since the read, so
+    /// the fingerprint no longer matches) leaves only the book data; neither source means
+    /// `#REF!` — nothing is fabricated. A saved error is a value like any other here; only
+    /// registered file caches live in the provenance table, never this session's results.
+    pub fn pure_external_value(&mut self, e: &Expr) -> Option<Value> {
+        let r = cella_formula::pure_ref(e)?;
+        let (book, sheet_name) = match &r.sheet {
+            SheetSel::External { book, sheet } => (*book, sheet.as_str()),
+            SheetSel::ExternalName { file, sheet } => (self.host.workbook().external_book_for_file(file)?, sheet.as_str()),
+            _ => return None,
+        };
+        if !matches!(r.kind, RefKind::Cell(_)) {
+            return None;
+        }
+        let range = self.ref_range(r).ok()?;
+        if !range.is_single() {
+            return None;
+        }
+        let structured = self.host.external_value(book, sheet_name, range.start);
+        let wb = self.host.workbook();
+        let sheet = wb.sheet(self.sheet)?;
+        let cell = sheet.cell(self.at)?;
+        let provenance = sheet.external_caches.get(&self.at).filter(|ec| {
+            // The registered formula must still be this cell's formula, byte for byte as
+            // the model spells it; an edit since the read invalidates the fallback.
+            cell.formula.as_ref().is_some_and(|f| f.text_at(self.at).as_deref() == Some(ec.formula.as_str()))
+        });
+        Some(adjudicate_external(structured, provenance.map(|p| &p.value)))
+    }
+
     fn resolve_sheet(&self, s: &SheetSel) -> Result<Vec<usize>, CellError> {
         let wb = self.host.workbook();
         match s {
@@ -420,7 +485,48 @@ impl<'h> Evaluator<'h> {
                 let (i, j) = (wb.sheet_index(a).ok_or(CellError::Ref)?, wb.sheet_index(b).ok_or(CellError::Ref)?);
                 Ok((i.min(j)..=i.max(j)).collect())
             }
+            // A linked workbook is not a sheet of this one: areas over it do not exist.
+            SheetSel::External { .. } | SheetSel::ExternalName { .. } => Err(CellError::Ref),
         }
+    }
+
+    /// A subexpression external reference (by book number or by file name) resolves only
+    /// from the linked book's saved data; the saved-cell fallback is the outer pure-direct
+    /// adjudication's business, never a subexpression's. A finite rectangle materialises
+    /// as an array only when every cell is present in the saved data — a missing cell is
+    /// unknown, not empty — so one missing cell errors the whole reference instead of
+    /// letting an aggregate sum a partial rectangle. Present values ride through as they
+    /// are (an empty string stays text, a saved error stays an error, in row-major order).
+    fn external_ref(&mut self, r: &Reference) -> Ev {
+        let (book, sheet) = match &r.sheet {
+            SheetSel::External { book, sheet } => (*book, sheet.as_str()),
+            SheetSel::ExternalName { file, sheet } => match self.host.workbook().external_book_for_file(file) {
+                Some(book) => (book, sheet.as_str()),
+                None => return err(CellError::Ref),
+            },
+            _ => return err(CellError::Ref),
+        };
+        let Ok(range) = self.ref_range(r) else { return err(CellError::Ref) };
+        if range.is_single() {
+            return match self.host.external_value(book, sheet, range.start) {
+                Some(v) => Ev::V(v),
+                None => err(CellError::Ref),
+            };
+        }
+        // Materialising a rectangle allocates its cell count; refuse absurd ones outright
+        // (a whole-column reference included) instead of building toward a missing cell.
+        let cells = u64::from(range.width()).saturating_mul(u64::from(range.height()));
+        if cells == 0 || cells > 1_048_576 {
+            return err(CellError::Ref);
+        }
+        let mut data = Vec::with_capacity(cells as usize);
+        for at in range.iter() {
+            match self.host.external_value(book, sheet, at) {
+                Some(v) => data.push(v),
+                None => return err(CellError::Ref),
+            }
+        }
+        Ev::V(Array::new(range.height() as usize, range.width() as usize, data).map(Value::from).unwrap_or(Value::Error(CellError::Value)))
     }
 
     pub fn reference_areas(&self, r: &Reference) -> Result<Vec<Area>, CellError> {
@@ -541,10 +647,15 @@ impl<'h> Evaluator<'h> {
                 }
                 Ev::V(Array::new(h, w, data).map(Value::from).unwrap_or(Value::Error(CellError::Value)))
             }
-            Expr::Ref(r) => match self.reference_areas(r) {
-                Ok(a) => Ev::R(a),
-                Err(x) => err(x),
-            },
+            Expr::Ref(r) => {
+                if matches!(r.sheet, SheetSel::External { .. } | SheetSel::ExternalName { .. }) {
+                    return self.external_ref(r);
+                }
+                match self.reference_areas(r) {
+                    Ok(a) => Ev::R(a),
+                    Err(x) => err(x),
+                }
+            }
             Expr::Name(n) => self.name(n),
             Expr::Struct(s) => self.structured(s),
             Expr::Unary(op, x) => self.unary(*op, x),

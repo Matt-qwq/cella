@@ -1,9 +1,12 @@
 //! Design tokens and fonts.
 //!
-//! Colours are our own, tuned to read like a modern desktop spreadsheet. Fonts come from the
-//! operating system at runtime (nothing bundled): the UI uses the platform UI font, cells use the
-//! best available match for the workbook font (Calibri/Carlito/Aptos/Arial…) with egui's built-in
-//! fonts as the last resort.
+//! Colours are our own. The chrome is a white tool surface on a cool blue-gray backplate (the title
+//! bar, the tab strip, the formula-bar row), deep cool ink, and one cobalt for position: the
+//! selection border and the selected header's letters are that cobalt, and the washes under a
+//! selection are its light, low-saturation tint. The sheet keeps its own white page and black cell
+//! text in both themes. Fonts come from the operating system at runtime (nothing bundled): the UI
+//! uses the platform UI font, cells use the best available match for the workbook font
+//! (Calibri/Carlito/Aptos/Arial…) with egui's built-in fonts as the last resort.
 
 use std::sync::Arc;
 
@@ -71,96 +74,114 @@ pub struct Tokens {
     pub notice_warn_border: Color32,
     pub notice_info_bg: Color32,
     pub notice_info_border: Color32,
+    /// Focus crosshair (G): a very light low-saturation wash on the active row and column and a
+    /// short tick where the headers meet the grid.
+    pub crosshair_band: Color32,
+    pub crosshair_tick: Color32,
 }
 
 impl Tokens {
+    /// The light world: white paper and a white tool surface on a cool blue-gray backplate, deep
+    /// cool ink, and one cobalt for position — the selection border and the selected header's
+    /// letters are that cobalt, and the washes under a selection are its light, low-saturation tint.
     pub fn light() -> Tokens {
         Tokens {
             dark: false,
-            window: Color32::from_rgb(0xF3, 0xF3, 0xF3),
+            window: Color32::from_rgb(0xE7, 0xED, 0xF5),
             ribbon: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-            ribbon_border: Color32::from_rgb(0xE3, 0xE3, 0xE3),
-            text: Color32::from_rgb(0x24, 0x24, 0x24),
-            text_dim: Color32::from_rgb(0x61, 0x61, 0x61),
-            text_disabled: Color32::from_rgb(0xB0, 0xB0, 0xB0),
-            accent: Color32::from_rgb(0x10, 0x7C, 0x41),
-            accent_dark: Color32::from_rgb(0x0B, 0x5E, 0x31),
-            accent_soft: Color32::from_rgb(0xDF, 0xF1, 0xE6),
-            hover: Color32::from_rgb(0xEB, 0xEB, 0xEB),
-            pressed: Color32::from_rgb(0xDD, 0xDD, 0xDD),
-            separator: Color32::from_rgb(0xE0, 0xE0, 0xE0),
+            ribbon_border: Color32::from_rgb(0xCF, 0xDA, 0xE8),
+            text: Color32::from_rgb(0x1A, 0x22, 0x30),
+            text_dim: Color32::from_rgb(0x4C, 0x58, 0x68),
+            text_disabled: Color32::from_rgb(0x98, 0xA3, 0xB3),
+            accent: Color32::from_rgb(0x23, 0x59, 0xC4),
+            accent_dark: Color32::from_rgb(0x1A, 0x46, 0xA0),
+            accent_soft: Color32::from_rgb(0xD7, 0xE3, 0xF8),
+            hover: Color32::from_rgb(0xED, 0xF2, 0xF9),
+            pressed: Color32::from_rgb(0xDD, 0xE5, 0xF1),
+            separator: Color32::from_rgb(0xCB, 0xD6, 0xE4),
             grid_bg: Color32::WHITE,
-            desk: Color32::from_rgb(0xDE, 0xDE, 0xDE),
-            gridline: Color32::from_rgb(0xE1, 0xE1, 0xE1),
-            header_bg: Color32::from_rgb(0xF8, 0xF8, 0xF8),
-            header_text: Color32::from_rgb(0x42, 0x42, 0x42),
-            header_line: Color32::from_rgb(0xD6, 0xD6, 0xD6),
-            header_sel_bg: Color32::from_rgb(0xE1, 0xE1, 0xE1),
-            header_sel_text: Color32::from_rgb(0x10, 0x7C, 0x41),
-            header_all_bg: Color32::from_rgb(0xC8, 0xE6, 0xD3),
-            sel_fill: Color32::from_rgba_unmultiplied(0x10, 0x7C, 0x41, 0x1C),
-            sel_border: Color32::from_rgb(0x10, 0x7C, 0x41),
+            desk: Color32::from_rgb(0xD2, 0xDA, 0xE6),
+            gridline: Color32::from_rgb(0xE3, 0xE8, 0xEF),
+            header_bg: Color32::from_rgb(0xED, 0xF1, 0xF7),
+            header_text: Color32::from_rgb(0x3E, 0x4A, 0x5C),
+            header_line: Color32::from_rgb(0xD3, 0xDC, 0xE8),
+            header_sel_bg: Color32::from_rgb(0xD5, 0xE1, 0xF7),
+            header_sel_text: Color32::from_rgb(0x23, 0x59, 0xC4),
+            header_all_bg: Color32::from_rgb(0xCE, 0xDC, 0xF8),
+            sel_fill: Color32::from_rgba_unmultiplied(0x23, 0x59, 0xC4, 0x22),
+            sel_border: Color32::from_rgb(0x23, 0x59, 0xC4),
             input_bg: Color32::WHITE,
-            input_border: Color32::from_rgb(0xD1, 0xD1, 0xD1),
-            tab_bar: Color32::from_rgb(0xF3, 0xF3, 0xF3),
+            input_border: Color32::from_rgb(0xC7, 0xD2, 0xE3),
+            tab_bar: Color32::from_rgb(0xE7, 0xED, 0xF5),
             tab_active: Color32::WHITE,
-            status_bar: Color32::from_rgb(0xF3, 0xF3, 0xF3),
+            status_bar: Color32::from_rgb(0xE7, 0xED, 0xF5),
             cell_text: Color32::BLACK,
             menu_bg: Color32::WHITE,
             shadow: Color32::from_black_alpha(40),
-            danger: Color32::from_rgb(0xC4, 0x2B, 0x1C),
+            danger: Color32::from_rgb(0xB3, 0x26, 0x1E),
             error_check_green: Color32::from_rgb(0x1E, 0x8E, 0x3E),
             warning_fill: Color32::from_rgb(0xF2, 0xB7, 0x05),
             warning_ink: Color32::BLACK,
             notice_warn_bg: Color32::from_rgb(0xFF, 0xF4, 0xCE),
             notice_warn_border: Color32::from_rgb(0xF0, 0xC3, 0x6E),
-            notice_info_bg: Color32::from_rgb(0xEA, 0xF2, 0xFB),
-            notice_info_border: Color32::from_rgb(0xB9, 0xD2, 0xEC),
+            notice_info_bg: Color32::from_rgb(0xED, 0xF3, 0xFC),
+            notice_info_border: Color32::from_rgb(0xBC, 0xD0, 0xEE),
+            // Opaque: the band is composited over the white sheet as an ordinary cell background
+            // (#5B7CB8 at alpha 0x10 over #FFFFFF).
+            crosshair_band: Color32::from_rgb(0xF1, 0xF4, 0xF9),
+            // G: the tick must read on the active header's blue wash (#C0D1F1 at 12 % tint) as
+            // well as on the selected/idle header: cobalt #2359C4 gives 4.13:1 at its worst
+            // (active row/col header) and 5.62:1 on the idle header.
+            crosshair_tick: Color32::from_rgb(0x23, 0x59, 0xC4),
         }
     }
 
+    /// The dark world: the same surfaces lifted off black and cooled toward blue, with a brighter
+    /// cobalt — the page stays white paper with black cell text, so the theme lives in the chrome.
     pub fn dark() -> Tokens {
         Tokens {
             dark: true,
-            window: Color32::from_rgb(0x29, 0x29, 0x29),
-            ribbon: Color32::from_rgb(0x33, 0x33, 0x33),
-            ribbon_border: Color32::from_rgb(0x40, 0x40, 0x40),
-            text: Color32::from_rgb(0xEE, 0xEE, 0xEE),
-            text_dim: Color32::from_rgb(0xB0, 0xB0, 0xB0),
-            text_disabled: Color32::from_rgb(0x70, 0x70, 0x70),
-            accent: Color32::from_rgb(0x5C, 0xC5, 0x87),
-            accent_dark: Color32::from_rgb(0x3F, 0xA8, 0x6C),
-            accent_soft: Color32::from_rgb(0x23, 0x45, 0x31),
-            hover: Color32::from_rgb(0x42, 0x42, 0x42),
-            pressed: Color32::from_rgb(0x4D, 0x4D, 0x4D),
-            separator: Color32::from_rgb(0x48, 0x48, 0x48),
+            window: Color32::from_rgb(0x26, 0x2C, 0x37),
+            ribbon: Color32::from_rgb(0x2D, 0x33, 0x3E),
+            ribbon_border: Color32::from_rgb(0x41, 0x4A, 0x59),
+            text: Color32::from_rgb(0xE9, 0xED, 0xF3),
+            text_dim: Color32::from_rgb(0xB6, 0xC0, 0xCE),
+            text_disabled: Color32::from_rgb(0x6D, 0x77, 0x87),
+            accent: Color32::from_rgb(0x9C, 0xC0, 0xFF),
+            accent_dark: Color32::from_rgb(0x6C, 0x97, 0xEF),
+            accent_soft: Color32::from_rgb(0x2F, 0x42, 0x5E),
+            hover: Color32::from_rgb(0x37, 0x3F, 0x4C),
+            pressed: Color32::from_rgb(0x41, 0x4B, 0x5A),
+            separator: Color32::from_rgb(0x3D, 0x47, 0x54),
             grid_bg: Color32::WHITE,
-            desk: Color32::from_rgb(0x3A, 0x3A, 0x3A),
-            gridline: Color32::from_rgb(0xE1, 0xE1, 0xE1),
-            header_bg: Color32::from_rgb(0x30, 0x30, 0x30),
-            header_text: Color32::from_rgb(0xCC, 0xCC, 0xCC),
-            header_line: Color32::from_rgb(0x45, 0x45, 0x45),
-            header_sel_bg: Color32::from_rgb(0x45, 0x45, 0x45),
-            header_sel_text: Color32::from_rgb(0x5C, 0xC5, 0x87),
-            header_all_bg: Color32::from_rgb(0x2E, 0x55, 0x3E),
-            sel_fill: Color32::from_rgba_unmultiplied(0x10, 0x7C, 0x41, 0x24),
-            sel_border: Color32::from_rgb(0x10, 0x7C, 0x41),
-            input_bg: Color32::from_rgb(0x1F, 0x1F, 0x1F),
-            input_border: Color32::from_rgb(0x50, 0x50, 0x50),
-            tab_bar: Color32::from_rgb(0x29, 0x29, 0x29),
-            tab_active: Color32::from_rgb(0x3A, 0x3A, 0x3A),
-            status_bar: Color32::from_rgb(0x29, 0x29, 0x29),
+            desk: Color32::from_rgb(0x29, 0x2F, 0x39),
+            gridline: Color32::from_rgb(0xE3, 0xE8, 0xEF),
+            header_bg: Color32::from_rgb(0x2E, 0x35, 0x40),
+            header_text: Color32::from_rgb(0xC6, 0xCF, 0xDB),
+            header_line: Color32::from_rgb(0x44, 0x4E, 0x5D),
+            header_sel_bg: Color32::from_rgb(0x31, 0x44, 0x60),
+            header_sel_text: Color32::from_rgb(0x9C, 0xC0, 0xFF),
+            header_all_bg: Color32::from_rgb(0x3A, 0x4C, 0x6F),
+            sel_fill: Color32::from_rgba_unmultiplied(0x4F, 0x7F, 0xF0, 0x2A),
+            sel_border: Color32::from_rgb(0x4F, 0x7F, 0xF0),
+            input_bg: Color32::from_rgb(0x1F, 0x24, 0x2D),
+            input_border: Color32::from_rgb(0x4E, 0x59, 0x6A),
+            tab_bar: Color32::from_rgb(0x26, 0x2C, 0x37),
+            tab_active: Color32::from_rgb(0x31, 0x38, 0x44),
+            status_bar: Color32::from_rgb(0x26, 0x2C, 0x37),
             cell_text: Color32::BLACK,
-            menu_bg: Color32::from_rgb(0x30, 0x30, 0x30),
+            menu_bg: Color32::from_rgb(0x2D, 0x33, 0x3E),
             shadow: Color32::from_black_alpha(90),
-            danger: Color32::from_rgb(0xF1, 0x70, 0x5F),
+            danger: Color32::from_rgb(0xFF, 0x8A, 0x7A),
             error_check_green: Color32::from_rgb(0x4C, 0xC2, 0x6B),
             warning_fill: Color32::from_rgb(0xF2, 0xB7, 0x05),
             warning_ink: Color32::BLACK,
             notice_warn_bg: Color32::from_rgb(0x4A, 0x3F, 0x1E),
             notice_warn_border: Color32::from_rgb(0x7A, 0x67, 0x30),
-            notice_info_bg: Color32::from_rgb(0x24, 0x33, 0x44),
-            notice_info_border: Color32::from_rgb(0x3B, 0x55, 0x72),
+            notice_info_bg: Color32::from_rgb(0x24, 0x30, 0x3F),
+            notice_info_border: Color32::from_rgb(0x3C, 0x55, 0x73),
+            crosshair_band: Color32::from_rgb(0xF0, 0xF3, 0xF9),
+            crosshair_tick: Color32::from_rgb(0xA9, 0xBE, 0xE6),
         }
     }
 
@@ -219,6 +240,11 @@ impl Tokens {
             notice_warn_border: Color32::from_rgb(0xFF, 0xFF, 0x00),
             notice_info_bg: Color32::BLACK,
             notice_info_border: Color32::from_rgb(0x00, 0xFF, 0xFF),
+            crosshair_band: Color32::from_rgb(0xE4, 0xFF, 0xFF),
+            // G: high contrast's active header is yellow (#FFFF00 with the 12 % cyan tint to
+            // #E0FF1F); the old cyan tick was 1.1:1 there. Black reads 18.5:1 on the yellow
+            // header and 19.6:1 on the pure yellow selection fill, so the tick stays black.
+            crosshair_tick: Color32::BLACK,
         }
     }
 }
@@ -741,6 +767,11 @@ fn load_fallback(fonts: &mut FontDefinitions, han: HanOrder) -> Vec<String> {
                 // Complex scripts benefit from the unhinted outlines: a hinted CJK stroke at 12 pt
                 // is a one-pixel line with the curves snapped square.
                 fd.tweak.hinting = Some(false);
+                // A variable collection's default instance can be lighter than the regular weight
+                // the interface asks for: Fedora's NotoSansCJK-VF.ttc defaults to Thin (wght 100),
+                // which drew every Chinese label as a hairline beside regular Latin. A static face,
+                // or one already at regular or heavier, is left exactly as it is.
+                crate::fonts::pin_regular_weight(&mut fd);
                 fonts.font_data.insert(key.to_string(), Arc::new(fd));
                 keys.push(key.to_string());
                 loaded.push(path.clone());
@@ -773,6 +804,7 @@ fn fallback_faces(han: HanOrder) -> Vec<(&'static str, Vec<(String, u32)>)> {
         ("sys-devanagari", devanagari()),
         ("sys-symbols", symbols()),
         ("sys-symbols-2", symbols_more()),
+        ("sys-symbols-3", symbols_math()),
     ]
 }
 
@@ -1094,9 +1126,28 @@ fn symbols_more() -> Vec<(String, u32)> {
     v
 }
 
+/// A third symbol face for arrows the first two lack (↳ in Noto Sans Math, which ships in the
+/// same noto dirs as Symbols 2): the loader takes the first existing file per key, so Math
+/// needs its own key to be reached wherever Symbols 2 is installed ahead of it.
+fn symbols_math() -> Vec<(String, u32)> {
+    let mut v: Vec<(String, u32)> = Vec::new();
+    for d in [
+        "/usr/share/fonts/noto",
+        "/usr/share/fonts/truetype/noto",
+        "/usr/share/fonts/opentype/noto",
+        "/usr/share/fonts/google-noto-sans-math-fonts",
+        "/usr/share/fonts/google-noto",
+        "/usr/local/share/fonts/noto",
+        "/usr/share/fonts/chromeos/noto",
+    ] {
+        v.push((format!("{d}/NotoSansMath-Regular.ttf"), 0));
+    }
+    v
+}
+
 /// Whether any symbol fallback face is installed (tests skip their glyph checks without one).
 pub fn symbol_face_installed() -> bool {
-    symbols().iter().chain(symbols_more().iter()).any(|(p, _)| std::path::Path::new(p).exists())
+    symbols().iter().chain(symbols_more().iter()).chain(symbols_math().iter()).any(|(p, _)| std::path::Path::new(p).exists())
 }
 
 /// The default text weight on the 0–100 scale File ▸ Options ▸ Editing shows (see
@@ -1175,6 +1226,9 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
         v.selection.stroke = Stroke::new(1.0, t.accent);
         v.hyperlink_color = t.accent;
         v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, t.text);
+        // Every plain `ui.separator()` is the same cool hairline as the ribbon's own rules, so a
+        // boundary means the same thing on the tool surface and in a pane.
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, t.separator);
         v.widgets.inactive.fg_stroke = Stroke::new(1.0, t.text);
         v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
         v.widgets.hovered.weak_bg_fill = t.hover;
@@ -1418,7 +1472,8 @@ mod tests {
                 "sys-arabic",
                 "sys-devanagari",
                 "sys-symbols",
-                "sys-symbols-2"
+                "sys-symbols-2",
+                "sys-symbols-3"
             ]
         );
         assert_eq!(
@@ -1433,7 +1488,8 @@ mod tests {
                 "sys-arabic",
                 "sys-devanagari",
                 "sys-symbols",
-                "sys-symbols-2"
+                "sys-symbols-2",
+                "sys-symbols-3"
             ]
         );
         for l in Language::ALL {
@@ -1480,6 +1536,30 @@ mod tests {
             assert!(candidates.contains(&(path.to_string(), face)), "missing Fedora CJK candidate {path}, face {face}");
         }
         assert!(cjk_han_simplified().contains(&("/usr/share/fonts/wqy-microhei-fonts/wqy-microhei.ttc".into(), 0)));
+    }
+
+    /// Fedora's variable CJK collection defaults to its Thin instance (wght 100), so every Chinese
+    /// label drew as a hairline beside regular Latin. A variable fallback face lighter than regular
+    /// must load pinned to regular; a static face, and one already at or above regular, stay as they
+    /// are (a bold fallback must never be lightened).
+    #[test]
+    fn a_variable_fallback_lighter_than_regular_is_pinned_to_regular() {
+        let fonts = font_definitions_for_language(Language::Zh);
+        let wght = egui::epaint::text::Tag::new(b"wght");
+        for key in ["sys-cjk-han-zh", "sys-cjk-han-ja", "sys-cjk-hangul", "sys-thai", "sys-arabic", "sys-devanagari"] {
+            let Some(fd) = fonts.font_data.get(key) else { continue };
+            let Some(axis) = fd.variation_axes().into_iter().find(|a| a.tag == wght) else { continue };
+            if axis.default < 400.0 {
+                assert_eq!(
+                    fd.tweak.coords.as_ref(),
+                    &[(wght, 400.0)][..],
+                    "{key}: a {:.0}-weight default must draw at regular, not as a hairline",
+                    axis.default
+                );
+            } else {
+                assert!(fd.tweak.coords.as_ref().iter().all(|(tag, _)| *tag != wght), "{key}: a face at or above regular must not be re-weighted");
+            }
+        }
     }
 
     #[test]
@@ -1743,6 +1823,153 @@ mod tests {
             let style = ctx.style_of(theme);
             assert_eq!(style.animation_time, 0.0, "no widget or popup fading (dark: {dark})");
             assert_eq!(style.scroll_animation.points_per_second, f32::INFINITY, "no scroll easing (dark: {dark})");
+        }
+    }
+
+    /// The light chrome is the committed world: a white tool surface, a cool blue-gray backplate
+    /// under the title bar and the tab strip, deep cool ink, and one cobalt for position.
+    #[test]
+    fn light_chrome_is_a_white_tool_surface_on_a_cool_backplate() {
+        let t = Tokens::light();
+        // Paper: the tool surface, the menus, the fields and the active sheet tab are white.
+        assert_eq!(t.ribbon, Color32::WHITE, "the tool surface is white");
+        assert_eq!(t.menu_bg, Color32::WHITE, "menus are white paper");
+        assert_eq!(t.input_bg, Color32::WHITE, "fields are white paper");
+        assert_eq!(t.tab_active, Color32::WHITE, "the active sheet tab is white paper");
+        // The backplate under the title bar, the tab strip and the formula bar: light and cool.
+        assert!(u16::from(t.window.b()) >= u16::from(t.window.r()) + 8, "the backplate leans blue: {:?}", t.window);
+        assert!(luminance_of(t.window) > 0.7, "the backplate stays a light surface: {:.2}", luminance_of(t.window));
+        assert!(luminance_of(t.window) < luminance_of(t.ribbon), "and sits under the tool surface");
+        // Deep ink, not grey: a cool cast, and far from the paper.
+        assert!(luminance_of(t.text) < 0.05, "body ink is deep: {:.3}", luminance_of(t.text));
+        assert!(t.text.b() >= t.text.r(), "the ink leans cool");
+        // One cobalt for position.
+        assert_eq!(t.accent, Color32::from_rgb(0x23, 0x59, 0xC4), "the positioning cobalt");
+        assert!(t.accent.b() > t.accent.g() && t.accent.g() > t.accent.r(), "cobalt: blue leads, then green, then red");
+    }
+
+    /// A selection is a low-saturation blue wash, a hover is a lighter one and a press the deepest:
+    /// the pointer never outshouts the selection, and no two states share one fill.
+    #[test]
+    fn selection_is_a_soft_blue_wash_and_hover_stays_lighter() {
+        let t = Tokens::light();
+        assert!(luminance_of(t.accent_soft) > 0.6, "the selection wash is light: {:.2}", luminance_of(t.accent_soft));
+        assert!(t.accent_soft.b() > t.accent_soft.r(), "and blue");
+        let spread = f32::from(u16::from(t.accent_soft.b()) - u16::from(t.accent_soft.r())) / f32::from(t.accent_soft.b());
+        assert!(spread < 0.2, "the wash is low in saturation: {spread:.2}");
+        assert!(luminance_of(t.hover) > luminance_of(t.accent_soft), "hover is lighter than the selection");
+        assert!(luminance_of(t.pressed) < luminance_of(t.hover), "a press is deeper than a hover");
+        assert_ne!(t.hover, t.accent_soft, "a hovered row and the current row are two fills");
+        assert_ne!(t.hover, t.pressed, "a hovered row and a pressed control are two fills");
+        // The fill under a selected cell is a wash, so the cell's own ink still reads through it.
+        assert!(t.sel_fill.a() < 0x40, "the selection fill is a wash: alpha {}", t.sel_fill.a());
+        assert!(t.sel_fill.b() > t.sel_fill.r(), "the wash leans blue");
+    }
+
+    /// Body text, dim ink and the cobalt all clear 4.5:1 on every surface the chrome paints them on;
+    /// the header's own letters clear it on each header fill.
+    #[test]
+    fn body_ink_keeps_four_and_a_half_contrast_on_every_chrome_surface() {
+        const BODY: f32 = 4.5;
+        for (name, t) in [("light", Tokens::light()), ("dark", Tokens::dark())] {
+            let surfaces = [
+                ("window", t.window),
+                ("ribbon", t.ribbon),
+                ("hover", t.hover),
+                ("pressed", t.pressed),
+                ("tab_bar", t.tab_bar),
+                ("status_bar", t.status_bar),
+                ("menu_bg", t.menu_bg),
+                ("header_bg", t.header_bg),
+                ("input_bg", t.input_bg),
+                ("current-row fill", t.accent_soft),
+            ];
+            for (ink, c) in [("text", t.text), ("text_dim", t.text_dim), ("accent", t.accent)] {
+                for (surface, bg) in surfaces {
+                    let ratio = contrast_ratio(c, bg);
+                    assert!(ratio >= BODY, "{name}: {ink} on {surface} is {ratio:.2}:1");
+                }
+            }
+            // A header pairs its own ink with the fill it sits on.
+            for (pair, (ink, bg)) in [
+                ("header_text/header_bg", (t.header_text, t.header_bg)),
+                ("header_sel_text/header_sel_bg", (t.header_sel_text, t.header_sel_bg)),
+                ("header_sel_text/header_all_bg", (t.header_sel_text, t.header_all_bg)),
+            ] {
+                let ratio = contrast_ratio(ink, bg);
+                assert!(ratio >= BODY, "{name}: {pair} is {ratio:.2}:1");
+            }
+        }
+    }
+
+    /// Removing colour must not remove the state: the selection border reads on the page and on the
+    /// chrome, a focused field rings above 3:1, and the current-row fill separates from the paper.
+    #[test]
+    fn selection_and_focus_stay_visible_in_both_themes() {
+        const GRAPHIC: f32 = 3.0;
+        for (name, t) in [("light", Tokens::light()), ("dark", Tokens::dark())] {
+            for (surface, bg) in [("page", t.grid_bg), ("tool surface", t.ribbon), ("backplate", t.window)] {
+                let ratio = contrast_ratio(t.sel_border, bg);
+                assert!(ratio >= GRAPHIC, "{name}: the selection border on the {surface} is {ratio:.2}:1");
+            }
+            let ring = contrast_ratio(t.accent, t.input_bg);
+            assert!(ring >= GRAPHIC, "{name}: the focus ring is {ring:.2}:1");
+            let wash = contrast_ratio(t.accent_soft, t.ribbon);
+            assert!(wash >= 1.15, "{name}: the current-row fill is {wash:.2}:1");
+        }
+    }
+
+    /// The alignment line is one cobalt: the selection border, the selected header's letters and (in
+    /// the light theme) the same colour everywhere it points. The dark theme lifts it so it reads on
+    /// the dark chrome, and keeps it blue rather than mixing hues.
+    #[test]
+    fn the_positioning_line_is_one_cobalt_brighter_in_dark() {
+        let (light, dark) = (Tokens::light(), Tokens::dark());
+        assert_eq!(light.sel_border, light.accent, "the selection border is the positioning cobalt");
+        assert_eq!(light.header_sel_text, light.accent, "so are the selected header's letters");
+        assert_eq!(dark.header_sel_text, dark.accent, "the dark selected header keeps the cobalt");
+        assert!(luminance_of(dark.accent) > luminance_of(light.accent), "dark mode lifts the cobalt");
+        assert!(luminance_of(dark.sel_border) > luminance_of(light.sel_border), "and the selection border with it");
+        for (name, c) in [("light", light.sel_border), ("dark", dark.sel_border)] {
+            assert!(c.b() > c.g() && c.g() > c.r(), "{name}: the positioning line stays blue, not a mixture");
+        }
+        // A text selection inside a field wears the same cobalt, not egui's default outline.
+        let ctx = egui::Context::default();
+        apply(&ctx, false);
+        let ring = ctx.style_of(egui::Theme::Light).visuals.selection.stroke;
+        assert_eq!(ring, Stroke::new(1.0, light.accent), "the selection ring is the positioning cobalt");
+    }
+
+    /// The dark chrome is the same world lifted off black and cooled toward blue, with the page left
+    /// white so workbook content keeps its own colours.
+    #[test]
+    fn dark_chrome_is_lifted_above_black_and_cool() {
+        let t = Tokens::dark();
+        assert!(luminance_of(t.window) > 0.01, "the backplate is lifted off black");
+        assert!(u16::from(t.window.b()) >= u16::from(t.window.r()) + 6, "the dark backplate leans blue: {:?}", t.window);
+        assert!(u16::from(t.ribbon.b()) >= u16::from(t.ribbon.r()) + 6, "so does the tool surface: {:?}", t.ribbon);
+        assert!(luminance_of(t.ribbon) > luminance_of(t.window), "the tool surface sits above the backplate");
+        assert!(luminance_of(t.tab_active) > luminance_of(t.tab_bar), "the active tab is the lighter surface");
+        assert_eq!(t.cell_text, Color32::BLACK, "the sheet keeps its own black text");
+        assert_eq!(t.grid_bg, Color32::WHITE, "and its white page");
+    }
+
+    /// Boundaries stay legible: the hairline that closes the ribbon and separates bars reads on both
+    /// the white tool surface and the blue-gray backplate, in both themes.
+    #[test]
+    fn boundaries_are_visible_on_paper_and_on_the_backplate() {
+        for (name, t) in [("light", Tokens::light()), ("dark", Tokens::dark())] {
+            let paper = contrast_ratio(t.separator, t.ribbon);
+            let plate = contrast_ratio(t.separator, t.window);
+            assert!(paper >= 1.3, "{name}: the hairline on paper is {paper:.2}:1");
+            assert!(plate >= 1.2, "{name}: the hairline on the backplate is {plate:.2}:1");
+        }
+        // The shared hairline a plain `ui.separator()` draws is the same token, never egui's grey.
+        let ctx = egui::Context::default();
+        apply(&ctx, false);
+        for theme in [egui::Theme::Light, egui::Theme::Dark] {
+            let want = if theme == egui::Theme::Dark { Tokens::dark().separator } else { Tokens::light().separator };
+            assert_eq!(ctx.style_of(theme).visuals.widgets.noninteractive.bg_stroke.color, want, "the separator hairline in {theme:?}");
         }
     }
 }

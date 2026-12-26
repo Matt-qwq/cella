@@ -218,9 +218,10 @@ fn sample() -> Workbook {
             security_descriptor: None,
         },
     ];
-    s.hyperlinks.insert(at("A2"), Hyperlink { target: "https://example.com/?a=1&b=2".into(), tooltip: Some("go".into()), external: true });
-    s.hyperlinks.insert(at("A3"), Hyperlink { target: "'Data & Stuff'!B2".into(), tooltip: None, external: false });
-    s.hyperlinks.insert(at("A4"), Hyperlink { target: "mailto:me@example.com".into(), tooltip: None, external: true });
+    s.hyperlinks
+        .insert(at("A2"), Hyperlink { target: "https://example.com/?a=1&b=2".into(), tooltip: Some("go".into()), display: None, external: true });
+    s.hyperlinks.insert(at("A3"), Hyperlink { target: "'Data & Stuff'!B2".into(), tooltip: None, display: None, external: false });
+    s.hyperlinks.insert(at("A4"), Hyperlink { target: "mailto:me@example.com".into(), tooltip: None, display: None, external: true });
     s.comments.insert(
         at("B2"),
         Comment {
@@ -693,13 +694,11 @@ fn saved_package_bytes_are_stable() {
     use sha2::Digest as _;
     let bytes = write_xlsx(&sample()).unwrap();
     let digest: String = sha2::Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
-    // Re-pinned 2026-11-18, when the full suite was first run after the formula-shape rounds: a
-    // formula is printed from its interned shape now (SH2, 2026-11-17), which is seven bytes
-    // smaller over this workbook's sixty formulas and changes no value. Everything else in the
-    // package is byte-identical; diffing the parts against a stashed build showed only the
-    // worksheets' formula text.
-    assert_eq!(bytes.len(), 37178, "the package changed size");
-    assert_eq!(digest, "7da2832177604451e322768b1da06b1859b224d9c0f2f07d3e366d093657bbe9", "the package changed bytes");
+    // Re-pinned 2026-12-23: an internal hyperlink no longer gets an invented `display` attribute
+    // (the location written twice); a link with none writes none, which is three compressed
+    // bytes smaller over this workbook and changes no value. Everything else is byte-identical.
+    assert_eq!(bytes.len(), 37175, "the package changed size");
+    assert_eq!(digest, "bfbed76890eccb5a92576079ed94d1ea9d61701e71e1a39de1af888ed9f63a99", "the package changed bytes");
 }
 
 /// Every sheet is deflated as it is produced, which must not change a byte, drop a part or make

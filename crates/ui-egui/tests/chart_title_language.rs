@@ -54,7 +54,7 @@ fn one_series_is_still_titled_by_its_own_name() {
 fn the_insert_chart_dialog_previews_the_same_title() {
     // Two series in the selection, so the chart has no name of its own.
     let mut h = harness(Language::Zh);
-    h.state_mut().open_dialog("recommendedCharts", json!({}));
+    h.state_mut().open_dialog("insertChart", json!({"tab": "All Charts"}));
     h.run_steps(3);
     // The dialog draws the chart it would insert; its title is painted as text.
     let texts: Vec<String> = h

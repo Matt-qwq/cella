@@ -64,7 +64,7 @@ pub(super) fn hlink(c: &mut Cursor<'_, '_>) -> Result<Option<Link>, IoError> {
     if target.is_empty() {
         return Ok(None);
     }
-    Ok(Some(Link { ranges: vec![range], link: Hyperlink { target, tooltip: None, external } }))
+    Ok(Some(Link { ranges: vec![range], link: Hyperlink { target, tooltip: None, display: None, external } }))
 }
 
 /// `HLinkTooltip` (2.4.141): the tooltip of the hyperlink with the same range.

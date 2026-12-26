@@ -110,6 +110,17 @@ pub struct StyleBand {
     pub style: StyleId,
 }
 
+/// The saved result of one pure external reference cell, read from a file: its formula's
+/// canonical text (the fingerprint the fallback checks) and the value the file carried for
+/// the cell. Registered only at read time for pure direct external references; replacing
+/// the cell drops it (see `Sheet::external_caches`), so an edited-then-restored formula
+/// cannot resurrect it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExternalCellCache {
+    pub formula: String,
+    pub value: Value,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sheet {
     pub name: String,
@@ -169,6 +180,27 @@ pub struct Sheet {
     pub comments: BTreeMap<CellRef, Comment>,
     #[serde(with = "crate::cellmap")]
     pub hyperlinks: BTreeMap<CellRef, Hyperlink>,
+    /// Rich-text runs of individual cells (inline strings and formatted shared strings), keyed by
+    /// the cell itself — not by text, so two cells holding the same words with different segments
+    /// cannot bleed into each other. An entry lives only while the cell's text still equals the
+    /// concatenation of its runs: replacing the cell clears it (see `set_cell_reporting`), and
+    /// the writer re-checks before emitting, so an edited cell never resurrects old runs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rich_texts: BTreeMap<CellRef, Arc<[RichRun]>>,
+    /// Saved results of pure external references (`='[1]Sheet'!A1`) read from this sheet's own
+    /// cells: the fallback an external cell resolves from when the linked book's cached data
+    /// has no entry for it. Sparse like `rich_texts` — only sheets with external pure
+    /// references carry entries. Replacing the cell (edit, paste, clear) drops its entry, so
+    /// an edited formula never resurrects the file's old result; moving the cell through a
+    /// structural edit or a cut carries it. See `ExternalCellCache`.
+    #[serde(default, with = "crate::cellmap", skip_serializing_if = "BTreeMap::is_empty")]
+    pub external_caches: BTreeMap<CellRef, ExternalCellCache>,
+    /// A formula on this sheet mentions an external reference (marked by the XLSX reader
+    /// from the shapes it interned). Gates the reader's external-cache registration scan so
+    /// workbooks without external references never pay for it; not serialized (a JSON-loaded
+    /// workbook re-derives it from its external books).
+    #[serde(skip)]
+    pub has_external_refs: bool,
     pub charts: Vec<Chart>,
     /// Charts of kinds Cella cannot model (3-D, surface, pie of pie…), kept whole: their
     /// drawing frame and part are written back as they were. Not in JSON, not drawn, not
@@ -276,6 +308,9 @@ impl Sheet {
             autofilter: None,
             comments: BTreeMap::new(),
             hyperlinks: BTreeMap::new(),
+            rich_texts: BTreeMap::new(),
+            external_caches: BTreeMap::new(),
+            has_external_refs: false,
             charts: vec![],
             kept_charts: vec![],
             images: vec![],
@@ -575,6 +610,12 @@ impl Sheet {
             return false;
         }
         self.cell_pictures.remove(&c);
+        // Replacing a cell's content drops its rich-text runs with it: a later edit (even typing
+        // the same words back) must not resurrect the file's old segments. The external
+        // reference cache drops with it for the same reason; style-only edits do not come
+        // through here (`set_style`), so restyling keeps the saved external result.
+        self.rich_texts.remove(&c);
+        self.external_caches.remove(&c);
         self.cells.set(c, cell)
     }
     /// Stores a whole row of cells at once (what a file reader does); see [`CellStore::set_row`].
@@ -587,11 +628,15 @@ impl Sheet {
     }
     pub fn remove_cell(&mut self, c: CellRef) -> Option<Cell> {
         self.cell_pictures.remove(&c);
+        self.rich_texts.remove(&c);
+        self.external_caches.remove(&c);
         self.cells.remove(c)
     }
     /// Removes content in a range; returns scalar cells, with pictures removed from the side map.
     pub fn take_cells(&mut self, range: RangeRef) -> Vec<(CellRef, Cell)> {
         self.cell_pictures.retain(|c, _| !range.contains(*c));
+        self.rich_texts.retain(|c, _| !range.contains(*c));
+        self.external_caches.retain(|c, _| !range.contains(*c));
         self.cells.take_range(range)
     }
     /// Pictures retain a scalar fallback for calculation and unsupported consumers.
@@ -601,6 +646,7 @@ impl Sheet {
             return;
         }
         let style = self.style_id(c);
+        self.external_caches.remove(&c);
         self.cells.set(c, Cell { value: Value::Error(cella_core::CellError::Value), formula: None, style });
         self.cell_pictures.insert(c, picture);
     }

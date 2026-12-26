@@ -343,6 +343,84 @@ fn alt_combinations_outside_a_sequence_still_cancel_keytips() {
 }
 
 #[test]
+fn alt_held_shows_tips_immediately_and_latches_on_release() {
+    // Holding Alt raises the tips on the press itself (they used to appear only on release,
+    // so a held Alt showed nothing and the tap flashed past), and they stay up across frames
+    // for as long as Alt is held. Letting go latches them; a second bare tap hides them.
+    for os in [OperatingSystem::Windows, OperatingSystem::Nix] {
+        let mut h = harness_on(blank(), os);
+        alt_down(&mut h, Key::AltLeft);
+        assert_eq!(h.state().keytips.prefix(), Some(""), "{os:?}: the press itself raises the root tips");
+        events(&mut h, []);
+        assert_eq!(h.state().keytips.prefix(), Some(""), "{os:?}: tips stay up while Alt is held");
+        alt_up(&mut h, Key::AltLeft);
+        assert_eq!(h.state().keytips.prefix(), Some(""), "{os:?}: releasing a bare hold latches the tips");
+        alt_down(&mut h, Key::AltLeft);
+        assert_eq!(h.state().keytips.prefix(), Some(""), "{os:?}: a second hold keeps the latched tips up");
+        alt_up(&mut h, Key::AltLeft);
+        assert_eq!(h.state().keytips.prefix(), None, "{os:?}: the second tap hides the tips on release");
+
+        // A letter typed with Alt still held navigates from the raised root, before release.
+        alt_down(&mut h, Key::AltLeft);
+        alt_letter(&mut h, Key::H);
+        assert_eq!(h.state().keytips.prefix(), Some("H"), "{os:?}: Alt+H while held opens Home");
+        alt_up(&mut h, Key::AltLeft);
+        assert_eq!(h.state().keytips.prefix(), Some("H"), "{os:?}: releasing Alt keeps the deeper level");
+        key(&mut h, Key::Escape);
+        assert_eq!(h.state().keytips.prefix(), Some(""), "{os:?}: Escape pops one level");
+        key(&mut h, Key::Escape);
+        assert_eq!(h.state().keytips.prefix(), None, "{os:?}: Escape at the root closes the tips");
+    }
+}
+
+#[test]
+fn alt_hold_cancelled_by_shift_escape_or_focus_loss_stays_down() {
+    // Shift during the hold takes the just-raised tips back down, and releasing Alt must not
+    // bring them back (the old arm-on-release toggle resurrected them).
+    let mut h = harness_on(blank(), OperatingSystem::Windows);
+    alt_down(&mut h, Key::AltLeft);
+    assert_eq!(h.state().keytips.prefix(), Some(""));
+    events(&mut h, [Event::ModifiersChanged(Modifiers::ALT | Modifiers::SHIFT), key_event(Key::ShiftLeft, true, Modifiers::ALT | Modifiers::SHIFT)]);
+    assert_eq!(h.state().keytips.prefix(), None, "Shift during the hold cancels the raise");
+    alt_up(&mut h, Key::AltLeft);
+    assert_eq!(h.state().keytips.prefix(), None, "release after the cancel stays down");
+
+    // Escape while Alt is still held closes the tips for good.
+    let mut h = harness_on(blank(), OperatingSystem::Windows);
+    alt_down(&mut h, Key::AltLeft);
+    key(&mut h, Key::Escape);
+    assert_eq!(h.state().keytips.prefix(), None, "Escape during the hold closes the tips");
+    alt_up(&mut h, Key::AltLeft);
+    assert_eq!(h.state().keytips.prefix(), None, "release after Escape stays down");
+
+    // Losing window focus during the hold cancels, with no resurrection on release.
+    let mut h = harness_on(blank(), OperatingSystem::Windows);
+    alt_down(&mut h, Key::AltLeft);
+    assert_eq!(h.state().keytips.prefix(), Some(""));
+    events(&mut h, [Event::WindowFocused(false)]);
+    assert_eq!(h.state().keytips.prefix(), None, "focus loss cancels the tips");
+    alt_up(&mut h, Key::AltLeft);
+    assert_eq!(h.state().keytips.prefix(), None, "release after focus loss stays down");
+}
+
+#[test]
+fn alt_tap_inside_an_editor_never_touches_the_text() {
+    // While a cell edit owns the keyboard, Alt raises nothing and swallows nothing: the text
+    // and the following typing are the editor's alone.
+    let mut h = harness_on(blank(), OperatingSystem::Windows);
+    events(&mut h, [Event::Text("hello".into())]);
+    assert_eq!(h.state().editor.as_ref().unwrap().text, "hello");
+    alt_down(&mut h, Key::AltLeft);
+    assert_eq!(h.state().keytips.prefix(), None, "no tips over an editor");
+    alt_up(&mut h, Key::AltLeft);
+    assert_eq!(h.state().keytips.prefix(), None);
+    assert_eq!(h.state().editor.as_ref().unwrap().text, "hello", "the Alt tap typed nothing");
+    events(&mut h, [Event::Text("!".into())]);
+    key(&mut h, Key::Enter);
+    assert_eq!(value(&h, "A1"), Value::from("hello!"), "typing after the tap still edits");
+}
+
+#[test]
 fn held_keys_do_not_toggle_twice_or_leak_repeated_letters() {
     let mut h = harness(blank());
     // egui derives repeats from held-key state, so send presses across frames before release.
@@ -505,7 +583,7 @@ fn vertical_alignment_keytips_run_their_commands() {
 fn pending_sequences_are_silent_no_ops() {
     let mut h = harness(blank());
     let journal = h.state().session.journal.len();
-    sequence(&mut h, &[Key::N, Key::J], false); // NJ -> insert.object (missing)
+    sequence(&mut h, &[Key::R, Key::G], false); // RG -> review.showChanges (still pending)
     assert!(h.state().dialog.is_none(), "no dialog for a pending sequence");
     assert!(h.state().message.is_none(), "no message box for a pending sequence");
     assert!(h.state().toast.is_none(), "no toast for a pending sequence");
@@ -536,7 +614,7 @@ fn pending_sequences_go_live_when_the_command_lands() {
     let shapes = &h.state().session.active().expect("a document").wb.active().expect("a sheet").shapes;
     assert_eq!(shapes.len(), 1, "NW inserts a WordArt now that the command exists");
     assert_eq!(shapes[0].kind, cella_engine::model::ShapeKind::WordArt);
-    // And a sequence that is still reserved stays a silent no-op (NJ -> insert.object).
+    // And a sequence with no entry stays a silent no-op (NJ -> insert.object, scoped out).
     let mut h = harness(blank());
     sequence(&mut h, &[Key::N, Key::J], false);
     assert!(h.state().session.active().expect("a document").wb.active().expect("a sheet").shapes.is_empty());

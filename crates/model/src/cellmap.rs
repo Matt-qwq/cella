@@ -27,6 +27,26 @@ mod tests {
     use cella_core::CellRef;
 
     #[test]
+    fn external_caches_survive_json_without_target() {
+        use crate::{ExternalBook, ExternalCellCache, ExternalSheet, Workbook};
+        use cella_core::Value;
+        let mut wb = Workbook::new();
+        wb.external_books.push(ExternalBook {
+            target: "file:///C:/never/opened/Book2.xlsx".into(),
+            sheets: vec![ExternalSheet { name: "SrcSheet".into(), cells: vec![(CellRef::new(1, 1), Value::Number(42.0))] }],
+        });
+        let sheet = std::sync::Arc::make_mut(&mut wb.sheets[0]);
+        sheet.external_caches.insert(CellRef::new(0, 0), ExternalCellCache { formula: "'[1]SrcSheet'!$B$2".into(), value: Value::Number(42.0) });
+        let json = serde_json::to_string(&wb).expect("serialize");
+        assert!(!json.contains("never/opened"), "the external target must not be serialized: {json}");
+        let back: Workbook = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back.external_books.len(), 1);
+        assert_eq!(back.external_books[0].target, "", "the target is not carried by JSON");
+        assert_eq!(back.external_books[0].sheets, wb.external_books[0].sheets);
+        assert_eq!(back.sheets[0].external_caches, wb.sheets[0].external_caches);
+    }
+
+    #[test]
     fn comments_and_hyperlinks_survive_json() {
         let mut s = Sheet::new("S");
         let a1 = CellRef::new(0, 0);
@@ -44,7 +64,7 @@ mod tests {
                 note_box: None,
             },
         );
-        s.hyperlinks.insert(c3, Hyperlink { target: "Sheet1!A1".into(), tooltip: Some("jump".into()), external: false });
+        s.hyperlinks.insert(c3, Hyperlink { target: "Sheet1!A1".into(), tooltip: Some("jump".into()), display: None, external: false });
         let json = serde_json::to_string(&s).expect("serialize");
         let back: Sheet = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back.comments, s.comments);

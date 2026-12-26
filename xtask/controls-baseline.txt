@@ -62,6 +62,7 @@ crates/ui-egui/src/ribbon.rs:148	button
 crates/ui-egui/src/ribbon.rs:165	button
 crates/ui-egui/src/ribbon.rs:171	button
 crates/ui-egui/src/ribbon.rs:445	button
+crates/ui-egui/src/ribbon.rs:831	popup
 crates/ui-egui/src/ribbon/controls.rs:205	separator
 crates/ui-egui/src/ribbon/insert.rs:94	button
 crates/ui-egui/src/tabs.rs:615	button

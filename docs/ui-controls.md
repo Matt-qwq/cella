@@ -1,5 +1,7 @@
 # UI controls
 
+> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-26 · **Change:** 12-26: the SQL query window's multi-line editor is recorded under **Not yet covered** below. 12-18: the short-window temporary ribbon band is recorded as the one deliberate raw `egui::Area` exception on the ribbon: its `Order::Middle` layer hosts the shared `ribbon_band`, so ribbon menus stay above it and take Escape first, and the controls do not fork.
+
 This page catalogues the controls Cella draws in its own chrome and the shared function each one
 calls. It exists because two rounds of UI polish moved menus, dialog buttons and ribbon cells into
 hand-drawn functions, and nothing stopped the next caller from drawing a second visual family
@@ -15,26 +17,40 @@ surfaces, ratchets against `xtask/controls-baseline.txt`, and `cargo xtask ci` r
 **When to use it.** Anything that behaves like a menu row: the grid's cell, header, object and fill
 context menus, the ribbon's dropdowns, the sheet-tab menu, the status bar's figures chooser and a
 dialog's list popup. A row is a label, an optional keyboard letter at the right edge, hover and
-disabled inks, and optionally a tick column or a submenu arrow.
+disabled inks, and optionally a tick column, a submenu arrow, or the cell context menu's leading
+icon and real keyboard-shortcut columns.
 
 **Call.** `crate::widgets::menu_row`, `menu_list`, `menu_list_with`, `menu_submenu` and
 `menu_separator`, all `pub` in [`widgets.rs`](../crates/ui-egui/src/widgets.rs). Rows are data:
 build `MenuRow::new(label, key)` or `MenuRow::checked(label, key, on)` and hand the slice to
 `menu_list`; a row whose label is `"-"` becomes `menu_separator`. `key` is the English label the
 mnemonic comes from, so a translated label keeps the Latin key. Use `menu_list_with` only when the
-host needs each response as it is drawn (the ribbon paints keytip badges there).
+host needs each response as it is drawn (the ribbon paints keytip badges there). The cell context
+menu draws its icon and real-shortcut columns through `menu_row_with_columns`,
+`menu_row_with_columns_fitted`, `menu_width_with_columns`, `menu_label_width`,
+`menu_shortcut_text_width` and `menu_shortcut_column_width` (all `pub` in `widgets.rs`);
+`menu_row` and `menu_list` keep the geometry of menus without those columns. A shortcut is the
+platform's real binding, and the reserved column stays empty for a row with none.
 
 **The numbers.** `MENU_ROW_HEIGHT` is every row's height, `MENU_TEXT_INSET` is where the label
 starts, `MENU_LETTER_RIGHT` is where the letter's right edge sits from the row's right edge, and
 `MENU_LETTER_ROOM` is the air `menu_width` adds after the widest label so a letter can never be
-pushed off its column. `menu_width` is the one width every row of a menu shares. `MENU_ARROW_RIGHT`
-and `MENU_CHECK_ROOM` are private to the module: a caller that needs the arrow or tick column gets
-it from `menu_submenu` or `MenuRow::checked`, not by adding an inset of its own.
+pushed off its column. `menu_width` is the one width every row of a menu shares. The cell menu adds
+a leading icon column of `MENU_ICON_ROOM` and a real-shortcut column left of the letter:
+`MENU_SHORTCUT_RIGHT` is where the shortcut's right edge sits, and `MENU_SHORTCUT_COLUMN` is the
+width it reserves. In a narrow window that shortcut column gives way first, down to the widest
+binding, and only then is the label elided; the letter column never moves.
+`menu_width_with_columns` is the shared width when those columns are present, and menus without them
+keep `menu_width`. `MENU_SHORTCUT_GAP`, `MENU_ARROW_RIGHT` and `MENU_CHECK_ROOM` are private to
+the module: a caller that needs the arrow or tick column gets it from `menu_submenu` or
+`MenuRow::checked`, not by adding an inset of its own.
 
 **What not to do.** Do not draw a row with `ui.button`, `egui::Button::new` or
 `egui::Button::selectable`. Do not size rows to their own labels, use `ui.separator()` in a menu,
 place the letter by eye, or re-derive hover/disabled inks: the shared row owns `Tokens::hover`,
-`Tokens::text`, `Tokens::text_dim` and `Tokens::text_disabled` for all of it.
+`Tokens::text`, `Tokens::text_dim` and `Tokens::text_disabled` for all of it. Do not put a real
+shortcut in the mnemonic-letter column or let that column give way before the shortcut column; the
+shortcut is a real binding in its own column and the letter keeps its place.
 
 ## Value lists (`list_row`)
 
@@ -97,6 +113,23 @@ primary buttons in one row, hand-place the row instead of using `button_row` (it
 right alignment and order), or fade a disabled button with `disabled_alpha` (the shared button
 keeps full-strength ink).
 
+**Compact row actions.** `text_button_compact(ui, label, primary, enabled)` and
+`danger_button_compact(ui, label, enabled)` are the shared button family at a row's height:
+`CONTROL_H` (22 px) tall, the label sets the width, and fill, outline, disabled ink and accessible
+name come from the same body. Use `text_button_compact` for a pane row that cannot spend the 72×28
+dialog footprint on each action (Resolve/Reopen, Send); its `primary` flag is the same accent fill
+as a dialog's OK, so `primary = true` is a filled compact primary and `primary = false` is the
+ghost. Use `danger_button_compact` for a destructive row action, whose enabled ink is
+`Tokens::danger`: it takes no primary flag and keeps the outlined ghost shape. Delete in the
+Comments pane is the reference caller. Disabled, a danger button is the family's ordinary dim
+button, not a red-disabled one. A dialog's OK/Cancel stays `text_button` / `dialog_button`,
+and a pane's danger action is never made the primary.
+
+**What not to do.** Do not draw a destructive row action as a filled primary, use `ui.button`, or
+reuse the danger tone in a dialog footer: call `danger_button_compact` and let the tokens own the
+ink. Danger is text ink, so the row must sit on the pane's token surface (`Tokens::ribbon`), not a
+literal white card. The contrast is checked against that surface.
+
 ## Ribbon cells
 
 **When to use it.** Every control in a ribbon band: an icon-only cell, an icon with its verb, a
@@ -148,8 +181,9 @@ format), a dialog form's text or password field.
 
 **Call.** `crate::widgets::text_field(ui, id, label, &mut text, width, password)` draws the frame,
 hosts a frameless `TextEdit` inside it, tints the whole box on hover, rings it in the accent on
-focus and publishes `label` as the field's accessible name. The ribbon's own fields go through
-`ribbon::band::field_frame` (with `paint_field` and `field_caret` inside the module) and
+focus and puts `label` (a trailing colon trimmed) on the real `TextEdit` node as the accessible
+name. The hover wrapper only extends the pointer hit area and publishes no second input node.
+The ribbon's own fields go through `ribbon::band::field_frame` (with `paint_field` and `field_caret` inside the module) and
 `Cell::field(label, width, cmd)` for the cell, because a band cell is painted into the band rather
 than laid out by egui. Dialog forms reach `text_field` through `dialogs::show::form_fields(ui, &mut
 Dialog)`, driven by `dialogs::Field::Text`, `Password`, `Number`, `Choice`, `Check` or `Note`, plus
@@ -157,17 +191,26 @@ Dialog)`, driven by `dialogs::Field::Text`, `Password`, `Number`, `Choice`, `Che
 ([`dialogs/show.rs`](../crates/ui-egui/src/dialogs/show.rs)). `Field` lives in
 [`dialogs.rs`](../crates/ui-egui/src/dialogs.rs).
 
+**File ▸ Info properties.** The six document-property fields on the Info page — Title, Subject,
+Author, Company, Keywords, Description — call `text_field`, each with its own property label as the
+accessible name. The label column beside it is separate text and the field is the real input; do not
+name the row or the label. The value column is measured from the page width, and the field is
+`value_w.min(360.0)` wide (at least 80 px); the label and the value wrap at 640 px while the field
+keeps `CONTROL_H`. The page is drawn by `backstage.rs::info`.
+
 **The numbers.** `widgets::CONTROL_H` is the one control height and the band's `CONTROL_H` *is* it;
-`FIELD_TEXT_INSET` puts a band's value in from the frame and `FIELD_CARET_INSET` centres its
-chevron. A dialog's field is 320 px wide, or 64 px for a number. The form's rhythm (4 px label to
+the named `TextInput` node is the field itself and stays that tall. `FIELD_TEXT_INSET` puts a band's
+value in from the frame and `FIELD_CARET_INSET` centres its chevron. A dialog's field is 320 px wide, or 64 px for a number. The form's rhythm (4 px label to
 field, 10 px field to next label) is a literal in `form_fields`. A `Field::Number` is a `DragValue`
 (spin button), not a text field; a multi-line `text` field keeps egui's own four-row box.
 
 **What not to do.** Do not add a bare `egui::TextEdit` to a form body: a `Field::Text` or
 `Field::Password` already draws the shared box, and a raw one is 2 px taller with egui's outline
 instead of the app's. Do not draw a field frame at another height, put a caret by eye instead of
-`field_caret`, or name a field with a label node alone — the label beside a field is a separate
-node, so the field itself carries the name (`egui_kittest` fails a test that leaves it unnamed).
+`field_caret`, or name a field with a label node or the hover wrapper alone — the label beside a
+field is a separate node, and naming the wrapper leaves the real input unnamed and gives assistive
+technology two input nodes for one field (`egui_kittest` fails a test that leaves the input
+unnamed).
 
 ## Task panes
 
@@ -176,7 +219,8 @@ Format Chart, PivotTable Fields.
 
 **Call.** `panes::show` owns the panel, its title, the close button (`icon_button` with
 `Icon::Close`) and the scroll area; each pane is a `fn(app, ui)` under it. A pane's rows are
-`list_row`; its actions are `widgets::text_button`; its small icon actions (bring forward, send
+`list_row`; its actions are `widgets::text_button`, `text_button_compact` or the destructive
+`danger_button_compact`; its small icon actions (bring forward, send
 backward, delete, expand) are `widgets::icon_button` with `Icon::ChevronUp`, `Icon::Chevron` or
 `Icon::Close` — never `"▲"`, `"▼"`, `"✕"` or `"▸"`. A pane's headings are `ui.strong` or the shared
 dim note; the rule under the title is the panel's own `ui.separator`.
@@ -185,6 +229,11 @@ dim note; the rule under the title is the panel's own `ui.separator`.
 lists its fields as rows — the label at the left, `Icon::Chevron` at the right — whose menu is
 `widgets::menu_list`, so a pivot field's menu has the same rows, letters and separators as the
 cell's menu.
+
+**Comments.** The comment's actions use those shared buttons: Delete is `danger_button_compact`,
+Resolve/Reopen and Send are `text_button_compact`, and the reply is `text_field` named Reply…. The
+item sits on the pane's own `Tokens::ribbon` fill, which is the surface the danger ink is checked
+against.
 
 **What not to do.** Do not draw a pane row with `ui.selectable_label` (it fills the accent and reads
 as a pressed button), a Unicode glyph as a button's icon, or `ui.button` for an action that belongs
@@ -215,8 +264,8 @@ presets, and anything else that shows a picture of what it applies.
 ## Colours and type
 
 - **Colours** come from `theme::Tokens` (`Tokens::get(ctx)`), never a literal `Color32` in chrome:
-  `text`, `text_dim`, `text_disabled`, `accent`, `accent_soft`, `hover`, `pressed`, `separator`,
-  `input_border`, `window`, `menu_bg`. A literal colour in chrome is a bug, with two deliberate
+  `text`, `text_dim`, `text_disabled`, `accent`, `accent_soft`, `danger`, `hover`, `pressed`,
+  `separator`, `input_border`, `window`, `menu_bg`. A literal colour in chrome is a bug, with two deliberate
   exceptions in the shared code: the ink on an accent-filled dialog button in `dialog_button`
   (`Color32::BLACK`/`WHITE` chosen from `Tokens::dark`, because the accent's contrast flips with
   the theme), and `Color32::TRANSPARENT`/`PLACEHOLDER` used as a fill sentinel and a measure-only
@@ -233,6 +282,18 @@ presets, and anything else that shows a picture of what it applies.
   `GRAPHIC` (3.0:1, WCAG's graphical-object minimum) inside
   `theme::tests::every_chrome_ink_reads_on_every_chrome_surface` in
   [`theme.rs`](../crates/ui-egui/src/theme.rs); it is a test-local constant, not a runtime one.
+
+## Floating action bars
+
+**When to use it.** A small floating bar pinned at a caller-chosen point (constrained inside the
+window, above the sheet) that hosts shared controls and must report its rect the same frame so the
+caller can keep presses on it out of the surface below.
+
+**Call.** `crate::widgets::floating_action_bar(ctx, id, at, contents)` — `id` is the caller's
+`egui::Id`, `at` its fixed position, `contents` draws inside the shared `Tokens` frame
+(Tooltip layer, constrained, interactable); the returned `Rect` is this frame's bar rect.
+The Data Validation range picker (`list_pick`) is the current caller; the short-window ribbon
+band below still draws its own `Order::Middle` Area until it migrates.
 
 ## Not yet covered
 
@@ -256,3 +317,14 @@ presets, and anything else that shows a picture of what it applies.
 - `egui::Popup::menu` and `egui::containers::menu::SubMenu` are the correct popup hosts and are not
   findings; only `egui::Window::new` / `egui::Area::new` outside the three host files
   (`dialogs/show.rs`, `grid.rs`, `widgets.rs`) are.
+- The short-window temporary ribbon band in `ribbon.rs` is the one deliberate raw `egui::Area`
+  exception on the ribbon, kept in the baseline. It hosts the shared `ribbon_band` in an
+  `Order::Middle` layer instead of forking the controls: that order keeps ribbon menus above the
+  band and lets an open menu take Escape before the band, while the verified floating layout and
+  click surface stay unchanged. The row can be dropped once a shared floating-layer host replaces
+  the raw Area.
+- The SQL query window (a large separate window since 12-26) edits the query in its own
+  multi-line editor, not the shared single-line `widgets::text_field`; it falls under the
+  multi-line-field bullet above rather than the form-field catalogue, and the gate does not
+  scan it — whether it joins the baseline is still to be settled, so it is neither a pass
+  nor a finding today.

@@ -11,7 +11,7 @@ pub mod parser;
 pub mod printer;
 pub mod shape;
 
-pub use ast::{Anchor, BinOp, Expr, RefKind, Reference, SheetSel, StructItem, StructRef, TrimMode, UnOp};
+pub use ast::{Anchor, BinOp, Expr, RefKind, Reference, SheetSel, StructItem, StructRef, TrimMode, UnOp, has_external_ref, pure_ref};
 pub use input::{FormulaLocale, parse_input, print_input};
 pub use parser::{MAX_FORMULA_LEN, ParseError, normalize_function_name, parse, parse_closing_parens, parse_name};
 pub use printer::{print, print_at, print_r1c1, quote_sheet};

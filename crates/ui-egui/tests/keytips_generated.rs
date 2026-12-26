@@ -1371,16 +1371,6 @@ fn keytip_ni2_() {
 }
 
 #[test]
-fn keytip_nj_() {
-    let mut h = harness(blank());
-    sequence(&mut h, "NJ", false);
-    assert!(h.state().dialog.is_none(), "NJ must not open a dialog");
-    assert!(h.state().message.is_none(), "NJ must not open a message box");
-    assert!(h.state().toast.is_none(), "NJ must not raise a toast");
-    assert!(h.state().session.journal.is_empty(), "NJ must not journal");
-}
-
-#[test]
 fn keytip_nm1t_() {
     let mut h = harness(blank());
     sequence(&mut h, "NM1T", false);
@@ -1453,34 +1443,11 @@ fn keytip_nq_() {
 }
 
 #[test]
-fn keytip_nr_() {
-    let mut h = harness(blank());
-    // The dialog previews chart types for the selected data, so the sheet needs some.
-    h.state_mut()
-        .session
-        .execute("range.setValues", serde_json::json!({"range": "A1", "values": [["Fruit", "Sales"], ["Apples", 5], ["Pears", 3]]}))
-        .unwrap();
-    h.state_mut().session.execute("selection.set", serde_json::json!({"range": "A1:B3"})).unwrap();
-    sequence(&mut h, "NR", false);
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("recommendedCharts"), "NR must open the recommendedCharts dialog");
-}
-
-#[test]
 fn keytip_nsa_() {
     let mut h = harness(blank());
     sequence(&mut h, "NSA", false);
     assert!(h.state().message.is_none() && h.state().toast.is_none(), "NSA must route to its control without an error box");
     assert_eq!(h.state().keytips.prefix(), None);
-}
-
-#[test]
-fn keytip_nsc_() {
-    let mut h = harness(blank());
-    sequence(&mut h, "NSC", false);
-    assert!(h.state().dialog.is_none(), "NSC must not open a dialog");
-    assert!(h.state().message.is_none(), "NSC must not open a message box");
-    assert!(h.state().toast.is_none(), "NSC must not raise a toast");
-    assert!(h.state().session.journal.is_empty(), "NSC must not journal");
 }
 
 #[test]
@@ -1502,16 +1469,6 @@ fn keytip_nsh_() {
     let mut h = harness(blank());
     sequence(&mut h, "NSH", false);
     assert!(h.state().session.journal.iter().any(|(id, _)| id == "insert.shape"), "NSH must journal insert.shape");
-}
-
-#[test]
-fn keytip_nsp_() {
-    let mut h = harness(blank());
-    sequence(&mut h, "NSP", false);
-    assert!(
-        h.state().message.is_some() || h.state().toast.is_some(),
-        "NSP must invoke insert.recommendedPivotTables and surface its missing-params error"
-    );
 }
 
 #[test]
@@ -2109,16 +2066,6 @@ fn keytip_afc_() {
 }
 
 #[test]
-fn keytip_afe_() {
-    let mut h = harness(blank());
-    sequence(&mut h, "AFE", false);
-    assert!(h.state().dialog.is_none(), "AFE must not open a dialog");
-    assert!(h.state().message.is_none(), "AFE must not open a message box");
-    assert!(h.state().toast.is_none(), "AFE must not raise a toast");
-    assert!(h.state().session.journal.is_empty(), "AFE must not journal");
-}
-
-#[test]
 fn keytip_aff_() {
     let mut h = harness(blank());
     sequence(&mut h, "AFF", false);
@@ -2555,16 +2502,6 @@ fn keytip_rg_() {
 }
 
 #[test]
-fn keytip_rl_() {
-    let mut h = harness(blank());
-    sequence(&mut h, "RL", false);
-    assert!(h.state().dialog.is_none(), "RL must not open a dialog");
-    assert!(h.state().message.is_none(), "RL must not open a message box");
-    assert!(h.state().toast.is_none(), "RL must not raise a toast");
-    assert!(h.state().session.journal.is_empty(), "RL must not journal");
-}
-
-#[test]
 fn keytip_rn_() {
     let mut h = harness(blank());
     sequence(&mut h, "RN", false);
@@ -2611,16 +2548,6 @@ fn keytip_rpw_() {
     let mut h = harness(blank());
     sequence(&mut h, "RPW", false);
     assert!(h.state().session.journal.iter().any(|(id, _)| id == "review.protectWorkbook"), "RPW must journal review.protectWorkbook");
-}
-
-#[test]
-fn keytip_rrs_() {
-    let mut h = harness(blank());
-    sequence(&mut h, "RRS", false);
-    assert!(h.state().dialog.is_none(), "RRS must not open a dialog");
-    assert!(h.state().message.is_none(), "RRS must not open a message box");
-    assert!(h.state().toast.is_none(), "RRS must not raise a toast");
-    assert!(h.state().session.journal.is_empty(), "RRS must not journal");
 }
 
 #[test]
@@ -2677,6 +2604,14 @@ fn keytip_wa_() {
     let mut h = harness(blank());
     sequence(&mut h, "WA", false);
     assert!(h.state().session.journal.iter().any(|(id, _)| id == "view.arrangeAll"), "WA must journal view.arrangeAll");
+}
+
+#[test]
+fn keytip_wb_() {
+    let mut h = harness(blank());
+    sequence(&mut h, "WB", false);
+    assert!(h.state().message.is_none() && h.state().toast.is_none(), "WB must route to its control without an error box");
+    assert_eq!(h.state().keytips.prefix(), None);
 }
 
 #[test]
@@ -2963,13 +2898,6 @@ fn keytip_jts_() {
 }
 
 #[test]
-fn keytip_jis_() {
-    let mut h = harness(blank());
-    sequence(&mut h, "JIS", false);
-    assert!(h.state().message.is_some() || h.state().toast.is_some(), "JIS must invoke draw.inkToShape and surface its missing-params error");
-}
-
-#[test]
 fn keytip_jie_() {
     let mut h = harness(blank());
     sequence(&mut h, "JIE", false);
@@ -3063,7 +2991,7 @@ fn keytip_jtg_() {
 fn keytip_jtd_() {
     let mut h = harness(blank());
     sequence(&mut h, "JTD", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "data.removeDuplicates"), "JTD must journal data.removeDuplicates");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("removeDuplicates"), "JTD must open the removeDuplicates dialog");
 }
 
 #[test]
@@ -3141,7 +3069,7 @@ fn keytip_q_() {
 
 #[test]
 fn generated_test_count_matches_the_table() {
-    const EXPECTED: usize = 418;
+    const EXPECTED: usize = 411;
     assert_eq!(cella_ui_egui::keytips::keytip_table::SEQUENCES.len(), EXPECTED);
 }
 

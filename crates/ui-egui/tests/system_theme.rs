@@ -3,7 +3,7 @@
 use cella_engine::Session;
 use cella_ui_egui::{SheetApp, UiState, control, theme::Tokens};
 use egui::{Theme, ThemePreference};
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use serde_json::{Value, json};
 
 fn harness(ui: UiState) -> egui_kittest::Harness<'static, SheetApp> {
@@ -43,9 +43,29 @@ fn set_mode(h: &mut egui_kittest::Harness<'static, SheetApp>, mode: &str) {
     h.run_steps(2);
 }
 
+/// The display-theme field, named by its current mode (System/Light/Dark in either
+/// language); sibling fields are named by scale/language, so this cannot match them.
+fn theme_combo_at<'a>(h: &'a egui_kittest::Harness<'static, SheetApp>) -> Option<egui_kittest::Node<'a>> {
+    const MODES: [&str; 6] = ["System", "Light", "Dark", "系统", "浅色", "深色"];
+    h.query_all_by_role(egui::accesskit::Role::ComboBox).find(|n| MODES.contains(&n.accesskit_node().label().unwrap_or_default().as_str()))
+}
+
 fn select_ribbon_theme(h: &mut egui_kittest::Harness<'static, SheetApp>, label: &str) {
-    // The View tab's first combo box is the display theme (the interface language follows it).
-    h.get_all_by_role(egui::accesskit::Role::ComboBox).next().expect("display theme combo").click();
+    // The View tab's display-theme field sits in the Window group at the band's right end:
+    // at this window width it starts off-page (hidden cells expose no node), so page the
+    // band right with its chevron — the route a user takes — until the field is on screen.
+    // The field is named by its current mode (System/Light/Dark in either language).
+    for _ in 0..8 {
+        if theme_combo_at(h).is_some() {
+            break;
+        }
+        let chevron = ["Scroll the ribbon right", "向右滚动功能区"]
+            .iter()
+            .find_map(|name| h.query_all_by_role_and_label(egui::accesskit::Role::Button, name).next());
+        chevron.expect("ribbon right chevron").click();
+        h.run_steps(2);
+    }
+    theme_combo_at(h).expect("display theme combo").click();
     h.run_steps(2);
     h.get_by_role_and_label(egui::accesskit::Role::Button, label).click();
     h.run_steps(2);

@@ -50,7 +50,7 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui) {
         });
     });
 
-    // The tools: selecting what is on the sheet, the polyline eraser, and ink that becomes a shape.
+    // The tools: selecting what is on the sheet, and the polyline eraser.
     band.group(|g| {
         let lasso = g.cell(Cell::new(Icon::Shapes, "draw.lasso").label(lang.tr("Select Objects")).tip("Select and move ink and shapes"));
         if lasso.clicked() {
@@ -59,11 +59,6 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui) {
         let eraser = g.cell(Cell::new(Icon::Eraser, "draw.eraser").label(lang.tr("Eraser")).on(tool == "eraser").tip("Erase ink strokes"));
         if eraser.clicked() {
             act(app, "draw.eraser", json!({}));
-        }
-        let to_shape =
-            g.cell(Cell::new(Icon::Shapes, "draw.inkToShape").row(1).label(lang.tr("Ink to Shape")).tip("Convert the last ink stroke to a shape"));
-        if to_shape.clicked() {
-            act(app, "draw.inkToShape", json!({}));
         }
     });
 

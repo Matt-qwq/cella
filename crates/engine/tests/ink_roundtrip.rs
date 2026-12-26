@@ -78,27 +78,6 @@ fn ink_geometry_and_style_survive_two_saves_and_a_cell_edit() {
 }
 
 #[test]
-fn reopened_ink_can_still_be_converted_to_a_shape() {
-    for (points, expected_kind, expected_name) in [
-        (vec![[100, 100], [200, 100], [200, 180], [100, 180], [100, 100]], ShapeKind::Rectangle, "Rectangle"),
-        (vec![[100, 100], [140, 110], [220, 130]], ShapeKind::Line, "Line"),
-    ] {
-        let mut session = workbook();
-        session.execute("draw.stroke", json!({"points": points, "color": "#A12BCD", "width": 5})).unwrap();
-        let original = shapes(&session)[0].clone();
-        session = reopen(&mut session);
-        let id = shapes(&session)[0].id;
-        let converted = session.execute("draw.inkToShape", json!({"id": id})).unwrap();
-        assert_eq!(converted["kind"], expected_name);
-        let shape = &shapes(&session)[0];
-        assert_eq!(shape.kind, expected_kind);
-        assert_eq!(shape.line, original.line);
-        assert!(shape.text.is_empty());
-        assert_anchor(shape, &original);
-    }
-}
-
-#[test]
 fn ordinary_shape_text_is_not_mistaken_for_ink_points() {
     let mut session = workbook();
     session
@@ -117,7 +96,6 @@ fn ordinary_shape_text_is_not_mistaken_for_ink_points() {
         assert_eq!(shape.fill, original.fill);
         assert_eq!(shape.line, original.line);
         assert_anchor(shape, &original);
-        assert!(session.execute("draw.inkToShape", json!({})).is_err());
     }
 }
 

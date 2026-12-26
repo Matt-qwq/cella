@@ -5,7 +5,7 @@
 use cella_engine::Session;
 use cella_engine::core::CellRef;
 use cella_ui_egui::{SheetApp, grid};
-use egui::{Event, Modifiers, PointerButton};
+use egui::{Event, Modifiers, PointerButton, accesskit::Role};
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
@@ -50,9 +50,11 @@ fn the_text_tab_filters_the_column_by_a_contains_condition() {
     h.run_steps(2);
     h.get_by_label("Contains…").click();
     h.run_steps(2);
-    // The condition's value lives in the menu's own state; set it the way a keystroke would, then
-    // press OK.
-    h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("filter_cond_a", 0u32)), "a".to_string()));
+    // Type the condition's value the way a person would, then press OK.
+    let field = h.get_by_role_and_label(Role::TextInput, "Type a value to filter by");
+    field.click();
+    h.run_steps(2);
+    h.input_mut().events.push(Event::Text("a".into()));
     h.run_steps(2);
     h.get_by_label("OK").click();
     h.run_steps(4);

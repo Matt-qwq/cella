@@ -48,6 +48,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         // tab's "Outline" is a group level), so each one is a context key of its own.
         "Format Cells|Size" => "字号",
         "Format Cells|Sample" => "示例",
+        // The Number page's "Current" example column. Its "Preview" column and format-code field
+        // reuse the existing "Preview" and "Format code" entries: both mean the same thing there.
+        "Format Cells|Current" => "当前",
         "Format Cells|Outline" => "外边框",
         "Format Cells|Top" => "上框线",
         "Format Cells|Bottom" => "下框线",
@@ -149,6 +152,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Flash Fill" => "快速填充",
         "Fill" => "填充",
         "Clear Print Area" => "清除打印区域",
+        "finish or roll back the open undo group first" => "请先结束或回滚当前撤销组",
         "Find &\nSelect" => "查找与\n选择",
         "Find…" => "查找…",
         "Replace…" => "替换…",
@@ -180,6 +184,13 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Ink to\nShape" => "墨迹转\n形状",
         "Select\nObjects" => "选择\n对象",
         "Themes" => "主题",
+        // The built-in workbook themes (Page Layout > Themes): display names only; the
+        // serialized names stay English. Ember/Orchid/Graphite are keyed with the WordArt
+        // styles below and reuse those entries.
+        "Craft" => "工艺",
+        "Slate" => "板岩",
+        "Meadow" => "草甸",
+        "Ocean" => "海洋",
         "Margins" => "页边距",
         "Left Margin" => "左边距",
         "Right Margin" => "右边距",
@@ -256,7 +267,19 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Refresh SQL" => "刷新 SQL",
         "SQL queries" => "SQL 查询",
         "SQL Queries" => "SQL 查询",
+        "SQL Tables" => "SQL 表",
         "rows" => "行",
+        "Columns:" => "列：",
+        "tables: {reference}" => "tables：{reference}",
+        "This run failed:" => "本次运行失败：",
+        "Use this range" => "用此范围",
+        "This writes over “{name}” from {at}; its cells from there on are replaced." => "将覆盖“{name}”中从 {at} 起的原有单元格。",
+        "empty" => "空",
+        "too large" => "过大",
+        "Names with spaces need double quotes, e.g. \"My Data\"." => "带空格的名称须用双引号，如 \"My Data\"。",
+        "{n} refreshed" => "{n} 已刷新",
+        "Fix the SQL and run again." => "修正 SQL 后重新运行。",
+        "No tables yet: type or paste data into a sheet first." => "尚无可用表：请先在工作表中录入或粘贴数据。",
         "Pick the range on the sheet" => "在表上选取区域",
         "Compare Ranges" => "数据对比",
         "First range:" => "第一个区域：",
@@ -315,6 +338,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Formula Bar" => "编辑栏",
         "Gridlines" => "网格线",
         "Headings" => "标题",
+        "Focus Cell" => "行列高亮",
+        "Highlight Active Row and Column" => "高亮当前行列",
         "Zoom" => "缩放",
         "Magnification" => "缩放比例",
         "Fit selection" => "恰好容纳选定区域",
@@ -395,6 +420,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "General" => "常规",
         "Number" => "数值",
         "Currency" => "货币",
+        "Currently unavailable" => "当前不可用",
         "Accounting" => "会计专用",
         "Date" => "日期",
         "Time" => "时间",
@@ -414,6 +440,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Math &\nTrig" => "数学和\n三角函数",
         "More\nFunctions" => "更多\n函数",
         "More commands on this tab" => "此选项卡的更多命令",
+        "More tabs" => "更多标签",
         "All commands on this tab" => "此选项卡的全部命令",
         "Page Layout|Orientation" => "纸张方向",
         "Display theme" => "显示主题",
@@ -455,6 +482,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         // File › Backstage view.
         "File" => "文件",
         "Back" => "返回",
+        // The File view's back arrow names where it goes: back to the sheet, not just "Back". The
+        // short entry above stays for surfaces that only need the direction.
+        "Back to worksheet" => "返回工作表",
         "New" => "新建",
         "Open" => "打开",
         "Info" => "信息",
@@ -502,6 +532,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Company" => "公司",
         "Keywords" => "关键词",
         "Description" => "说明",
+        "no workbook open" => "没有打开的工作簿",
         "No workbook is open." => "没有打开的工作簿。",
         "Save as type" => "保存类型",
         "Save Model" => "保存模型",
@@ -527,6 +558,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Fit Sheet on One Page" => "将工作表调整为一页",
         "Page Setup…" => "页面设置…",
         "Page {page} of {pages}" => "第 {page} 页，共 {pages} 页",
+        "nothing to redo" => "没有可重做的操作",
+        "nothing to undo" => "没有可撤销的操作",
         "Nothing to print." => "没有可打印的内容。",
         "Previous page" => "上一页",
         "Next page" => "下一页",
@@ -547,6 +580,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "the graphics driver" => "显卡驱动",
         "In use now: {backend}" => "当前使用：{backend}",
         "A change takes effect the next time Cella starts." => "修改后下次启动 Cella 时生效。",
+        "the clipboard is empty" => "剪贴板为空",
         "The last run did not close properly ({crashed}). Cella started on {started} instead; the Renderer setting on Automatic always switches after a crash." => {
             "上次运行没有正常退出（{crashed}）。这次改用{started}启动；渲染器设为“自动”时，崩溃后总是这样切换。"
         }
@@ -684,6 +718,17 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Choose a PNG or JPEG no larger than 16 MB." => "请选择不超过 16 MB 的 PNG 或 JPEG 图片。",
         "Choose fields to add to report:" => "选择要添加到报表的字段：",
         "Clear Filter" => "清除筛选",
+        "Clear Column" => "清除本列",
+        "Column filtered" => "本列已筛选",
+        "Column unfiltered" => "本列未筛选",
+        "A→Z" => "升序",
+        "Z→A" => "降序",
+        "Sort by Fill Colour" => "按填充色排序",
+        "Sorts by fill colour value; equal colours stay grouped." => "按填充色值排序，同色归组。",
+        "No fill and theme colours can't be filtered here." => "无填充和主题色不能在这里筛选。",
+        "This filter covers a table; sorting is unavailable here." => "筛选范围包含表格，不能在这里排序。",
+        "Clear the filter before sorting." => "请先清除筛选再排序",
+        "This filter can't be shown here; changing it replaces the rule." => "当前筛选无法在此完整显示；修改后将替换原规则。",
         "Colour Sort" => "颜色排序",
         "Sort by Color" => "按颜色排序",
         "By Values" => "按内容",
@@ -956,6 +1001,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "More commands" => "更多命令",
         "Move or Copy" => "移动或复制",
         "Move or Copy Sheet…" => "移动或复制工作表…",
+        "Move to {}" => "移动到 {}",
         "Move to Column Labels" => "移到列标签",
         "Move to Report Filter" => "移到报表筛选",
         "Move to Row Labels" => "移到行标签",
@@ -965,11 +1011,37 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "My data has headers" => "数据包含标题",
         "No duplicate rows found" => "没有找到重复行",
         "Removed {removed} duplicate rows, kept {kept}" => "已删除 {removed} 行重复项，保留 {kept} 行",
+        // The Remove Duplicates dialog checks first; removal is its separate armed confirm.
+        "Check duplicates" => "检查重复项",
+        "Check Duplicates" => "检查重复项",
+        "Remove duplicates" => "删除重复项",
+        "Confirm removal of {n}" => "确认删除 {n} 行",
+        "Checking changes nothing — press Check duplicates first." => "检查不会改动任何内容——先点击“检查重复项”。",
+        "No duplicate rows found in {range}." => "在 {range} 中没有找到重复行。",
+        "{n} duplicate rows found in {range}." => "找到 {n} 行重复，范围在 {range}。",
+        "Duplicate rows: {rows}" => "重复行：{rows}",
+        "Remove {n} duplicate rows now? Kept rows move up; Undo can restore them." => "现在删除这 {n} 行重复？保留的行会向上移动；可用撤销还原。",
         "My list has headers" => "列表包含标题",
+        // The Sort Warning asked before an interactive sort of only part of the surrounding data.
+        "Sort Warning" => "排序警告",
+        "The selection is only part of the surrounding data. Sorting only the selected cells can split rows that belong together." => {
+            "选区只是周围数据的一部分。仅对选中单元格排序可能会拆散本应在一起的行。"
+        }
+        "Expand the selection to {expanded} and sort all of the surrounding data" => "将选区扩展到 {expanded}，对全部周围数据排序（推荐）",
+        "Sort only the selected cells ({selection})" => "仅对选中单元格排序（{selection}）",
+        "The selection spans more than one block of data, separated by blank rows or columns. Expanding sorts everything in {expanded} together, including the blocks on both sides of the blank lines." => {
+            "选区跨越了多个由空行或空列隔开的数据块。扩展后将把 {expanded} 内的全部数据（包括空白线两侧的数据块）一起排序。"
+        }
+        "The selection changed after this dialog was opened. Cancel and reopen the dialog to continue." => {
+            "选区在此对话框打开后已更改。请取消并重新打开对话框后继续。"
+        }
         "Name" => "名称",
         "Name Manager" => "名称管理器",
         "Name:" => "名称：",
         "New Comment" => "新建批注",
+        // The Comments pane's empty state opens the same dialog with a button; a dialog opener
+        // keeps its ellipsis, so it is a key of its own rather than the command label.
+        "New Comment…" => "新建批注…",
         "New Name" => "新建名称",
         "New title (Modify):" => "新标题（修改）：",
         "New Worksheet Ply:" => "新工作表：",
@@ -1211,6 +1283,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Type" => "类型",
         "Type (custom format code):" => "类型（自定义格式代码）：",
         "Type a command, e.g. freeze, chart, bold…" => "输入命令，例如 freeze、chart、bold…",
+        "Type a reply in the Comments pane." => "请在批注窗格中输入回复",
         "Undo" => "撤销",
         "Undo list" => "撤销列表",
         "Unhide" => "取消隐藏",
@@ -1220,7 +1293,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Unprotect Sheet" => "撤销工作表保护",
         "Unprotect Workbook" => "撤销工作簿保护",
         "Up" => "上",
-        "Use a field's menu to move it between areas:" => "用字段菜单在各区域之间移动：",
+        "Drag fields into an area, or use a field's menu:" => "将字段拖到区域，或使用字段菜单：",
         "Use AutoFilter" => "使用自动筛选",
         "Use function" => "使用函数",
         "Validation" => "验证",
@@ -1278,6 +1351,10 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "A Date Occurring…" => "发生日期…",
         "Add Watch (active cell)" => "添加监视（活动单元格）",
         "Alt text" => "替换文字",
+        "Applies" => "适用",
+        "Applies to selection" => "适用于选区",
+        "Applies to the current selection" => "适用于当前选区",
+        "↓ to select, Enter to run" => "↓ 选中，Enter 执行",
         "Apply" => "应用",
         "Automation in this workbook. Cella runs its own scripts; a file's VBA project is preserved but not executed." => {
             "此工作簿中的自动化。Cella 运行自己的脚本；文件中的 VBA 工程会保留但不执行。"
@@ -1371,6 +1448,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Binomial: number of trials" => "二项式：试验次数",
         "Category" => "分类",
         "Copy matching rows elsewhere" => "将符合条件的行复制到其他位置",
+        "Copy to {}" => "复制到 {}",
         "Copy to:" => "复制到：",
         "Criteria range (optional):" => "条件区域（可选）：",
         "Delete columns" => "删除列",
@@ -1543,7 +1621,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Plot on secondary axis" => "绘制在次坐标轴",
         "Recent Colors" => "最近使用的颜色",
         "Resize Table" => "调整表格大小",
-        "Resolved" => "已解析",
+        "Resolved" => "已解决",
         "Return to the original worksheet to insert this picture, or cancel and choose another cell." => {
             "请回到原工作表再插入这张图片，或取消后换个位置。"
         }
@@ -1597,6 +1675,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Millions" => "百万",
         "Minus" => "负",
         "No Fill" => "无填充",
+        "No matching commands. Try another keyword." => "没有匹配的命令，试试其他关键词",
         "No matching values" => "没有匹配的值",
         "Outside End" => "数据标签外",
         "Plus" => "正",
@@ -1866,6 +1945,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
 
         // The Format pane, the object context menus, the open-time notice bar and the print
         // alerts: labels the panes and the app pass to `tr`, which the catalog didn't name yet.
+        "Alternate fill {}" => "切换填充方式 {}",
+        "AutoFill {}" => "自动填充 {}",
+        "Release to choose fill mode {}" => "松开选择填充方式 {}",
         "Box & Whisker" => "箱形图",
         "Bubble" => "气泡图",
         "Copy Cells" => "复制单元格",
@@ -2003,7 +2085,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Group Field" => "组合字段",
         "Ink Stroke" => "墨迹笔划",
         "Select Objects" => "选择对象",
-        "Ink to Shape" => "墨迹转换为形状",
         "Insert Function…" => "插入函数…",
         "Inspect Workbook" => "检查工作簿",
         "Label Filters" => "标签筛选",
@@ -2166,6 +2247,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
 
         // The filter list's blank-cells group: chrome, drawn in the interface language.
         "(Blanks)" => "（空白）",
+        "Filter only this item" => "仅筛选此项",
         // A ribbon tooltip's shape: the command, then its shortcut in the brackets this language uses.
         "{name} ({keys})" => "{name}（{keys}）",
         // A ruler margin's tooltip, the status bar's issue count and the header/footer presets,
@@ -2263,6 +2345,128 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Insert Button" => "插入按钮",
         "Insert Slider" => "插入滑块",
         "Insert Spin Button" => "插入数值调节钮",
+        // zh-round4-d - the status bar customization entry and its three independent resets.
+        // Zoom and Accessibility already sit with the ribbon entries above.
+        "Status Bar" => "状态栏",
+        "Customize Status Bar" => "自定义状态栏",
+        "View Shortcuts" => "视图切换",
+        "Reset Status Bar" => "恢复状态栏默认设置",
+        "Reset Pane Widths" => "重置窗格宽度",
+        "Reset Dialog Positions" => "重置对话框位置",
+        // zh-e2-quick - the command search's UI-only Quick Analysis panel and its four previews.
+        "Quick Analysis" => "快速分析",
+        "Writes SUM formulas to the cells shown." => "在目标单元格写入 SUM 公式。",
+        "Writes AVERAGE formulas to the cells shown." => "在目标单元格写入 AVERAGE 公式。",
+        "Opens the New Formatting Rule dialog." => "打开“新建格式规则”对话框。",
+        "Creates a filtered table from the selection." => "用选区创建带筛选的表格。",
+        "Inserts a column chart; its anchor may cover data." => "插入柱形图；锚点可能遮挡数据。",
+        "Selection or worksheet changed. Close and reopen Quick Analysis." => "选区或工作表已变化，请关闭后重新打开快速分析。",
+        // zh-e2-quick-reasons - the read-only command_fit::quick disabled reasons.
+        "No worksheet is active." => "没有活动工作表。",
+        "Select a range first." => "请先选择区域。",
+        "Select a single range." => "请选择一个单一区域。",
+        "Select more than one cell." => "请选择多个单元格。",
+        "Whole rows or columns are not supported." => "不支持整行或整列。",
+        "The selection is empty." => "选区为空。",
+        "The selection is larger than 50,000 cells." => "选区超过 50,000 个单元格。",
+        "Chart sheets are not supported." => "不支持图表工作表。",
+        "The workbook structure is protected." => "工作簿结构已受保护。",
+        "The worksheet is protected." => "工作表已受保护。",
+        "The selection contains hidden rows or columns." => "选区包含隐藏的行或列。",
+        "The selection contains merged cells." => "选区包含合并单元格。",
+        "The selection contains an array or spill range." => "选区包含数组或溢出区域。",
+        "The command is not available." => "该命令不可用。",
+        "The selection contains no numbers." => "选区中没有数字。",
+        "Sparkline" => "迷你图",
+        "Adds a line sparkline immediately to the right of the selection." => "在选区右侧紧邻单元格添加折线迷你图。",
+        "Sparkline source cells must be numbers, not formulas." => "迷你图的源单元格必须是数字，不能是公式。",
+        "Sparkline source cells must contain numbers only." => "迷你图的源单元格只能包含数字。",
+        "A sparkline needs a single row of at least two cells." => "请在同一行选择至少两个单元格来创建迷你图。",
+        "There is no room to the right of the selection for a sparkline." => "选区右侧没有位置放迷你图。",
+        "A sparkline cannot overwrite the cell immediately to the right." => "右侧紧邻的单元格已有内容，无法添加迷你图。",
+        "The cell immediately to the right already has a sparkline." => "右侧紧邻的单元格已有迷你图。",
+        "The cell immediately to the right is in a table; a sparkline needs a free cell." => "右侧紧邻的单元格在表格内，迷你图需要空闲单元格。",
+        "The cell immediately to the right is covered by an object; a sparkline needs a free cell." => {
+            "右侧紧邻的单元格被对象覆盖，迷你图需要空闲单元格。"
+        }
+        "The cell immediately to the right is merged; a sparkline needs a free cell." => "右侧紧邻的单元格已合并，迷你图需要空闲单元格。",
+        "The cell immediately to the right is hidden; a sparkline needs a visible free cell." => {
+            "右侧紧邻的单元格已隐藏，迷你图需要可见的空闲单元格。"
+        }
+        "The cell immediately to the right is in an array or spill range; a sparkline needs a free cell." => {
+            "右侧紧邻的单元格在数组或溢出区域内，迷你图需要空闲单元格。"
+        }
+        "The selection has no content." => "选区中没有内容。",
+        "There is no room below the selection for totals." => "选区下方没有空间放置汇总。",
+        "The output location cannot be determined." => "无法确定输出位置。",
+        "The output row is hidden." => "输出行已隐藏。",
+        "The output would land on merged cells." => "输出将落在合并单元格上。",
+        "The output would land in an array or spill range." => "输出将落在数组或溢出区域中。",
+        "The output would land inside a table." => "输出将落在表格内部。",
+        "The output would overwrite existing values or formulas." => "输出会覆盖现有值或公式。",
+        "The selection conflicts with an existing table or filter." => "选区与现有表格或筛选冲突。",
+        "There is no room for the table." => "没有空间放置表格。",
+        "The selection needs a plain text header row." => "选区需要一行纯文本表头。",
+        "Table headers cannot contain formulas." => "表格表头不能包含公式。",
+        "Table headers cannot be blank." => "表格表头不能为空。",
+        "Table headers must be unique." => "表格表头必须唯一。",
+        "The chart would be anchored outside the worksheet." => "图表锚点将超出工作表范围。",
+        "A chart cannot be created from this selection." => "无法用此选区创建图表。",
+        // zh-e2c-average - the fixed Average row's disabled reasons.
+        "A column in the selection has no numbers." => "选区中有一列没有数字。",
+        "The selection used for the average cannot contain formulas." => "计算平均值的选区不能包含公式。",
+        "Average source cells must not contain errors." => "平均值的源单元格不能包含错误。",
+        "The selection used for the average cannot contain non-finite numbers." => "计算平均值的选区不能包含非有限数。",
+        "The average target already has a sparkline." => "平均值目标单元格已有迷你图。",
+        "The average target is under a picture anchor." => "平均值目标单元格被图片锚点占用。",
+        "The average target is under a chart anchor." => "平均值目标单元格被图表锚点占用。",
+        "The selection is not a valid range." => "选区不是有效的区域。",
+        // zh-e-final-pivot - the Quick Analysis pivot row's effect, refusal
+        // reasons and failure notice. ("PivotTable" reuses the entry above.)
+        "Creates a pivot table on a new worksheet at A3." => "在新工作表的 A3 单元格创建数据透视表。",
+        "A pivot table here needs exactly two columns: a category column and a numeric column." => {
+            "这里的数据透视表需要恰好两列：一列分类、一列数值。"
+        }
+        "The pivot sum column must contain numbers only." => "数据透视表的求和列只能包含数字。",
+        "The pivot source needs unique, non-blank text headers." => "数据透视表的源数据需要唯一且非空的文本表头。",
+        "The pivot table cannot be prepared from this selection." => "无法从当前选区准备数据透视表。",
+        "The pivot table could not be created. Close and reopen Quick Analysis." => "无法创建数据透视表，请关闭后重新打开快速分析。",
+        // zh-h-list-source - Data Validation (H) list source: the manual/cell-range radios,
+        // the range-picker bar and hints, and `list_source::parse_source`'s errors. The
+        // picker's Cancel reuses the existing "Cancel" entry.
+        "Manual entry" => "手动输入",
+        "Cell range" => "单元格区域",
+        "Pick range" => "选取区域",
+        "Cells:" => "单元格：",
+        "Use range" => "使用区域",
+        "Pick one row or one column" => "请选择一行或一列",
+        "Range is over 10,000 cells" => "区域超过 10,000 个单元格",
+        "Enter a list of values separated by commas." => "请输入用逗号分隔的值列表。",
+        "The list has an empty item. Remove the extra comma." => "列表中有一项为空，请删除多余的逗号。",
+        "The list item cannot contain a double quotation mark." => "列表项不能包含双引号。",
+        "The list cannot span more than one line." => "列表不能超过一行。",
+        "The list is longer than 255 characters." => "列表超过 255 个字符。",
+        "Enter a cell or range, such as A1:A5." => "请输入单元格或区域，例如 A1:A5。",
+        "The list source must be on the same sheet: remove the sheet name." => "列表来源必须在同一工作表：请删除工作表名。",
+        "Enter a single cell or one-row or one-column range, such as A1:A5." => "请输入单个单元格、单行或单列区域，例如 A1:A5。",
+        "Enter a valid cell or range, such as A1:A5." => "请输入有效的单元格或区域，例如 A1:A5。",
+        "The list source must be a single row or a single column." => "列表来源必须是单行或单列。",
+        "The list source covers more than 10,000 cells." => "列表来源超过 10,000 个单元格。",
+        // submit_params refusals for the same dialog: a pick is still running, or the
+        // active document/worksheet switched away from the dialog's target.
+        "Finish picking a range or cancel the pick before confirming." => "请先完成选取或取消选取，然后再确认。",
+        "Return to the worksheet this dialog was opened on, or cancel." => "请返回到打开此对话框的工作表，或取消。",
+        // Validation identity refusals (dialogs.rs VALIDATION_*_ERROR consts): the
+        // worksheet changed under the dialog, or the picked source is elsewhere.
+        "The worksheet changed after this dialog was opened. Cancel and reopen the dialog to continue." => {
+            "对话框打开后工作表已更改。请取消并重新打开对话框，然后继续。"
+        }
+        "The picked range is on another worksheet. Pick the range again on this worksheet, or cancel." => {
+            "所选区域在其他工作表上。请在本工作表重新选取，或取消。"
+        }
+        // Engine refusal (insert.table / home.formatAsTable / table resize): the English is
+        // the canonical key, shown through `tr_error` in Chinese locales.
+        "A table can't overlap another table." => "表格不能与另一张表格重叠。",
         _ => return None,
     })
 }

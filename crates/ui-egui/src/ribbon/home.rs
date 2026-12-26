@@ -558,16 +558,28 @@ fn font_combo(app: &mut SheetApp, g: &mut Group, resp: &egui::Response, name: &s
 /// The number format box: every format with a live preview of the active cell.
 fn number_combo(app: &mut SheetApp, g: &mut Group, st: &Style) {
     let code = st.num_fmt.as_str().to_string();
+    let names = ["General", "Number", "Currency", "Accounting", "Short Date", "Long Date", "Time", "Percentage", "Fraction", "Scientific", "Text"];
+    // The box names the entry whose code the cell carries, not the format's kind: Short Date
+    // and Long Date are both the Date kind the kind alone cannot tell apart, and a face that
+    // matches no entry ("Date") also left the popup's highlighted row at General, so Enter
+    // there reset the format. A code no entry owns — a file's "h:mm:ss AM/PM", a custom code
+    // — keeps the kind's name, as before.
     let kind = cella_engine::display::number_format(&code).kind();
-    let current = format!("{kind:?}");
+    let matched = names.iter().find(|n| cella_engine::cmd::format::format_code_for(n) == code.as_str()).copied();
+    // The face shows the entry, or the kind's name when no entry owns the code. The popup's
+    // current value is the entry only on an exact code match: a kind-fallback name ("Number"
+    // for a custom "0.000", "Time" for a file's "h:mm:ss AM/PM") must not pre-select that
+    // entry, or Enter in the open dropdown would rewrite the format the user never chose
+    // (audit N1). Time/Scientific as the dropdown applies them match exactly and keep their
+    // current row.
+    let face = matched.map(|n| n.to_string()).unwrap_or_else(|| format!("{kind:?}"));
     let lang = app.ui.language;
     let sample = app.session.active().and_then(|d| d.wb.active().map(|sh| sh.value(d.selection.active))).unwrap_or_default();
-    let shown = lang.tr(&current);
+    let shown = lang.tr(&face);
     // 139 px is the width of the five format buttons under it: the field's edge then lands on the
     // same column as the buttons', so the group ends level on both rows.
     let resp = g.cell(Cell::field(shown, 139.0, "home.numberFormat"));
     let forced = invoke(app, "home.numberFormat");
-    let names = ["General", "Number", "Currency", "Accounting", "Short Date", "Long Date", "Time", "Percentage", "Fraction", "Scientific", "Text"];
     let items: Vec<(&str, String)> = names
         .iter()
         .map(|n| {
@@ -580,7 +592,7 @@ fn number_combo(app: &mut SheetApp, g: &mut Group, st: &Style) {
         .chain(std::iter::once(("__more", lang.tr("More Number Formats…").to_string())))
         .collect();
     let ui = g.ui();
-    if let ComboResult::Picked(value) = editable_combo(ui, &resp, "number", &current, &items, forced) {
+    if let ComboResult::Picked(value) = editable_combo(ui, &resp, "number", matched.unwrap_or(""), &items, forced) {
         match value.as_str() {
             "__more" => app.open_dialog("formatCells", json!({"tab": "Number"})),
             n => act(app, "home.numberFormat", json!({"format": n})),

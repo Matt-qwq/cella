@@ -1,6 +1,7 @@
 //! The Automate tab on the band: macros, the command palette, and the windows about the app.
 
 use super::band::{Band, Cell};
+use super::controls::invoke;
 
 use egui::Ui;
 use serde_json::json;
@@ -19,7 +20,7 @@ pub(super) fn automate(app: &mut SheetApp, ui: &mut Ui) {
             app.open_dialog("macros", json!({}));
         }
         let palette = g.cell(Cell::new(Icon::Search, "commandSearch").row(1).label(lang.tr("Command Palette")).tip("Search and run any command"));
-        if palette.clicked() {
+        if invoke(app, "commandSearch") || palette.clicked() {
             app.open_dialog("commandSearch", json!({}));
         }
     });

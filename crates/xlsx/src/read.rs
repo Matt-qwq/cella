@@ -21,6 +21,11 @@ pub struct Ctx<'a> {
     pub sst: Vec<Arc<str>>,
     /// Phonetic (furigana) data of the shared strings, one entry per base text.
     pub phonetics: Vec<PhoneticString>,
+    /// Rich runs of the shared strings that carry formatting, by shared-string index. Sparse:
+    /// only the items a cell can actually point at with runs are kept, so a plain table costs a
+    /// map lookup per cell and nothing held. A cell takes the entry of the string it references;
+    /// the same plain text under a different index keeps its own (or no) runs.
+    pub sst_rich: std::collections::BTreeMap<usize, Arc<[cella_model::RichRun]>>,
     /// Cell format index → model style.
     pub xf_map: Vec<StyleId>,
     pub dxfs: Vec<Style>,
@@ -206,6 +211,7 @@ fn read_package_progress(pkg: Package<'_>, plan: ReadPlan, progress: Option<&cra
         report: ReadReport::default(),
         sst: vec![],
         phonetics: vec![],
+        sst_rich: Default::default(),
         xf_map: vec![],
         dxfs: vec![],
         palette: crate::tables::INDEXED.to_vec(),
@@ -287,6 +293,7 @@ fn read_package_progress(pkg: Package<'_>, plan: ReadPlan, progress: Option<&cra
             Some(b) => {
                 let mut sst = Vec::new();
                 let mut phonetics = Vec::new();
+                let mut sst_rich = std::collections::BTreeMap::new();
                 let mut dropped = 0usize;
                 let res = xml::parse_streaming(&b, &["si"], &mut |si| {
                     let text = xml::rich_text(si);
@@ -295,6 +302,14 @@ fn read_package_progress(pkg: Package<'_>, plan: ReadPlan, progress: Option<&cra
                     dropped += raw.saturating_sub(runs.len());
                     if !runs.is_empty() || props.is_some() {
                         phonetics.push(PhoneticString { text: text.clone(), runs, props });
+                    }
+                    // Formatted runs ride along by index: a cell referencing this string takes
+                    // them, a cell referencing a plain twin (same text, other index) does not.
+                    let rich = xml::rich_runs(si);
+                    if xml::rich_is_formatted(&rich) {
+                        // One allocation per formatted string, shared by every cell that
+                        // references it: cells clone the Arc, never the runs.
+                        sst_rich.insert(sst.len(), Arc::from(rich.into_boxed_slice()));
                     }
                     sst.push(Arc::from(text));
                     Ok(())
@@ -306,6 +321,7 @@ fn read_package_progress(pkg: Package<'_>, plan: ReadPlan, progress: Option<&cra
                     cx.warn(format!("shared strings: {dropped} phonetic runs were dropped (bad sb/eb or no reading)"));
                 }
                 cx.sst = sst;
+                cx.sst_rich = sst_rich;
                 cx.keep_phonetics(phonetics);
             }
             None => cx.warn(format!("missing part {}", r.target)),
@@ -583,12 +599,263 @@ fn read_package_progress(pkg: Package<'_>, plan: ReadPlan, progress: Option<&cra
     // Legacy formulas read as dynamic-array formulas with Excel's implicit `@`. Names and tables
     // are loaded by now, which is what the analysis reads.
     crate::array_formula::apply_legacy(&mut wb, legacy_formulas);
+    register_external(&mut wb, &mut cx, &wb_xml, &wb_rels)?;
     wb.styles = cx.styles;
     wb.phonetics = cx.phonetics;
     if let Some(p) = progress {
         p.finish();
     }
     Ok((wb, cx.report))
+}
+
+/// Offline external references: builds each linked book's cached-data table from its
+/// `sheetDataSet` (the target file is never opened; the parts still round-trip through the
+/// pass-through), registers every pure external cell's saved result on its sheet, and warns
+/// once per book per kind. A missing or damaged part leaves an empty placeholder book at its
+/// position — later books keep their `[n]` numbers. Warnings carry book positions and counts
+/// only, never a target path.
+fn register_external(wb: &mut Workbook, cx: &mut Ctx<'_>, wb_xml: &El, wb_rels: &[Rel]) -> Result<(), IoError> {
+    use cella_core::{CellRef, Value};
+    use cella_formula::{Expr, RefKind, SheetSel};
+    use cella_model::{ExternalBook, ExternalCellCache};
+    // Positions are kept exactly as written: a reference without an r:id (or a rel that is
+    // itself external) leaves its book an empty placeholder — never a shift that would
+    // rebind a later book under an earlier book's number.
+    let ids: Vec<Option<String>> = wb_xml
+        .child("externalReferences")
+        .map(|e| e.kids("externalReference").map(|x| x.attr("id").map(str::to_string)).collect())
+        .unwrap_or_default();
+    let mut books: Vec<ExternalBook> = Vec::with_capacity(ids.len());
+    for (i, id) in ids.iter().enumerate() {
+        let book_no = u32::try_from(i + 1).unwrap_or(u32::MAX);
+        let mut book = ExternalBook::default();
+        let rel = id.as_ref().and_then(|id| wb_rels.iter().find(|r| &r.id == id && r.kind == "externalLink" && !r.external));
+        match rel {
+            Some(rel) => {
+                // The saved data comes from this part (first hop bound by r:id above). The
+                // archived target is trusted only when the part's externalBook names the very
+                // relationship that declares the file external: id equal, kind
+                // externalLinkPath, TargetMode=External. Anything else leaves the target
+                // empty and warns by book position only — a file-named reference must never
+                // bind to a guessed file. An oversized part likewise leaves an empty
+                // placeholder book and the read continues; the global part limit still
+                // guards every other part.
+                match cx.pkg.read(&rel.target) {
+                    Ok(Some(data)) => match crate::xml::parse(&data) {
+                        Ok(root) => {
+                            let book_id = root.child("externalBook").and_then(|xb| xb.attr("id"));
+                            let target = cx.pkg.rels(&rel.target).ok().and_then(|rels| {
+                                rels.iter()
+                                    .find(|r| book_id == Some(r.id.as_str()) && r.kind == "externalLinkPath" && r.external)
+                                    .map(|r| r.target.clone())
+                            });
+                            match target {
+                                Some(t) => book.target = t,
+                                None => cx.warn(format!(
+                                    "external link [{book_no}]: the cached data's file target could not be verified; file-named references to it will fail"
+                                )),
+                            }
+                            parse_external_book(&root, &mut book);
+                        }
+                        Err(_) => cx.warn(format!("external link [{book_no}]: cached data could not be read")),
+                    },
+                    Ok(None) => cx.warn(format!("external link [{book_no}]: cached data is missing")),
+                    Err(IoError::TooLarge(_)) => cx.warn(format!("external link [{book_no}]: cached data exceeds the size limit and was left empty")),
+                    Err(_) => cx.warn(format!("external link [{book_no}]: cached data could not be read")),
+                }
+            }
+            None => cx.warn(format!("external link [{book_no}]: cached data is missing")),
+        }
+        books.push(book);
+    }
+    #[derive(Default)]
+    struct Counts {
+        conflict: u32,
+        fallback: u32,
+        unresolved: u32,
+        saved_errors: u32,
+    }
+    // Fast path: no external references element and no sheet marked (at decode time) as
+    // mentioning one — the common case for large plain workbooks — skips the scan entirely.
+    // A damaged file whose link group was dropped on an earlier save still has the marks,
+    // so its saved cell results are registered again instead of silently lost.
+    if books.is_empty() && !wb.sheets.iter().any(|s| s.has_external_refs) {
+        return Ok(());
+    }
+    /// The book a file-named reference binds to among `books` (unique basename match,
+    /// case-insensitive; mirrors `Workbook::external_book_for_file`, which cannot run yet
+    /// because the books are installed on the workbook only after this scan).
+    fn book_for_file(books: &[ExternalBook], file: &str) -> Option<u32> {
+        fn base(p: &str) -> &str {
+            p.rsplit(['/', '\\']).next().unwrap_or(p)
+        }
+        let want = base(file);
+        let mut hits = books.iter().enumerate().filter(|(_, b)| !b.target.is_empty() && base(&b.target).eq_ignore_ascii_case(want));
+        match (hits.next(), hits.next()) {
+            (Some((i, _)), None) => u32::try_from(i + 1).ok(),
+            _ => None,
+        }
+    }
+    fn ext_lookup(books: &[ExternalBook], book: u32, sheet: &str, cell: CellRef) -> Option<Value> {
+        let book = books.get(book.checked_sub(1)? as usize)?;
+        let sheet = book.sheets.iter().find(|s| s.name.eq_ignore_ascii_case(sheet))?;
+        let key = (cell.row, cell.col);
+        sheet.cells.binary_search_by_key(&key, |&(c, _)| (c.row, c.col)).ok().map(|i| sheet.cells[i].1.clone())
+    }
+    fn pure_external(e: &Expr, books: &[ExternalBook]) -> Option<(u32, String, CellRef)> {
+        let r = cella_formula::pure_ref(e)?;
+        let (book, sheet) = match &r.sheet {
+            SheetSel::External { book, sheet } => (*book, sheet.clone()),
+            SheetSel::ExternalName { file, sheet } => (book_for_file(books, file)?, sheet.clone()),
+            _ => return None,
+        };
+        if !matches!(r.kind, RefKind::Cell(_)) {
+            return None;
+        }
+        let range = r.range();
+        range.is_single().then_some((book, sheet, range.start))
+    }
+    fn count_unresolved(e: &Expr, books: &[ExternalBook], counts: &mut std::collections::BTreeMap<u32, Counts>, by_name: &mut u32, depth: u32) {
+        if depth > 512 {
+            return;
+        }
+        match e {
+            Expr::Ref(r) => {
+                let resolved = match &r.sheet {
+                    SheetSel::External { book, sheet } => Some((*book, sheet.as_str())),
+                    SheetSel::ExternalName { file, sheet } => book_for_file(books, file).map(|book| (book, sheet.as_str())),
+                    _ => None,
+                };
+                match resolved {
+                    Some((book, sheet)) => {
+                        let hit =
+                            matches!(r.kind, RefKind::Cell(_)) && r.range().is_single() && ext_lookup(books, book, sheet, r.range().start).is_some();
+                        if !hit {
+                            counts.entry(book).or_default().unresolved += 1;
+                        }
+                    }
+                    // A file name no linked book (or two books) answers to: counted apart,
+                    // warned once by count under no book number — never guessed.
+                    None if matches!(r.sheet, SheetSel::ExternalName { .. }) => *by_name += 1,
+                    None => {}
+                }
+            }
+            Expr::Array(rows) => {
+                for x in rows.iter().flat_map(|row| row.iter()) {
+                    count_unresolved(x, books, counts, by_name, depth + 1);
+                }
+            }
+            Expr::Unary(_, x) | Expr::Paren(x) => count_unresolved(x, books, counts, by_name, depth + 1),
+            Expr::Binary(_, l, r) => {
+                count_unresolved(l, books, counts, by_name, depth + 1);
+                count_unresolved(r, books, counts, by_name, depth + 1);
+            }
+            Expr::Call(_, args) => {
+                for x in args {
+                    count_unresolved(x, books, counts, by_name, depth + 1);
+                }
+            }
+            Expr::Invoke(callee, args) => {
+                count_unresolved(callee, books, counts, by_name, depth + 1);
+                for x in args {
+                    count_unresolved(x, books, counts, by_name, depth + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut counts: std::collections::BTreeMap<u32, Counts> = std::collections::BTreeMap::new();
+    let mut by_name: u32 = 0;
+    for sheet_arc in wb.sheets.iter_mut() {
+        let sheet = std::sync::Arc::make_mut(sheet_arc);
+        // Field-split iteration: the formulas iterator borrows only the cell store, so
+        // registrations land in the sparse side map without materialising every formula.
+        for (at, formula, _) in sheet.cells.formulas() {
+            let Some(tree) = formula.expr_at(at) else { continue };
+            if let Some((book, sheet_name, ref_cell)) = pure_external(&tree, &books) {
+                let structured = ext_lookup(&books, book, &sheet_name, ref_cell);
+                let cached = sheet.value(at);
+                let has_cache = !cached.is_empty();
+                if has_cache {
+                    sheet.external_caches.insert(at, ExternalCellCache { formula: formula.text_at(at).unwrap_or_default(), value: cached.clone() });
+                }
+                let c = counts.entry(book).or_default();
+                match (&structured, has_cache) {
+                    (Some(Value::Error(_)), _) => c.saved_errors += 1,
+                    (Some(sv), true) if !matches!(cached, Value::Error(_)) && *sv != cached => c.conflict += 1,
+                    (Some(_), _) => {}
+                    (None, true) if matches!(cached, Value::Error(_)) => c.unresolved += 1,
+                    (None, true) => c.fallback += 1,
+                    (None, false) => c.unresolved += 1,
+                }
+            } else {
+                count_unresolved(&tree, &books, &mut counts, &mut by_name, 0);
+            }
+        }
+    }
+    wb.external_books = books;
+    for (book, c) in &counts {
+        if c.conflict > 0 {
+            cx.warn(format!("external link [{book}]: {} reference(s) differ from saved external data; kept saved cell values", c.conflict));
+        }
+        if c.fallback > 0 {
+            cx.warn(format!("external link [{book}]: {} references kept from saved cell caches (external data missing)", c.fallback));
+        }
+        if c.unresolved > 0 {
+            cx.warn(format!("external link [{book}]: {} references have no cached data", c.unresolved));
+        }
+        if c.saved_errors > 0 {
+            cx.warn(format!("external link [{book}]: {} references use saved errors from external data", c.saved_errors));
+        }
+    }
+    if by_name > 0 {
+        cx.warn(format!("external link by name: {by_name} reference(s) could not be tied to a unique linked workbook"));
+    }
+    Ok(())
+}
+
+/// Parses one `externalLink` part's `sheetDataSet` into `book`. Unknown value types and
+/// unparseable numbers are skipped (the reference then simply has no cached entry);
+/// an explicitly empty string cell keeps its `Text("")`, distinct from a missing cell.
+fn parse_external_book(root: &El, book: &mut cella_model::ExternalBook) {
+    use cella_core::{CellError, CellRef, Value};
+    use cella_model::ExternalSheet;
+    let Some(xb) = root.child("externalBook") else { return };
+    // Positions kept: a sheetName without val leaves its slot empty rather than shifting
+    // the next sheet's data onto the wrong name.
+    let names: Vec<Option<String>> =
+        xb.child("sheetNames").map(|s| s.kids("sheetName").map(|n| n.attr("val").map(str::to_string)).collect()).unwrap_or_default();
+    let Some(set) = xb.child("sheetDataSet") else { return };
+    for data in set.kids("sheetData") {
+        let Some(id) = data.attr("sheetId").and_then(|v| v.trim().parse::<usize>().ok()) else { continue };
+        let Some(name) = names.get(id).and_then(|n| n.as_deref()) else { continue };
+        let mut cells: Vec<(CellRef, Value)> = Vec::new();
+        for row in data.kids("row") {
+            for cell in row.kids("cell") {
+                let Some(at) = cell.attr("r").and_then(CellRef::parse) else { continue };
+                let Some(v) = cell.child("v") else { continue };
+                let text = v.text.as_str();
+                let value = match cell.attr("t").unwrap_or("n") {
+                    "str" => Value::text(crate::xml::decode_xstring(text)),
+                    "b" => match text.trim() {
+                        "1" | "true" | "TRUE" => Value::Bool(true),
+                        "0" | "false" | "FALSE" => Value::Bool(false),
+                        _ => continue,
+                    },
+                    "e" => Value::Error(CellError::parse(text.trim()).unwrap_or(CellError::Value)),
+                    "n" => match text.trim().parse::<f64>() {
+                        Ok(n) if n.is_finite() => Value::Number(if n == 0.0 { 0.0 } else { n }),
+                        _ => continue,
+                    },
+                    _ => continue,
+                };
+                cells.push((at, value));
+            }
+        }
+        cells.sort_by_key(|&(c, _)| (c.row, c.col));
+        cells.dedup_by(|a, b| a.0 == b.0);
+        book.sheets.push(ExternalSheet { name: name.to_string(), cells });
+    }
 }
 
 /// Reads the chart a chart sheet shows: `<chartsheet><drawing r:id="…"/></chartsheet>` → a

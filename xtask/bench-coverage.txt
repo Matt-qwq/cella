@@ -69,6 +69,7 @@ control.setValue                             bench
 data.advancedFilter                          bench
 data.analysisToolPak                         bench
 data.circleInvalid                           bench
+data.checkDuplicates                         excuse: scans through scan_duplicates, the same pass data.removeDuplicates is priced on; it only counts and lists rows, changing nothing
 data.clearFilter                             bench
 data.compareRanges                           excuse: two ranges read into memory and matched by hash; bounded at 200k cells a side
 data.consolidate                             bench
@@ -134,6 +135,7 @@ data.sortDescending                          bench
 data.sqlList                                 excuse: reads the saved query names back; no data is walked
 data.sqlQuery                                excuse: hands the ranges to the SQL engine and writes the answer back; the engine is a feature build
 data.sqlRefresh                              excuse: re-runs the saved queries, each one a data.sqlQuery
+data.sqlTables                               excuse: lists each sheet's load range and header-row column names; runs no query and reads no data rows
 data.subtotal                                bench
 data.textToColumns                           bench
 data.ungroup                                 bench
@@ -142,7 +144,6 @@ data.validation                              bench
 document.compact                             bench
 document.inspect                             bench
 draw.eraser                                  bench
-draw.inkToShape                              bench
 draw.lasso                                   bench
 draw.pen                                     bench
 draw.stroke                                  bench
