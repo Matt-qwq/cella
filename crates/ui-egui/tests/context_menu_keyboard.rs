@@ -279,6 +279,20 @@ fn d_in_the_cell_menu_deletes_selected_whole_rows_without_a_dialog() {
     assert_eq!(value(&h, "A1"), Value::from(5.0), "the row below the selection moved up");
 }
 
+/// The Insert counterpart: a single whole-column selection inserts straight from the cell
+/// menu, mirroring Ctrl+Shift+=. Several areas keep the dialog, as the shortcut does.
+#[test]
+fn i_in_the_cell_menu_inserts_selected_whole_columns_without_a_dialog() {
+    let mut h = harness();
+    h.state_mut().session.execute("selection.set", json!({"range": "A:B"})).unwrap();
+    key(&mut h, Key::F10, Modifiers::SHIFT);
+    h.input_mut().events.push(Event::Text("i".into()));
+    h.run_steps(2);
+    assert!(h.state().dialog.is_none(), "whole columns insert straight from the cell menu, no dialog");
+    assert_eq!(value(&h, "A1"), Value::Empty, "two blank columns were inserted at A");
+    assert_eq!(value(&h, "C1"), Value::from(1.0), "the old column A moved right");
+}
+
 /// The engine's data, not a hand-written list: every row of every grid menu is opened and its
 /// own letter is typed. One test covers N items, and a row added tomorrow is covered the moment
 /// it joins the list — there is nothing to enumerate by hand.

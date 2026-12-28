@@ -5439,6 +5439,26 @@ fn cell_menu_delete_item(app: &SheetApp) -> (&'static str, &'static str) {
     }
 }
 
+/// The cell menu's Insert row: a single whole-row/whole-column selection inserts straight
+/// away, as Ctrl+Shift+= does; several areas or a partial selection keep the dialog
+/// (inserting at several areas at once is not something the engine does). Mirrors
+/// `whole_lines` plus the single-area gate in the ribbon shortcuts.
+fn cell_menu_insert_item(app: &SheetApp) -> (&'static str, &'static str) {
+    let direct = match app.session.active() {
+        Some(d) => match d.selection.ranges.as_slice() {
+            [r] if r.is_full_cols() && !r.is_full_rows() => "home.insertColumns",
+            [r] if r.is_full_rows() && !r.is_full_cols() => "home.insertRows",
+            _ => "",
+        },
+        None => "",
+    };
+    match direct {
+        "home.insertColumns" => ("Insert", "home.insertColumns"),
+        "home.insertRows" => ("Insert", "home.insertRows"),
+        _ => ("Insert…", "ui:insertCells"),
+    }
+}
+
 /// The rows for an open menu. `paste_values` is decided when the menu opens and stays
 /// for its lifetime, so a clipboard read cannot make a row disappear and move the ones
 /// below it under the pointer or the keyboard.
@@ -5450,7 +5470,7 @@ fn cell_menu_items_with(app: &mut SheetApp, paste_values: bool) -> Vec<(&'static
         ("Paste", "edit.paste"),
         ("Paste Special…", "ui:pasteSpecial"),
         ("-", ""),
-        ("Insert…", "ui:insertCells"),
+        cell_menu_insert_item(app),
         cell_menu_delete_item(app),
         // The clearing group: Clear Contents first (the Delete-key action, where it always
         // sat), then the ribbon Clearing group's other commands under their own names, so
@@ -5477,7 +5497,7 @@ fn cell_menu_items_with(app: &mut SheetApp, paste_values: bool) -> Vec<(&'static
         items.insert(3, ("Paste Values", "ui:pasteValues"));
     }
     if let Some(item) = insert_copied
-        && let Some(after_insert) = items.iter().position(|(_, id)| *id == "ui:insertCells")
+        && let Some(after_insert) = items.iter().position(|(_, id)| matches!(*id, "ui:insertCells" | "home.insertColumns" | "home.insertRows"))
     {
         items.insert(after_insert + 1, item);
     }
