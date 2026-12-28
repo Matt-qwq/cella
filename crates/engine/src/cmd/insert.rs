@@ -2906,4 +2906,133 @@ mod tests {
         s.execute("edit.undo", json!({})).unwrap();
         assert_eq!(equation_of(&s, id).source, "a");
     }
+
+    /// FIX-1: an equation anchored at B5 must follow three rows inserted at the top to B8,
+    /// exactly as a shape with the same anchor does (`shift_sheet_features` used to enumerate
+    /// charts, images and shapes, but not equations).
+    #[test]
+    fn equation_at_b5_moves_to_b8_when_three_rows_are_inserted_at_the_top() {
+        let mut s = Session::new();
+        s.new_workbook();
+        let id = u32::try_from(
+            s.execute("insert.equation", json!({"at": "B5", "text": "a+b", "width": 160, "height": 48})).unwrap()["equation"].as_u64().unwrap_or(0),
+        )
+        .unwrap_or(0);
+        let shape_id = u32::try_from(
+            s.execute("insert.shape", json!({"kind": "rectangle", "at": "B5", "width": 160, "height": 48})).unwrap()["shape"].as_u64().unwrap_or(0),
+        )
+        .unwrap_or(0);
+        assert_eq!(equation_of(&s, id).anchor.cell, CellRef::parse("B5").unwrap());
+        assert_eq!(equation_of(&s, id).anchor, shape_of(&s, shape_id).anchor, "same anchor before the edit");
+
+        s.execute("home.insertRows", json!({"rows": "1:1", "count": 3})).unwrap();
+
+        let eq = equation_of(&s, id);
+        assert_eq!(eq.anchor.cell, CellRef::parse("B8").unwrap(), "three rows inserted at row 1 carry B5 to B8");
+        assert_eq!(eq.anchor, shape_of(&s, shape_id).anchor, "an equation follows its cells exactly as a shape does");
+        assert!(
+            (eq.anchor.width - 160.0).abs() < 0.01 && (eq.anchor.height - 48.0).abs() < 0.01,
+            "inserting above both edges does not resize: {:?}",
+            eq.anchor
+        );
+
+        // Undo takes it back to B5; redo carries it to B8 again.
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(equation_of(&s, id).anchor.cell, CellRef::parse("B5").unwrap(), "undo of the insert");
+        assert_eq!(equation_of(&s, id).anchor, shape_of(&s, shape_id).anchor);
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(equation_of(&s, id).anchor.cell, CellRef::parse("B8").unwrap(), "redo of the insert");
+
+        // And the moved anchor is what a saved file holds.
+        let bytes = cella_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+        let back = cella_xlsx::read_xlsx(&bytes).unwrap().0;
+        let sheet = back.sheet(0).unwrap();
+        assert_eq!(sheet.equations.len(), 1);
+        assert_eq!(sheet.equations[0].anchor.cell, CellRef::parse("B8").unwrap(), "the equation reopens at B8");
+        assert_eq!(sheet.equations[0].source, "a+b");
+        assert_eq!(sheet.equations[0].anchor.mode, cella_model::AnchorMode::MoveAndSize);
+        assert_eq!(sheet.equations[0].anchor.cell, sheet.shapes[0].anchor.cell, "reopened, the equation still sits where its shape sits");
+    }
+
+    /// FIX-1 across the structural edits and every anchor mode: equations on rows and columns
+    /// inserted and deleted move (and, for "move and size", resize) exactly as shapes with the
+    /// same anchor do, while absolute ones stay put.
+    #[test]
+    fn equations_follow_row_and_column_edits_in_every_anchor_mode_like_shapes() {
+        let mut s = Session::new();
+        s.new_workbook();
+        // (equation id, shape id) per mode, all the same size at different cells.
+        let mut ids: Vec<(u32, u32)> = Vec::new();
+        for (at, mode) in [("B5", "moveAndSize"), ("D5", "moveOnly"), ("F5", "absolute")] {
+            let id = u32::try_from(
+                s.execute("insert.equation", json!({"at": at, "text": mode, "width": 160, "height": 48, "mode": mode})).unwrap()["equation"]
+                    .as_u64()
+                    .unwrap_or(0),
+            )
+            .unwrap_or(0);
+            let shape_id = u32::try_from(
+                s.execute("insert.shape", json!({"kind": "rectangle", "at": at, "width": 160, "height": 48, "mode": mode})).unwrap()["shape"]
+                    .as_u64()
+                    .unwrap_or(0),
+            )
+            .unwrap_or(0);
+            assert_eq!(equation_of(&s, id).anchor, shape_of(&s, shape_id).anchor, "{mode} starts where its shape starts");
+            ids.push((id, shape_id));
+        }
+        let cells = |s: &Session| ids.iter().map(|&(id, _)| equation_of(s, id).anchor.cell.to_string()).collect::<Vec<_>>();
+        let like_shapes = |s: &Session| {
+            for &(id, shape_id) in &ids {
+                assert_eq!(equation_of(s, id).anchor, shape_of(s, shape_id).anchor, "equation {id} matches its shape");
+            }
+        };
+
+        // Insert 3 rows at the top, then 2 columns at the left: move modes follow, absolute stays.
+        s.execute("home.insertRows", json!({"rows": "1:1", "count": 3})).unwrap();
+        assert_eq!(cells(&s).join(","), "B8,D8,F5");
+        like_shapes(&s);
+        s.execute("home.insertColumns", json!({"cols": "A:A", "count": 2})).unwrap();
+        assert_eq!(cells(&s).join(","), "D8,F8,F5");
+        like_shapes(&s);
+
+        // A row inserted inside the span (row 10; the boxes start at row 8 and are 48pt tall):
+        // "move and size" grows by one row, "move only" keeps its size, absolute does nothing.
+        s.execute("home.insertRows", json!({"rows": "10:10"})).unwrap();
+        assert_eq!(cells(&s).join(","), "D8,F8,F5");
+        assert!((equation_of(&s, ids[0].0).anchor.height - 68.0).abs() < 0.01, "moveAndSize grew by a row: {:?}", equation_of(&s, ids[0].0).anchor);
+        assert!((equation_of(&s, ids[1].0).anchor.height - 48.0).abs() < 0.01, "moveOnly kept its size");
+        assert!((equation_of(&s, ids[2].0).anchor.height - 48.0).abs() < 0.01, "absolute kept its size");
+        like_shapes(&s);
+
+        // Delete 2 rows at the top and 2 columns at the left: the movers come back up and left.
+        s.execute("home.deleteRows", json!({"rows": "1:2"})).unwrap();
+        assert_eq!(cells(&s).join(","), "D6,F6,F5");
+        s.execute("home.deleteColumns", json!({"cols": "A:B"})).unwrap();
+        assert_eq!(cells(&s).join(","), "B6,D6,F5");
+        like_shapes(&s);
+
+        // Deleting the movers' own row collapses them onto the row that takes its place and
+        // shrinks the "move and size" one; the absolute equation is untouched.
+        s.execute("home.deleteRows", json!({"rows": "6:6"})).unwrap();
+        assert_eq!(cells(&s).join(","), "B6,D6,F5");
+        assert!((equation_of(&s, ids[0].0).anchor.height - 48.0).abs() < 0.01, "moveAndSize shrank back: {:?}", equation_of(&s, ids[0].0).anchor);
+        like_shapes(&s);
+
+        // One undo step undoes exactly that delete.
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(cells(&s).join(","), "B6,D6,F5");
+        assert!((equation_of(&s, ids[0].0).anchor.height - 68.0).abs() < 0.01, "undo restored the grown height");
+        like_shapes(&s);
+
+        // Saved and reopened, every equation still sits where its shape sits, in its own mode.
+        let bytes = cella_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+        let back = cella_xlsx::read_xlsx(&bytes).unwrap().0;
+        let sheet = back.sheet(0).unwrap();
+        assert_eq!(sheet.equations.len(), 3);
+        assert_eq!(sheet.shapes.len(), 3);
+        for (eq, sh) in sheet.equations.iter().zip(&sheet.shapes) {
+            assert_eq!(eq.anchor.cell, sh.anchor.cell, "reopened equation and shape agree");
+            assert_eq!(eq.anchor.mode, sh.anchor.mode, "reopened equation keeps its mode");
+        }
+        assert_eq!(sheet.equations[2].anchor.cell, CellRef::parse("F5").unwrap(), "the absolute equation never moved");
+    }
 }

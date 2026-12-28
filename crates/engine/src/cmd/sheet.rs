@@ -140,6 +140,7 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
         .map(|o| &o.anchor)
         .chain(sh.images.iter().map(|o| &o.anchor))
         .chain(sh.shapes.iter().map(|o| &o.anchor))
+        .chain(sh.equations.iter().map(|o| &o.anchor))
         .map(|a| anchor_corner(sh, a))
         .collect();
     // Line info. The entries live under physical ids now, so a structural edit only moves the
@@ -200,13 +201,15 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
     sh.rich_texts = std::mem::take(&mut sh.rich_texts).into_iter().filter_map(|(c, v)| map_cell(c).map(|c| (c, v))).collect();
     sh.external_caches = std::mem::take(&mut sh.external_caches).into_iter().filter_map(|(c, v)| map_cell(c).map(|c| (c, v))).collect();
     // Floating objects follow their anchor lines per their [`AnchorMode`]. Corners were snapshotted
-    // as charts ++ images ++ shapes, matching the three slices below. New anchors are computed
-    // against the post-shift grid first (the re-fit needs its sizes), then written back.
+    // as charts ++ images ++ shapes ++ equations, matching the four slices below. New anchors are
+    // computed against the post-shift grid first (the re-fit needs its sizes), then written back.
     let anchored = |ui: usize, a: Anchor| -> Anchor { obj_corners.get(ui).map_or(a, |&corner| shift_anchor(sh, a, corner, axis, at, &map_line)) };
     let new_charts: Vec<Anchor> = sh.charts.iter().enumerate().map(|(i, o)| anchored(i, o.anchor)).collect();
     let new_images: Vec<Anchor> = sh.images.iter().enumerate().map(|(i, o)| anchored(new_charts.len() + i, o.anchor)).collect();
     let base = new_charts.len() + new_images.len();
     let new_shapes: Vec<Anchor> = sh.shapes.iter().enumerate().map(|(i, o)| anchored(base + i, o.anchor)).collect();
+    let base = base + new_shapes.len();
+    let new_equations: Vec<Anchor> = sh.equations.iter().enumerate().map(|(i, o)| anchored(base + i, o.anchor)).collect();
     for (o, a) in sh.charts.iter_mut().zip(new_charts) {
         o.anchor = a;
     }
@@ -214,6 +217,9 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
         o.anchor = a;
     }
     for (o, a) in sh.shapes.iter_mut().zip(new_shapes) {
+        o.anchor = a;
+    }
+    for (o, a) in sh.equations.iter_mut().zip(new_equations) {
         o.anchor = a;
     }
     for sp in sh.sparklines.iter_mut() {
