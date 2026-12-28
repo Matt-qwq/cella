@@ -4126,6 +4126,16 @@ fn xlsb_fixture() -> Vec<u8> {
     text.extend(0u32.to_le_bytes());
     text.extend(wide("Original data"));
     record(&mut sheet, 6, &text);
+    // C1: 42^2 (PtgPow is outside the decoded subset), cached as 1764. The cache is
+    // kept and a warning reports the unsupported formula instead of decoding it.
+    let mut added = 2u32.to_le_bytes().to_vec(); // C1
+    added.extend([0; 4]);
+    added.extend(1764.0f64.to_le_bytes());
+    added.extend([0; 2]); // Formula flags
+    added.extend(7u32.to_le_bytes());
+    added.extend([0x1e, 42, 0, 0x1e, 2, 0, 0x07]); // PtgInt(42) PtgInt(2) PtgPow
+    added.extend(0u32.to_le_bytes());
+    record(&mut sheet, 9, &added); // FmlaNum
     record(&mut sheet, 146, &[]);
     record(&mut sheet, 130, &[]);
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -4695,17 +4705,29 @@ fn xlsb_import_keeps_cached_values_and_reports_limits() {
         let mut s = s();
         let r = s.execute("file.open", json!({"name": name, "base64": crate::io::base64_encode(&bytes)})).unwrap();
         assert!(!r["warnings"].as_array().unwrap().is_empty());
+        assert!(
+            r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().is_some_and(|t| t.contains("unsupported"))),
+            "the unsupported PtgPow formula is reported: {r:?}"
+        );
         assert!(s.take_ui_requests().iter().any(|r| matches!(r, crate::UiRequest::Message(_))));
         assert!(s.doc().unwrap().path.is_none());
         assert!(s.doc().unwrap().display_title().ends_with(".xlsx"));
         assert_eq!(v(&s, "A1"), Value::Number(42.0));
         assert_eq!(v(&s, "B1"), Value::from("Original data"));
-        assert!(s.doc().unwrap().wb.active().unwrap().cell(CellRef::parse("A1").unwrap()).unwrap().formula.is_none());
+        // A1's single PtgInt decodes to the live formula =42, cached value included.
+        let a1 = CellRef::parse("A1").unwrap();
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().cell(a1).unwrap().formula.as_ref().and_then(|f| f.text_at(a1)).as_deref(), Some("42"));
+        // C1's PtgPow formula is outside the decoded subset: its cache is kept as a
+        // plain value, with the warning asserted above.
+        assert_eq!(v(&s, "C1"), Value::Number(1764.0));
+        assert!(s.doc().unwrap().wb.active().unwrap().cell(CellRef::parse("C1").unwrap()).unwrap().formula.is_none());
         s.execute("cell.set", json!({"cell": "B1", "input": "Changed"})).unwrap();
-        assert_eq!(v(&s, "A1"), Value::Number(42.0)); // Imported formula caches are constants.
+        assert_eq!(v(&s, "A1"), Value::Number(42.0)); // =42 recalculates to the same constant.
         let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
         s.execute("file.open", json!({"name": "imported.xlsx", "base64": saved["base64"]})).unwrap();
         assert_eq!(v(&s, "A1"), Value::Number(42.0));
+        // The decoded formula is still a live formula after the XLSX round-trip.
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().cell(a1).unwrap().formula.as_ref().and_then(|f| f.text_at(a1)).as_deref(), Some("42"));
     }
 }
 
