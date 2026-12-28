@@ -462,15 +462,22 @@ pub fn series(cx: &mut Ctx, sheet: usize, r: RangeRef, rows: bool, kind: &str, s
         let Some(start) = sh.value(first_cell).as_f64() else { continue };
         let style = sh.style_id(first_cell);
         let mut v = start;
+        // Steps count written cells only: a vertical series skips rows an AutoFilter hides
+        // (the same rule as `fill`), and a skipped row does not consume a step.
+        let mut step_no: i64 = 0;
         for i in 1..len {
+            if !rows && sh.is_row_filtered(r.start.row + i) {
+                continue;
+            }
+            step_no += 1;
             let prev = v;
             v = match kind {
                 "growth" => v * step,
                 "date" => {
                     let d = datetime_from_serial(sys, v);
                     match (unit, d) {
-                        ("month", Some(_)) => (step as i64).checked_mul(i as i64).and_then(|m| add_months_clamped(sys, start, m)).unwrap_or(v),
-                        ("year", Some(_)) => (step as i64).checked_mul(i as i64 * 12).and_then(|m| add_months_clamped(sys, start, m)).unwrap_or(v),
+                        ("month", Some(_)) => (step as i64).checked_mul(step_no).and_then(|m| add_months_clamped(sys, start, m)).unwrap_or(v),
+                        ("year", Some(_)) => (step as i64).checked_mul(step_no * 12).and_then(|m| add_months_clamped(sys, start, m)).unwrap_or(v),
                         ("weekday", Some(_)) => {
                             let mut n = v;
                             let mut left = step.abs() as i64;

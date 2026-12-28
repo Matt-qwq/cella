@@ -59,3 +59,19 @@ fn fill_down_still_fills_a_row_hidden_by_hand() {
 
     assert_eq!(value(&s, "B4"), Value::Text("成功".into()), "a hand-hidden row is still filled");
 }
+
+#[test]
+fn fill_series_skips_filter_hidden_rows_and_counts_only_written_steps() {
+    let mut s = statuses();
+    s.execute("insert.table", json!({"range": "A1:B6", "header": true, "name": "T"})).expect("table");
+    s.execute("data.filterBy", json!({"range": "A1:B6", "column": "A", "values": ["成功"]})).expect("filter");
+
+    s.execute("cell.set", json!({"cell": "B2", "input": "1"})).expect("series seed");
+    s.execute("edit.fillSeries", json!({"range": "B2:B6", "direction": "columns", "type": "linear", "step": 1})).expect("series");
+
+    assert_eq!(value(&s, "B2"), Value::Number(1.0));
+    assert_eq!(value(&s, "B3"), Value::Empty, "a filtered-out row is not written");
+    assert_eq!(value(&s, "B4"), Value::Number(2.0), "steps count written cells only");
+    assert_eq!(value(&s, "B5"), Value::Empty, "a filtered-out row is not written");
+    assert_eq!(value(&s, "B6"), Value::Number(3.0));
+}
