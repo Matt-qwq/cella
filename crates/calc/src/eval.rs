@@ -208,6 +208,21 @@ pub trait Host {
         None
     }
 
+    /// `COUNTIFS` with two criteria pairs: how many rows match both criteria over two
+    /// one-column blocks on the same rows, blanks included where a criterion matches
+    /// one. `None` when either block holds a cell only the evaluator can price (a
+    /// formula, an array, a spill), and the caller builds the arrays instead.
+    fn countifs_columns(
+        &mut self,
+        _sheet: usize,
+        _a: RangeRef,
+        _crit_a: &cella_functions::Criterion,
+        _b: RangeRef,
+        _crit_b: &cella_functions::Criterion,
+    ) -> Option<u64> {
+        None
+    }
+
     /// The one-pair criteria aggregate (`SUMIF`, `AVERAGEIF`): `target` summed — or averaged over
     /// its matched numbers — over the rows where `criteria` satisfies `criterion`. Both blocks one
     /// column over the same rows, on a sheet with no spill. `None` when the shape is anything else.

@@ -8,7 +8,7 @@ use cella_formula::Expr;
 use cella_functions::Arg;
 
 use super::format::r1c1_to_a1;
-use super::{Area, Ev, Evaluator, FnCtx, MAX_CELLS, err};
+use super::{Area, Ev, Evaluator, FnCtx, MAX_CELLS, err, trimmed};
 
 impl<'h> Evaluator<'h> {
     /// Whole rows/columns trimmed for ROW()/COLUMN() arrays.
@@ -334,12 +334,76 @@ impl<'h> Evaluator<'h> {
 
     /// `COUNTIFS` with one criteria pair is `COUNTIF`'s question, with one difference Excel
     /// documents: a text criterion past 255 UTF-16 units is `#VALUE!` for `COUNTIF` and is
-    /// **truncated** for the *IFS family. `truncate` is that difference.
+    /// **truncated** for the *IFS family. `truncate` is that difference. Two pairs over two
+    /// one-column blocks on the same rows take the scan in `countifs_two`; anything else
+    /// stays with the library.
     pub(super) fn countifs(&mut self, args: &[Expr]) -> Option<Ev> {
-        if args.len() != 2 {
+        match args.len() {
+            2 => self.countif_with(args, true),
+            4 => self.countifs_two(args),
+            _ => None,
+        }
+    }
+
+    /// `COUNTIFS(range, crit, range, crit)` over two one-column blocks: the library
+    /// builds both blocks into arrays first; the host answers from the stored cells
+    /// instead (see `Host::countifs_columns`).
+    ///
+    /// Literal criteria only. The criteria are evaluated before the host is asked,
+    /// and on a decline the general path evaluates them again — harmless for a
+    /// plain literal, a second evaluation (or a different answer) for anything
+    /// else, so a reference or a computation keeps the library's single pass.
+    /// Ranges likewise must be plain static references, checked before anything
+    /// is evaluated (`one_column` evaluates its argument): an OFFSET/INDIRECT-shaped
+    /// range the scan declined would be evaluated a second time by the library
+    /// path, and for a volatile range that is a different question the second time.
+    /// Every other mismatch of shape declines the same way: nothing is answered
+    /// from a partial scan, and an error is never swallowed into a count.
+    fn countifs_two(&mut self, args: &[Expr]) -> Option<Ev> {
+        let literal = |e: &Expr| matches!(e, Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_));
+        if !literal(args.get(1)?) || !literal(args.get(3)?) {
             return None;
         }
-        self.countif_with(args, true)
+        let static_ref = |e: &Expr| matches!(e, Expr::Ref(_));
+        if !static_ref(args.first()?) || !static_ref(args.get(2)?) {
+            return None;
+        }
+        let (sheet_a, mut range_a) = self.one_column(args.first()?)?;
+        let (sheet_b, mut range_b) = self.one_column(args.get(2)?)?;
+        if sheet_a != sheet_b || range_a.start.row != range_b.start.row || range_a.end.row != range_b.end.row {
+            return None;
+        }
+        // Trimmed exactly as the general path reads them (`area_value`): a whole
+        // column stands for its used rows, so blank-matching criteria count
+        // blanks only there. Afterwards the heights still agree (same sheet,
+        // same start); a height of one stays with the library.
+        if trimmed(range_a) {
+            range_a = self.trim(&Area { sheet: sheet_a, range: range_a });
+        }
+        if trimmed(range_b) {
+            range_b = self.trim(&Area { sheet: sheet_b, range: range_b });
+        }
+        if range_a.height() != range_b.height() || range_a.height() <= 1 {
+            return None;
+        }
+        // The *IFS truncation, as `countif_with` applies it to the one-pair form.
+        let crit_a = cella_functions::Criterion::parse_arg_truncated(&self.value(args.get(1)?));
+        let crit_b = cella_functions::Criterion::parse_arg_truncated(&self.value(args.get(3)?));
+        let rows = u64::from(range_a.height());
+        // The general path's full charge beyond evaluation, so a formula that
+        // exhausted its work there still does here: `area_value` spends h per
+        // range read (2h) and `builtin` spends the values handed over — both
+        // arrays plus the two criteria (2h + 2). The `self.eval` charges for
+        // the arguments themselves are spent either way.
+        let work = 4 * rows + 2;
+        if self.work < work {
+            return None;
+        }
+        let count = self.host.countifs_columns(sheet_a, range_a, &crit_a, range_b, &crit_b)?;
+        if !self.spend(work) {
+            return Some(err(CellError::Calc));
+        }
+        Some(Ev::V(Value::number(count as f64)))
     }
 
     fn countif_with(&mut self, args: &[Expr], truncate: bool) -> Option<Ev> {

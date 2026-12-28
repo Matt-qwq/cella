@@ -1852,6 +1852,89 @@ impl Host for PassHost<'_> {
         Some(matched)
     }
 
+    fn countifs_columns(
+        &mut self,
+        sheet: usize,
+        a: RangeRef,
+        crit_a: &cella_functions::Criterion,
+        b: RangeRef,
+        crit_b: &cella_functions::Criterion,
+    ) -> Option<u64> {
+        use cella_functions::CellView;
+        use cella_model::Packed;
+
+        let sh = self.wb.sheet(sheet)?;
+        // The guards `countif_column` keeps, plus this question's shape: both
+        // blocks one column over the same rows.
+        if self.iterate
+            || self.spill_index.has_sheet(sheet)
+            || !sh.spill_ranges.is_empty()
+            || a.width() != 1
+            || b.width() != 1
+            || a.start.row != b.start.row
+            || a.end.row != b.end.row
+            || a.height() <= 1
+        {
+            return None;
+        }
+        // One bit per row per column, holding the effective match: a row the walk
+        // never meets keeps the default (whether the criterion matches a blank),
+        // a visited row is set or cleared to what its stored cell does. A sheet
+        // is at most 1,048,576 rows, so each bitmap is at most 128 KiB.
+        let rows = a.height() as usize;
+        let words = rows.div_ceil(64);
+        let fill = |c: &cella_functions::Criterion| {
+            if c.matches_view(CellView::Empty) { u64::MAX } else { 0 }
+        };
+        let mut bits_a = vec![fill(crit_a); words];
+        let mut bits_b = vec![fill(crit_b); words];
+        for (range, crit, bits) in [(a, crit_a, &mut bits_a), (b, crit_b, &mut bits_b)] {
+            let mut complete = true;
+            sh.cells.visit_packed(range, &mut |at, packed| {
+                let Some(packed) = packed else {
+                    // A formula or an array: only the general path knows its value.
+                    complete = false;
+                    return false;
+                };
+                let hit = match packed {
+                    Packed::Number(n) => crit.matches_view(CellView::Number(n)),
+                    Packed::Text(t) => crit.matches_view(CellView::Text(t)),
+                    Packed::Bool(v) => crit.matches_view(CellView::Bool(v)),
+                    Packed::Error(e) => crit.matches_view(CellView::Error(e)),
+                };
+                let off = (at.row - range.start.row) as usize;
+                if let Some(word) = bits.get_mut(off / 64) {
+                    let mask = 1u64 << (off % 64);
+                    if hit {
+                        *word |= mask;
+                    } else {
+                        *word &= !mask;
+                    }
+                }
+                true
+            });
+            if !complete {
+                return None;
+            }
+        }
+        // Bits past the last row ride along in the all-ones default; mask them out.
+        let tail = rows % 64;
+        if tail != 0 {
+            let mask = (1u64 << tail) - 1;
+            if let Some(w) = bits_a.last_mut() {
+                *w &= mask;
+            }
+            if let Some(w) = bits_b.last_mut() {
+                *w &= mask;
+            }
+        }
+        let mut count = 0u64;
+        for (x, y) in bits_a.iter().zip(bits_b.iter()) {
+            count += u64::from((x & y).count_ones());
+        }
+        Some(count)
+    }
+
     fn criteria_columns(
         &mut self,
         target: crate::eval::Area,
