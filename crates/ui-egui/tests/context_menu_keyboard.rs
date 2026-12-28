@@ -279,6 +279,22 @@ fn d_in_the_cell_menu_deletes_selected_whole_rows_without_a_dialog() {
     assert_eq!(value(&h, "A1"), Value::from(5.0), "the row below the selection moved up");
 }
 
+/// The multi-area form: several whole columns selected at once (Ctrl-clicked in the
+/// header) delete together from the cell menu, not just the active area.
+#[test]
+fn d_in_the_cell_menu_deletes_several_selected_whole_columns_without_a_dialog() {
+    let mut h = harness();
+    let s = &mut h.state_mut().session;
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1, 2, 3]]})).unwrap();
+    s.execute("selection.set", json!({"range": "A:A,C:C"})).unwrap();
+    key(&mut h, Key::F10, Modifiers::SHIFT);
+    h.input_mut().events.push(Event::Text("d".into()));
+    h.run_steps(2);
+    assert!(h.state().dialog.is_none(), "several whole columns delete straight from the cell menu, no dialog");
+    assert_eq!(value(&h, "A1"), Value::from(2.0), "the unselected column B moved left");
+    assert_eq!(value(&h, "B1"), Value::Empty, "both selected columns are gone");
+}
+
 /// The Insert counterpart: a single whole-column selection inserts straight from the cell
 /// menu, mirroring Ctrl+Shift+=. Several areas keep the dialog, as the shortcut does.
 #[test]
