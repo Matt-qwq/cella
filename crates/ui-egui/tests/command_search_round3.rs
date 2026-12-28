@@ -766,10 +766,26 @@ fn assert_menu_command_is_safe(query: &str, id: &str, session: Session, dialogs:
     type_text(&mut h, query);
     let dialog = dialog_rect(&h, "commandSearch");
     assert_first_row(&h, dialog, id, None);
-    let before = guard(&h);
+    let mut expected = guard(&h);
+    if id == "data.sort" {
+        // Custom Sort from search deliberately journals exactly one intent --
+        // ("data.sort", {"warnPartial": true}) -- which opens the Sort dialog
+        // and sorts nothing yet. Fold just that entry into the expected guard
+        // and let assert_unchanged verify every field (document, undo,
+        // revision, ...). Every other command keeps the strict expectation.
+        expected.journal.push(("data.sort".to_string(), json!({"warnPartial": true})));
+    }
     press(&mut h, Key::Enter);
     h.run_steps(6);
-    assert_unchanged(&h, &before, &format!("{query} + Enter must not run {id} with empty params"));
+    assert_unchanged(&h, &expected, &format!("{query} + Enter must not run {id} with empty params"));
+    if id == "data.sort" {
+        assert_eq!(
+            h.state().dialog.as_ref().map(|d| d.name.as_str()),
+            Some("sort"),
+            "{query} + Enter opens the sort dialog, sorts nothing, and journals only the warnPartial intent"
+        );
+        return;
+    }
     match h.state().dialog.as_ref().map(|d| d.name.as_str()) {
         Some("commandSearch") => {
             let dialog = dialog_rect(&h, "commandSearch");
@@ -786,7 +802,7 @@ fn assert_menu_command_is_safe(query: &str, id: &str, session: Session, dialogs:
         Some(name) if dialogs.contains(&name) => {
             assert_eq!(
                 h.state().session.journal.last().map(|(id, _)| id.as_str()),
-                before.journal.last().map(|(id, _)| id.as_str()),
+                expected.journal.last().map(|(id, _)| id.as_str()),
                 "opening the dialog runs no command"
             );
         }

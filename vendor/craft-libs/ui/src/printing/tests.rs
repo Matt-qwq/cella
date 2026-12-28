@@ -101,7 +101,7 @@ fn discovery_and_controls_do_not_submit_a_job() {
     let ctx = egui::Context::default();
     // Local patch (see vendor/craft-libs/README.md): epaint 0.36 asserts in `Drop` that a frame's
     // texture deltas were applied, and a headless test has no renderer to apply them to.
-    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| state.show(ui, egui::Id::new("print"), &discover, &labels));
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| state.show(ui, egui::Id::unique("print"), &discover, &labels));
     output.textures_delta.clear();
     assert_eq!(state.settings.printer, "Office");
     assert!(state.ready());
@@ -138,7 +138,7 @@ fn localized_controls_fit_narrow_ui_and_disable_while_submitting() {
         // frame's texture deltas were applied; a headless test applies none.
         let mut output = ctx.run_ui(
             egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(220.0, 360.0))), events, ..Default::default() },
-            |ui| state.show(ui, egui::Id::new("print"), &discover, &labels),
+            |ui| state.show(ui, egui::Id::unique("print"), &discover, &labels),
         );
         output.textures_delta.clear();
         output

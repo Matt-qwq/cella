@@ -77,8 +77,8 @@ fn egui_svg_loader_rasterizes_both_styles_at_multiple_pixel_sizes() {
             ctx.include_bytes(uri.clone(), Bytes::Shared(bytes));
             let result = ctx.try_load_image(&uri, egui::load::SizeHint::Size { width: size, height: size, maintain_aspect_ratio: true }).unwrap();
             let egui::load::ImagePoll::Ready { image } = result else { panic!("embedded SVG did not load synchronously") };
-            assert_eq!(image.size, [size as usize, size as usize]);
-            assert!(image.pixels.iter().any(|pixel| pixel.a() != 0));
+            assert_eq!(image.resolution(), [size as usize, size as usize]);
+            assert!(image.pixels().iter().any(|pixel| pixel.a() != 0));
         }
     }
 }

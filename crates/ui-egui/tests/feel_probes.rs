@@ -316,7 +316,14 @@ fn message_box_keeps_its_enter_while_composing() {
     frame(&ctx, &mut app, 0.05, vec![preedit("n")]);
     frame(&ctx, &mut app, 0.06, vec![preedit("ni")]);
     app.message = Some(("Cella".into(), "heads up".into()));
+    // The box's first drawn frame is this one: an Enter arriving with it must
+    // not dismiss it unseen (the born-box guard in widgets::message_box keeps
+    // a dialog's own refusing Enter from closing the alert it just raised).
+    // The editor still must not commit on that Enter.
     frame(&ctx, &mut app, 0.07, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(app.message.is_some(), "the birth-frame Enter does not dismiss the message box");
+    frame(&ctx, &mut app, 0.08, vec![Event::Key { key: Key::Enter, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE }]);
+    frame(&ctx, &mut app, 0.09, vec![key(Key::Enter, Modifiers::NONE)]);
     assert!(app.message.is_none(), "the message box got its Enter and dismissed");
     assert!(app.editor.is_some(), "the edit itself stayed open");
     assert_eq!(typed(&app), "orig", "the Enter did not commit the cell, and the abandoned composition restored the original text");

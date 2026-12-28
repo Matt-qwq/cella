@@ -8,7 +8,7 @@
 
 use cella_engine::Session;
 use cella_ui_egui::SheetApp;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use serde_json::json;
 
 type Harness = egui_kittest::Harness<'static, SheetApp>;
@@ -52,6 +52,14 @@ fn open(h: &mut Harness, range: &str) {
     h.run_steps(4);
 }
 
+/// Every displayed value in A1:C7, row-major -- the whole fixture footprint.
+fn snapshot_all(h: &Harness) -> Vec<String> {
+    (0..7)
+        .flat_map(|r| (0..3).map(move |c| (r, c)))
+        .map(|(r, c)| h.state().session.active().unwrap().wb.active().unwrap().value(cella_engine::core::CellRef::new(r, c)).display())
+        .collect()
+}
+
 /// The form carries one tick per column, named after the column's header cell.
 #[test]
 fn the_dialog_lists_the_columns_by_their_headers() {
@@ -72,6 +80,12 @@ fn the_dialog_lists_the_columns_by_their_headers() {
 #[test]
 fn unticking_columns_compares_only_the_ticked_ones() {
     let mut h = harness(sheet());
+    // Make the three North rows whole-row distinct first (one City changed, one
+    // Sales changed): they can only merge if comparison really uses Region alone.
+    h.state_mut().run("cell.set", json!({"cell": "B4", "input": "Dalian"})).unwrap();
+    h.state_mut().run("cell.set", json!({"cell": "C6", "input": "999"})).unwrap();
+    let region_before: Vec<String> =
+        (0..7).map(|r| h.state().session.active().unwrap().wb.active().unwrap().value(cella_engine::core::CellRef::new(r, 0)).display()).collect();
     // The cursor inside the block: the dialog finds the current region by itself.
     h.state_mut().run("selection.set", json!({"cell": "B3"})).unwrap();
     h.state_mut().open_dialog("removeDuplicates", json!({}));
@@ -80,9 +94,17 @@ fn unticking_columns_compares_only_the_ticked_ones() {
     h.get_by_label("B   City").click();
     h.get_by_label("C   Sales").click();
     h.run_steps(2);
-    h.get_by_label("OK").click();
+    h.get_by_label("Check duplicates").click();
     h.run_steps(4);
-    assert!(h.state().dialog.is_none(), "the dialog closes on OK");
+    h.get_by_label("Remove duplicates").click();
+    h.run_steps(2);
+    let region_armed: Vec<String> =
+        (0..7).map(|r| h.state().session.active().unwrap().wb.active().unwrap().value(cella_engine::core::CellRef::new(r, 0)).display()).collect();
+    assert_eq!(region_armed, region_before, "check and arm must not modify data before confirm");
+    // Region-only duplicates in this fixture: North x3 -> 2 go, East x2 -> 1 goes.
+    h.get_by_label("Confirm removal of 3").click();
+    h.run_steps(4);
+    assert!(h.state().dialog.is_none(), "the dialog closes on confirm");
     let got: Vec<String> = (1..=6)
         .map(|r| h.state().session.active().unwrap().wb.active().unwrap().value(cella_engine::core::CellRef::new(r - 1, 0)).display())
         .collect();
@@ -94,20 +116,37 @@ fn unticking_columns_compares_only_the_ticked_ones() {
 #[test]
 fn the_dialog_reports_what_it_removed() {
     let mut h = harness(sheet());
+    let all_before = snapshot_all(&h);
     h.state_mut().run("selection.set", json!({"cell": "B3"})).unwrap();
     h.state_mut().open_dialog("removeDuplicates", json!({}));
     h.run_steps(4);
-    h.get_by_label("OK").click();
+    h.get_by_label("Check duplicates").click();
+    h.run_steps(4);
+    h.get_by_label("Remove duplicates").click();
+    h.run_steps(2);
+    let all_armed = snapshot_all(&h);
+    assert_eq!(all_armed, all_before, "check and arm must not modify data before confirm");
+    // Whole-row duplicates in this fixture: North three identical rows (two go),
+    // East twice (one goes), South once -- confirm count 3, kept 3 data rows.
+    h.get_by_label("Confirm removal of 3").click();
     h.run_steps(4);
     let (text, _) = h.state().toast.clone().expect("a run that removed rows says how many");
-    // Whole rows: North three times (two go), East twice (one goes), South once.
     assert_eq!(text, "Removed 3 duplicate rows, kept 3");
+    let all_after = snapshot_all(&h);
 
-    // Nothing left to remove: the same dialog, the other sentence.
+    // Nothing left to remove: checking reports it in the dialog and removal
+    // stays unavailable -- pressing it changes nothing and submits nothing.
     h.state_mut().open_dialog("removeDuplicates", json!({}));
     h.run_steps(4);
-    h.get_by_label("OK").click();
+    h.get_by_label("Check duplicates").click();
     h.run_steps(4);
-    let (text, _) = h.state().toast.clone().expect("a run that found nothing says so");
-    assert_eq!(text, "No duplicate rows found");
+    assert!(h.state().dialog.is_some(), "a check that finds nothing keeps the dialog open");
+    assert!(h.query_by_label_contains("No duplicate rows found in").is_some(), "the dialog itself reports that no duplicates were found");
+    assert!(h.get_by_label("Remove duplicates").accesskit_node().is_disabled(), "removal is unavailable after a clean check");
+    assert!(h.query_by_label("Confirm removal of 3").is_none(), "no armed confirm button appears after a clean check");
+    h.get_by_label("Remove duplicates").click();
+    h.run_steps(2);
+    assert!(h.state().dialog.is_some(), "unavailable removal does not close or submit the dialog");
+    let all_final = snapshot_all(&h);
+    assert_eq!(all_final, all_after, "a no-duplicate check removes nothing");
 }

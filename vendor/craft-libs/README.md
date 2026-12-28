@@ -32,6 +32,13 @@ The licence texts and the upstream NOTICE are in this directory (`LICENSE-MIT`, 
   *shape* (the ratio must agree within 1 %, the scale within 0.99-4.01), which is what it is for; the
   printed image is drawn at the page's own size either way. Found on a machine whose display scale
   changed between two gate runs, with the same test binary passing before it.
+- `ui/src/*/tests.rs` (2026-12-27): egui 0.38 test-code API replacements — `Id::new` became
+  `Id::unique` (the deprecated `new` already delegated to `unique`, so ids are unchanged),
+  `Ui::id()` became `Ui::scope_id()`, and `icons/tests.rs` reads `ColorImage` through its
+  `size()`/`pixels()` methods now that the fields are private. Test code only; nothing outside
+  tests changed. The same entry covers the `docking/tests.rs` group-header placeholder: the
+  test font set has no U+22EE glyph (epaint 0.38 panics on missing glyphs), so the fixture's
+  decorative `⋮` became ASCII `:`; no assertion reads that glyph.
 
 **Updating:** copy the two directories from a newer `craft-libs` revision, re-apply those manifest
 edits, and run `cargo check --workspace` plus `cargo xtask layers`. If a newer revision adds crates

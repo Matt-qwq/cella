@@ -44,7 +44,7 @@ fn pivot_session() -> Session {
 fn the_pivot_field_list_speaks_chinese() {
     let h = harness(pivot_session(), Language::Zh);
     // The caption, its hint, the four areas and the pane's own buttons.
-    for label in ["数据透视表字段", "选择要添加到报表的字段：", "用字段菜单在各区域之间移动：", "行", "列", "值", "筛选器", "刷新", "计算字段…"]
+    for label in ["数据透视表字段", "选择要添加到报表的字段：", "将字段拖到区域，或使用字段菜单：", "行", "列", "值", "筛选器", "刷新", "计算字段…"]
     {
         assert!(h.query_by_label(label).is_some(), "the pivot pane should show {label}");
     }

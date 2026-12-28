@@ -367,8 +367,8 @@ fn svg_preparation_matches_literal_raster_references_at_all_scales() {
         else {
             panic!("compiled-in SVG must rasterize synchronously")
         };
-        assert_eq!(image.size, [size as usize; 2]);
-        let image = RgbaImage::from_raw(size, size, image.pixels.iter().flat_map(|pixel| pixel.to_srgba_unmultiplied()).collect()).unwrap();
+        assert_eq!(image.resolution(), [size as usize; 2]);
+        let image = RgbaImage::from_raw(size, size, image.pixels().iter().flat_map(|pixel| pixel.to_srgba_unmultiplied()).collect()).unwrap();
         assert!(image.pixels().any(|pixel| pixel[3] != 0), "blank SVG is not a valid matching baseline");
         Capture { image, meshes: None }
     }

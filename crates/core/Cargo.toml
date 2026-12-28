@@ -19,4 +19,4 @@ unicode-bidi = { workspace = true }
 serde_json = { workspace = true }
 # Real font bytes for the text tests (Ubuntu Light, compiled into epaint). No font binary is
 # committed to this repository, so the shaping tests take a face that ships with a crate.
-epaint_default_fonts = { workspace = true }
+epaint_default_fonts = { workspace = true, features = ["monochrome_emoji_fonts"] }
