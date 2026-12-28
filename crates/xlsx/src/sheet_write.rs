@@ -482,31 +482,63 @@ pub fn write_sheet_progress(
         eprintln!("sheet {name}: strings {:?}", t0.elapsed());
     }
     out.sst.extend(strings.refs, &strings.strings);
-    let (row_windows, flags) = build_rows(wb, si, sheet, &additions, &out.sst, styles, &windows, progress)?;
-    if let Some(t0) = profile {
-        eprintln!("sheet {name}: rows {:?}", t0.elapsed());
-    }
-    out.needs_calc |= flags.needs_calc;
-    out.dynamic_arrays |= flags.dynamic_arrays;
-    if stream {
-        // Each finished window goes to the compression thread as soon as the walk joins it: the
-        // bytes are the ones one buffer holds, in the same order, and the deflate of the early
-        // windows runs while the tail and the later parts are written. `send` holds one job, so
-        // the raw XML of at most a window waits behind the one being deflated.
-        for part in row_windows {
-            out.stream_chunk(part.into_bytes())?;
+    let mut flags = RowFlags::default();
+    // Segment only a sheet large enough to pay for it, and only where the per-segment rescans
+    // inside `walk_rows` stay bounded: `filter_hidden.rows()` starts at row 0 and is skipped
+    // forward to the window (so a sheet hiding a million rows would re-scan them per segment),
+    // and `band_rows` re-collects and re-sorts every style band per window. Past either bound
+    // the old single-window build below is the cheaper walk.
+    let segmented = stream
+        && workers == 1
+        && sheet.cells.len() >= PARALLEL_MIN_CELLS
+        && sheet.filter_hidden.count() <= MIN_WINDOW_ROWS
+        && sheet.style_bands.len() <= 64;
+    if segmented {
+        // One worker builds the whole sheet as a single window: built whole first, the
+        // compression thread would receive it all at once and the save would wait out the
+        // deflate at the end. Build bounded segments instead and stream each as it finishes,
+        // on this thread, through the same compression stream: the same `build_window` the
+        // parallel path uses per window, serially and in order, over the unchanged pre-pass
+        // above. At most one segment's raw XML waits behind the one being deflated.
+        let whole = windows.first().copied().unwrap_or_else(|| sole_window(sheet, &additions));
+        for rows in stream_segments(whole) {
+            let (xml, window_flags) = build_window(wb, si, sheet, &additions, &out.sst, styles, rows, progress)?;
+            flags.needs_calc |= window_flags.needs_calc;
+            flags.dynamic_arrays |= window_flags.dynamic_arrays;
+            out.stream_chunk(xml.into_bytes())?;
         }
         if let Some(t0) = profile {
+            eprintln!("sheet {name}: rows {:?}", t0.elapsed());
             eprintln!("sheet {name}: streamed {:?}", t0.elapsed());
         }
     } else {
-        let capacity = row_windows.iter().map(String::len).sum();
-        let mut rows = String::with_capacity(capacity);
-        for part in &row_windows {
-            rows.push_str(part);
+        let (row_windows, built) = build_rows(wb, si, sheet, &additions, &out.sst, styles, &windows, progress)?;
+        flags = built;
+        if let Some(t0) = profile {
+            eprintln!("sheet {name}: rows {:?}", t0.elapsed());
         }
-        s.push_str(&rows);
+        if stream {
+            // Each finished window goes to the compression thread as soon as the walk joins it: the
+            // bytes are the ones one buffer holds, in the same order, and the deflate of the early
+            // windows runs while the tail and the later parts are written. `send` holds one job, so
+            // the raw XML of at most a window waits behind the one being deflated.
+            for part in row_windows {
+                out.stream_chunk(part.into_bytes())?;
+            }
+            if let Some(t0) = profile {
+                eprintln!("sheet {name}: streamed {:?}", t0.elapsed());
+            }
+        } else {
+            let capacity = row_windows.iter().map(String::len).sum();
+            let mut rows = String::with_capacity(capacity);
+            for part in &row_windows {
+                rows.push_str(part);
+            }
+            s.push_str(&rows);
+        }
     }
+    out.needs_calc |= flags.needs_calc;
+    out.dynamic_arrays |= flags.dynamic_arrays;
     s.push_str("</sheetData>");
 
     // sheetProtection
@@ -1522,6 +1554,25 @@ fn row_windows(last_row: u32, cells: usize, workers: usize) -> Vec<(u32, u32)> {
     windows
 }
 
+/// The bounded segments one window is streamed in on a single worker, in row order and
+/// contiguously covering it: built and streamed one at a time, so the compression thread starts
+/// on the first segment instead of waiting for the whole sheet. The multi-worker plan above is
+/// untouched (its windows already stream as separate chunks).
+fn stream_segments(window: (u32, u32)) -> Vec<(u32, u32)> {
+    let (first, last) = window;
+    let mut segments = Vec::new();
+    let mut lo = first;
+    loop {
+        let hi = lo.saturating_add(MIN_WINDOW_ROWS - 1).min(last);
+        segments.push((lo, hi));
+        if hi >= last {
+            break;
+        }
+        lo = hi.saturating_add(1);
+    }
+    segments
+}
+
 /// The window a sheet with one window writes: the whole of it.
 fn sole_window(sheet: &Sheet, additions: &BTreeMap<u32, Vec<(u32, Additions<'_>)>>) -> (u32, u32) {
     (0, last_written_row(sheet, additions))
@@ -1911,6 +1962,59 @@ mod tests {
         assert_eq!(row_windows(999_999, 8_000_000, 1), vec![(0, 999_999)]);
         // More workers than the cap are clamped.
         assert_eq!(row_windows(999_999, 8_000_000, 64).len(), MAX_WORKERS);
+    }
+
+    /// The single-worker streamed build cuts its one window into bounded segments, in order,
+    /// contiguously covering the window: that is what lets each segment stream to the compression
+    /// thread before the next is built.
+    #[test]
+    fn stream_segments_bound_the_single_worker_window() {
+        assert_eq!(stream_segments((0, 9_000)), vec![(0, 4_095), (4_096, 8_191), (8_192, 9_000)]);
+        assert_eq!(stream_segments((0, 4_096)), vec![(0, 4_095), (4_096, 4_096)]);
+        assert_eq!(stream_segments((0, 4_095)), vec![(0, 4_095)]);
+        assert_eq!(stream_segments((0, 0)), vec![(0, 0)]);
+        assert_eq!(stream_segments((4_096, 4_096)), vec![(4_096, 4_096)]);
+    }
+
+    /// A single-worker streamed save of a sheet past the segment bound is byte for byte the
+    /// buffered save and the multi-worker streamed save, with distinctive cells on the segment
+    /// boundaries (4095/4096, 8191/8192) and at the sheet's end.
+    #[test]
+    fn single_worker_streamed_save_matches_buffered_bytes() {
+        let mut sheet = Sheet::new("Big");
+        for r in 0..20_000u32 {
+            sheet.set_value(CellRef::new(r, 0), Value::text(format!("Item {r}")));
+            sheet.set_value(CellRef::new(r, 1), Value::Number(f64::from(r)));
+            if matches!(r, 4_095 | 4_096 | 8_191 | 8_192 | 19_999) {
+                sheet.set_value(CellRef::new(r, 2), Value::text("boundary"));
+            }
+        }
+        let mut wb = Workbook::new();
+        wb.sheets.clear();
+        wb.sheets.push(std::sync::Arc::new(sheet));
+        let streamed = crate::write::write_xlsx_impl_progress(&wb, crate::XlsxKind::Workbook, None, true, 1, None).expect("streamed");
+        let buffered = crate::write::write_xlsx_impl_progress(&wb, crate::XlsxKind::Workbook, None, false, 1, None).expect("buffered");
+        let parallel = crate::write::write_xlsx_impl_progress(&wb, crate::XlsxKind::Workbook, None, true, 8, None).expect("parallel");
+        assert_eq!(streamed, buffered, "segmented single-worker stream is the buffered bytes");
+        assert_eq!(streamed, parallel, "segmented single-worker stream is the multi-worker bytes");
+    }
+
+    /// Past the hidden-row bound the segmented path stays off and the old single-window build
+    /// writes the sheet: a streamed single-worker save of a sheet hiding more rows than one
+    /// segment holds is still byte for byte the buffered save.
+    #[test]
+    fn single_worker_streamed_save_with_many_hidden_rows_matches_buffered_bytes() {
+        let mut sheet = Sheet::new("Big");
+        for r in 0..20_000u32 {
+            sheet.set_value(CellRef::new(r, 0), Value::text(format!("Item {r}")));
+        }
+        sheet.filter_hidden = cella_model::FilterHidden::build(5_000..10_000, BTreeMap::new());
+        let mut wb = Workbook::new();
+        wb.sheets.clear();
+        wb.sheets.push(std::sync::Arc::new(sheet));
+        let streamed = crate::write::write_xlsx_impl_progress(&wb, crate::XlsxKind::Workbook, None, true, 1, None).expect("streamed");
+        let buffered = crate::write::write_xlsx_impl_progress(&wb, crate::XlsxKind::Workbook, None, false, 1, None).expect("buffered");
+        assert_eq!(streamed, buffered, "gated-out streamed save is the buffered bytes");
     }
 
     /// A worker that panics fails the save with an error: the panic is caught by the join and
