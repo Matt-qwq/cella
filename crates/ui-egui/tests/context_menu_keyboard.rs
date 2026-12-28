@@ -254,6 +254,31 @@ fn a_letter_in_the_column_header_menu_deletes_the_column() {
     assert_eq!(value(&h, "A1"), Value::from(2.0), "the column to the right moved left");
 }
 
+/// WPS/Excel: with whole columns selected, the cell menu's Delete (D) removes the columns
+/// straight away. Cella used to open the Delete Cells dialog here even though the same
+/// selection deletes directly from the column-header menu and from Ctrl+-.
+#[test]
+fn d_in_the_cell_menu_deletes_selected_whole_columns_without_a_dialog() {
+    let mut h = harness();
+    h.state_mut().session.execute("selection.set", json!({"range": "A:B"})).unwrap();
+    key(&mut h, Key::F10, Modifiers::SHIFT);
+    h.input_mut().events.push(Event::Text("d".into()));
+    h.run_steps(2);
+    assert!(h.state().dialog.is_none(), "whole columns delete straight from the cell menu, no dialog");
+    assert_eq!(value(&h, "A1"), Value::Empty, "both selected columns are gone");
+}
+
+#[test]
+fn d_in_the_cell_menu_deletes_selected_whole_rows_without_a_dialog() {
+    let mut h = harness();
+    h.state_mut().session.execute("selection.set", json!({"range": "1:2"})).unwrap();
+    key(&mut h, Key::F10, Modifiers::SHIFT);
+    h.input_mut().events.push(Event::Text("d".into()));
+    h.run_steps(2);
+    assert!(h.state().dialog.is_none(), "whole rows delete straight from the cell menu, no dialog");
+    assert_eq!(value(&h, "A1"), Value::from(5.0), "the row below the selection moved up");
+}
+
 /// The engine's data, not a hand-written list: every row of every grid menu is opened and its
 /// own letter is typed. One test covers N items, and a row added tomorrow is covered the moment
 /// it joins the list — there is nothing to enumerate by hand.

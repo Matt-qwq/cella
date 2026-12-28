@@ -5414,6 +5414,31 @@ pub fn cell_menu_items(app: &mut SheetApp) -> Vec<(&'static str, &'static str)> 
     cell_menu_items_with(app, paste_values)
 }
 
+/// The cell menu's Delete row: with whole rows or whole columns selected it deletes them
+/// straight away, as the header menu and Ctrl+- already do (WPS/Excel: right-click, D, done),
+/// so a multi-column selection does not stop at a dialog asking how to shift. Any other
+/// selection keeps the dialog. Mirrors `whole_lines` in the ribbon shortcuts.
+fn cell_menu_delete_item(app: &SheetApp) -> (&'static str, &'static str) {
+    let (cols, rows) = match app.session.active() {
+        Some(d) => {
+            let sel = &d.selection;
+            let whole = |rows: bool| {
+                !sel.ranges.is_empty()
+                    && sel.ranges.iter().all(|r| if rows { r.is_full_rows() && !r.is_full_cols() } else { r.is_full_cols() && !r.is_full_rows() })
+            };
+            (whole(false), whole(true))
+        }
+        None => (false, false),
+    };
+    if cols {
+        ("Delete", "home.deleteColumns")
+    } else if rows {
+        ("Delete", "home.deleteRows")
+    } else {
+        ("Delete…", "ui:deleteCells")
+    }
+}
+
 /// The rows for an open menu. `paste_values` is decided when the menu opens and stays
 /// for its lifetime, so a clipboard read cannot make a row disappear and move the ones
 /// below it under the pointer or the keyboard.
@@ -5426,7 +5451,7 @@ fn cell_menu_items_with(app: &mut SheetApp, paste_values: bool) -> Vec<(&'static
         ("Paste Special…", "ui:pasteSpecial"),
         ("-", ""),
         ("Insert…", "ui:insertCells"),
-        ("Delete…", "ui:deleteCells"),
+        cell_menu_delete_item(app),
         // The clearing group: Clear Contents first (the Delete-key action, where it always
         // sat), then the ribbon Clearing group's other commands under their own names, so
         // each row removes exactly what its label says and nothing else.
