@@ -8,8 +8,7 @@ column widths, row heights and defined names; fonts, fills, borders, charts and 
 not imported yet. Import warnings go to stderr. Convert to `.xlsx` to save; `.xls` output is not
 supported.
 
-`.xlsb` files support [worksheet data import](xlsb-import.md). Formula cells use their last saved
-values; source formatting and other workbook features are omitted. Import warnings go to stderr.
+`.xlsb` [worksheet import](xlsb-import.md) preserves ordinary cell references (including `$`), integers, decimals, `+`, `-`, `*`, `/`, unary signs and parentheses, including right-nested expressions as live formulas. `SUM`, `AVERAGE`, `MIN`, `MAX` and `COUNT` accept only one rectangular range on the same sheet. Unsupported formulas, including multiple arguments and bare ranges, keep cached results and do not recalculate. Warnings go to stderr. Source formatting and other workbook features are omitted.
 Convert to `.xlsx` to save the imported workbook; XLSB output is not supported.
 
 `.ods` files support [worksheet data import](ods-import.md). Formula cells use their last saved

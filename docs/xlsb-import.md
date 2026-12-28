@@ -4,8 +4,20 @@ Open an `.xlsb` file with File → Open, drag it onto Cella, or pass it to the C
 Cella imports worksheet data into a new workbook and shows the conversion limits.
 
 The import reads worksheet names, visibility, numbers, text, booleans, errors and merged
-cells. Formula cells become their **last saved results**, not live formulas. Those results
-may be out of date if the source application did not recalculate before saving.
+cells. Live formulas support ordinary cell references (including `$` markers), integers,
+decimals, addition, subtraction, multiplication, division, unary plus and minus, and
+parentheses. Right-nested expressions such as `=A1/(B1+C1)` retain their grouping.
+For example, `=A1*3` recalculates when A1 changes, even after saving as XLSX and reopening.
+
+Unsupported formulas such as `=A1^2` and `=A1%` keep their **last saved results**.
+Cella warns that these cells will not recalculate. Their values may already be stale if
+the source application did not recalculate before saving.
+
+`SUM`, `AVERAGE`, `MIN`, `MAX` and `COUNT` accept only one rectangular range on the same sheet.
+All five were verified by changing inputs, recalculating, saving as XLSX and reopening.
+For example, `=SUM(A1:B3)` recalculates. A call with multiple arguments such as
+`=SUM(A1:A3,B1:B3)` or a bare range such as `=A1:B3` keeps the cached result instead,
+with a warning that it will not recalculate.
 
 Source formatting is omitted: dates, times, percentages and currencies initially display as
 their underlying numbers. The workbook's date system is retained. Charts, images, names,

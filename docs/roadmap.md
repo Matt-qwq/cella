@@ -1,19 +1,72 @@
 # Roadmap detail
 
-> **Last reviewed:** 2026-12-01 · **Last updated:** 2026-12-01 · **Change:** 12-01: **the focus moved to the feel round** — typing
-> latency measured end to end, IME composition, caret and selection semantics, font rendering and the
-> feedback a slow command gives ([feel.md](feel.md)); the ranked gap list and the beta-exit waves are on hold.
-> 11-26: the renderer became inspectable, selectable and crash-aware after AMD's OpenGL driver crashed a session (DirectX 12 is the Windows default again; [rendering.md](rendering.md)). Earlier: minor (**round 52: the row-walk quadratic.** The cursor behind `iter_range`, `row`, `row_reader`, `iter_scan`, `visit_values` and a cut's `take_rows` asked the kind and style run stripes for **every cell from the first run**, so a thousand-column row was quadratic: the cut half of a block move cost 1.20 s wide against 0.30 s tall for the same eight million cells. A run position on the cursor: **move 2.03 → 1.11 s, sort 1.81 → 0.83 s, save 1.32 → 0.86 s, copy 852 → 557 ms** — four rows that all walk rows. Round 51's "the cut is the store's per-cell price, so packed rows are next" is retracted; the packed-row change is left as a guess for the write side only. Earlier: **the next stage is the measuring side.** The bench prices 11 of 299 commands (6 of the ~80 that can be pointed at a million rows), so the plan is a per-command timing catalogue (`cargo xtask bench-commands`), a CI check that refuses a command that is neither measured nor excused, the next scenario batches (AutoFilter, find/replace, paste a block, column edits, print/PDF, pivot refresh, conditional formatting) and a separate UI frame-time ruler — then the gaps round 40 exposed (VLOOKUP 9x, COUNTIF 3x, row insert 2x). Detail in `docs/performance.zh-CN.md` ("What the gate covers") and the local `plan/HANDOFF.md`. Earlier: **round 39 stopped a whole-column `XLOOKUP` building its column** (75 ms to build a million `Value`s and 45 ms to scan them became one packed walk that returns a reference): **`aggregate` 184.7 → 126.7 ms (−31.4 %, 6 of 6)**, `edit.recalc` 344.5 → 283.2 ms, the gate at **31/31** (`aggregate` 117 ms, 10 % of its budget) and a fresh external page (F9 0.307 s against Excel's 0.073, 4.2x; the edit **0.157 s against 0.171 — under Excel's for the first time**). Round 38 built the fill's batched column write and **reverted it**: 5 % for 400 lines in the packed store. Earlier: **round 37 killed the per-cell read behind the three aggregates** — the block builder walks values without building a `Cell` (113 → 50 ms a million cells), it asks the pass rather than the store which formulas are pending, a settled formula column folds from packed values (a million-cell `SUM` 139 → ~20 ms), `SUMIFS` walks both of its columns in one pass, a value fill no longer probes a million cells to learn it touched no formula, and the chain reads its operand column through a cursor: **`aggregate` 348 → 175 ms (−49.7 %), `edit.recalc` 567 → 400 → ~340 ms (−29.5 % then −14.3 %), `fill.autofill` 550 → 388 ms (−29.5 %)**, gate **31/31**. Earlier: **round 36 stopped F9 rebuilding the dependency graph** — the graph every edit maintains is now what the pass walks, so **1.046 → 0.406 s on the same file (−61.2 %, faster in 12 of 12 alternating runs)** and **0.40 s against Excel's 0.072 s (5.6x, from 16x)**, with the gate at **31/31** and a new `f9.calculateNow` scenario (100k 82 ms, 1M 832 ms, 52 % of budget). The rebuild stays where it is needed (structural edits, `fullCalcOnLoad`, the fuzzer's ground truth), `Calc::rebuilds` is a public diagnostic the new engine test asserts on, and the next stage's plan — command wrapper cost and aggregate kernels, the 3.6–6.9x the three-way table exposed — is `plan/PERF-STAGE-2.md`. Earlier: **round 35 closed the performance line** — gate **29/29** on an idle machine, round 34's save cost A/B'd at **+2.5 %** (1.59 → 1.63 s), and **F9 measured against Excel on the same file for the first time**: 1.05 s vs 0.064 s (16×), of which **0.71 s is the dependency-graph rebuild** our command does and Excel keeps; the evaluation proper is ~0.34 s (≈5×). Process memory 879 / 1,137 MB against Excel's 580 / 530. **The next measured gap is that rebuild**, not the evaluator. Earlier: **round 34 stopped storing a formula's text per cell** — it is the print of the shared shape at the cell (the invariant the shape work pins), so `Formula` is 48 → 32 bytes and **live heap 884.7 → 776.6 MB (−108.1 MB, −12.2 %)**, reopened 614.4, `formula text` 133.4 → 64.0 MB. The XLSX writer prints at save, the JSON writer materialises the text it always wrote (bytes unchanged), and the structural rewrite's fallback learned the old cell positions it needs. Earlier: **round 33 found the fill's number was a metric, not the drag** (34 % of `fill.values`
+> **Last reviewed:** 2026-12-28 · **Last updated:** 2026-12-28 · **Change:** Round four closed: [segmented XLSX saves](performance.zh-CN.md#第四轮-xlsx-保存优化) reduced save time and peak memory on both fixtures. Two-pair `COUNTIFS` now scans eligible columns. Round three passed all 12 CI steps. Single-range XLSB aggregates passed targeted checks; engine workbook measurements are available. Equation anchors now follow structural edits. The [execution queue](#execution-queue) supersedes the old wave order.
+
+> **Earlier changes:** On December 1 the [feel round](feel.md) temporarily displaced the beta waves.
+> 11-26: the renderer became inspectable, selectable and crash-aware after AMD's OpenGL driver crashed a session (DirectX 12 is the Windows default again; [rendering.md](rendering.md)). Earlier: minor (**round 52: the row-walk quadratic.** The cursor behind `iter_range`, `row`, `row_reader`, `iter_scan`, `visit_values` and a cut's `take_rows` asked the kind and style run stripes for **every cell from the first run**, so a thousand-column row was quadratic: the cut half of a block move cost 1.20 s wide against 0.30 s tall for the same eight million cells. A run position on the cursor: **move 2.03 → 1.11 s, sort 1.81 → 0.83 s, save 1.32 → 0.86 s, copy 852 → 557 ms** — four rows that all walk rows. Round 51's "the cut is the store's per-cell price, so packed rows are next" is retracted; the packed-row change is left as a guess for the write side only. Earlier: **the next stage is the measuring side.** The bench prices 11 of 299 commands (6 of the ~80 that can be pointed at a million rows), so the plan is a per-command timing catalogue (`cargo xtask bench-commands`), a CI check that refuses a command that is neither measured nor excused, the next scenario batches (AutoFilter, find/replace, paste a block, column edits, print/PDF, pivot refresh, conditional formatting) and a separate UI frame-time ruler — the historical round 40 differences were (VLOOKUP 9x, COUNTIF 3x, row insert 2x). Detail in `docs/performance.zh-CN.md` ("What the gate covers"). Earlier: **round 39 stopped a whole-column `XLOOKUP` building its column** (75 ms to build a million `Value`s and 45 ms to scan them became one packed walk that returns a reference): **`aggregate` 184.7 → 126.7 ms (−31.4 %, 6 of 6)**, `edit.recalc` 344.5 → 283.2 ms, the gate at **31/31** (`aggregate` 117 ms, 10 % of its budget) and a fresh external page (F9 0.307 s against Excel's 0.073, 4.2x; the edit **0.157 s against 0.171 — under Excel's for the first time**). Round 38 built the fill's batched column write and **reverted it**: 5 % for 400 lines in the packed store. Earlier: **round 37 killed the per-cell read behind the three aggregates** — the block builder walks values without building a `Cell` (113 → 50 ms a million cells), it asks the pass rather than the store which formulas are pending, a settled formula column folds from packed values (a million-cell `SUM` 139 → ~20 ms), `SUMIFS` walks both of its columns in one pass, a value fill no longer probes a million cells to learn it touched no formula, and the chain reads its operand column through a cursor: **`aggregate` 348 → 175 ms (−49.7 %), `edit.recalc` 567 → 400 → ~340 ms (−29.5 % then −14.3 %), `fill.autofill` 550 → 388 ms (−29.5 %)**, gate **31/31**. Earlier: **round 36 stopped F9 rebuilding the dependency graph** — the graph every edit maintains is now what the pass walks, so **1.046 → 0.406 s on the same file (−61.2 %, faster in 12 of 12 alternating runs)** and **0.40 s against Excel's 0.072 s (5.6x, from 16x)**, with the gate at **31/31** and a new `f9.calculateNow` scenario (100k 82 ms, 1M 832 ms, 52 % of budget). The rebuild stays where it is needed (structural edits, `fullCalcOnLoad`, the fuzzer's ground truth), `Calc::rebuilds` is a public diagnostic the new engine test asserts on, and the next stage's plan — command wrapper cost and aggregate kernels, the 3.6–6.9x the three-way table exposed — was the second performance study. Earlier: **round 35 closed the performance line** — gate **29/29** on an idle machine, round 34's save cost A/B'd at **+2.5 %** (1.59 → 1.63 s), and **F9 measured against Excel on the same file for the first time**: 1.05 s vs 0.064 s (16×), of which **0.71 s is the dependency-graph rebuild** our command does and Excel keeps; the evaluation proper is ~0.34 s (≈5×). Process memory 879 / 1,137 MB against Excel's 580 / 530. **The next measured gap is that rebuild**, not the evaluator. Earlier: **round 34 stopped storing a formula's text per cell** — it is the print of the shared shape at the cell (the invariant the shape work pins), so `Formula` is 48 → 32 bytes and **live heap 884.7 → 776.6 MB (−108.1 MB, −12.2 %)**, reopened 614.4, `formula text` 133.4 → 64.0 MB. The XLSX writer prints at save, the JSON writer materialises the text it always wrote (bytes unchanged), and the structural rewrite's fallback learned the old cell positions it needs. Earlier: **round 33 found the fill's number was a metric, not the drag** (34 % of `fill.values`
 is per-command overhead and 16 % the harness's JSON; a real fill handle costs 157 ms at 1M) and
 took the overhead −27.14 % (1M 1,464 → 1,067 ms, 8/8); the gate grew `fill.autofill` to protect
 the drag itself. Earlier: **round 32 took the closure −13.3 % more** (a sort tells the recalculation which
 moved cells hold a formula; closure 541 → 213 ms; 1M `sort.formulas` 2,912 ms) and recorded two
 negative audits: the frame average is 1.59 ms with no frame dropped, and the +75 MB/h memory
-drift did not reproduce over an hour. Earlier: **round 31 took the formula-body sort −28.9 %** (a new gate scenario first: `sort.formulas` 4.19 s at 1M; then only addresses whose formula shape changed are re-indexed, plus a printer that stops paying `core::fmt`): 1M 4,613 → 3,278 ms, 100k −24.9 %, gate 27/27. Earlier: **round 30 took the 1M sort a further −27.3 %** (gather in source order, and stripe offsets only re-walked when a cell's runs move): gate `sort.desc` 1M **2.06 s**, down from 3.80 s two rounds ago; 100k −18.85 %. Earlier: **round 29 found and fixed a memory regression a performance win had borrowed**: the heap re-measured 1.23 GB against 884 MB, all of it two evicted undo snapshots held for a later command that a stopped user never issues; an idle UI frame now drains them (884.7 MB / undo 212.4), with no change on the command path (sign tests INCONCLUSIVE, gate 25/25). Earlier: **round 28 took the 1M sort −12.6 %** (3,013 → 2,633 ms, 8/8, p=0.0039; 100k −11.4 %): the store's row write probes its band once a cell instead of three times, and a values-only sort skips 6M per-cell graph updates; an in-place permutation was built and reverted (band locality). Gate 25/25. Earlier: **round 27 landed three sign-tested knives**: the closure's second-dependent box (−18.4 % on the 2M-dirty edit), band-copy-tag pricing (−7.2 %), and the store's compare-before-write with a one-bit row find (−20.1 % built, −21.4 % reopened); gate 25/25. Earlier: **round 26 refuted the evaluator by measurement and deferred the undo release**: bytecode built, equivalence-proven, sign-tested a no-win (per-cell cost is kernel-bound); the attribution found the eviction destructor, and evicted undo steps now release on later cheap commands — built-case edit −30 % (8/8, p=0.0039), gate aggregate 443 ms, edit.recalc unchanged. Earlier: **round 25 fixed the soak's three findings and locked the budgets**: the two incremental-vs-full spill divergences and the suppressed-filter row-metadata save bug are fixed with red-first regressions (the 256 × 200 release soak green twice), the perf gate is twice-the-quiet-pass now and grew `mem_drift` and `save.repeat` (25/25 green), and the unmeasured workloads have numbers (pivots, PDF, Parquet, multi-sheet, the 100M paged case — performance.md). Earlier: **round 23 closed the performance line**: 2.90 → **0.971 GB** live (0.77 GB reopened), measured against Excel 16 and WPS 12.1 on one 70 MB file (open 3.3 s vs 8.0 / 10.7; recalc 0.75 s vs 0.31 / 15.3; idle 246 vs 35 / 288 MB), OpenGL the Windows default (183 MB lighter at the same 144 Hz), the 1M chain another −9–10 %, and a soak-found reference bug fixed. Earlier: the product position is recorded (§ Product position, 11-17): depth over breadth, measured against Excel only, upstream no longer tracked (read-only reference), and six things deliberately not built. Previously the memory round (11-17, two waves): byte accounting per part, then formula **shape sharing** — one interned tree per formula shape, 2M formulas → 3 shapes, a 1M-row autofill costs 0 parses, trees 768 → 12 MB — so a 1M × 6 workbook is **2.90 → 1.14 GB** live (reopened 2.18 → 0.95 GB; `Formula` 48 B, `Node` 16 B, no per-cell tree); a structural edit is rewritten once per shape (insert a row above 2M formulas 8.29 → 3.97 s, delete 8.61 → 3.59 s, rename 8.58 → 4.86 s), the graph's node table is per sheet (138.4 → 104.9 MB), and an undo restores a paged store behind a cost gate; with the graph index/packing (478.2 → 142.6 MB, nodes 172 → 138.4, areas 201.3 → 125.0), the parallel worksheet XML build (91 % → 46–49 % of a save) and a gated compressed history step (100k depth 4 → 15), **no scenario is slower**: save 3.7 → 1.97 s, open 5.5 → 4.08 s, recalc 2.3 → 1.81 s, rebuild 1.7 → 1.25 s. Previously minor (**N3.1, the query pipeline, 11-14**: a query is document data, the pipeline is a new L2 crate, eleven `data.query.*` commands load a query's result as a real sheet table, the Parquet reader landed and queries persist in our own `xl/cella/queries.json` part; previously **#10 is out of scope, 11-14**: the field machines behind those crash reports belong upstream, not to this repository, so the stability gate is not ours to close and the local net stays the soak. Every other beta gate is met; the release run is what remains. 2026-11-13: **performance round**, measured before and after on one machine — `used_range` cached (6.5 ms → 10 ns at 1M rows; it ran twice per frame), conditional formats / chart layouts / sparkline paths kept across frames (grid paint on a 100k-row data bar 10.7 → 1.4 ms), a static defined name is a precedent not a dynamic reference (100,000-cell recalc per keystroke → 1 cell) and evaluates from a cache (at parity with an inline reference), the array guard asks the store instead of diffing it (1M-row keystroke 4.6 → 0.9 ms), and the parsed tree is handed back to the cell after a rebuild (a formula save stops rebuilding it three times; ~12 % of a save). `custom_filter_blanks` was reading the pre-bitmap hidden flag and is fixed, so the engine suite is green again. Round 18: the real-world corpus ran — 3,084 workbooks opened, 0 reader failures on valid files, 635 save/reopen with 0 mismatches, Excel 16 found the copies identical on 16 `.xlsx` files and all 37 readable `.xls`, so #1 is met in substance; the pinned corpus stays as the CI artefact (0–1 h). `cargo xtask corpus` gained printed warnings/errors, cloud-placeholder skipping, a much stronger digest and `--keep`. A real `.xls` used-range bug (a trailing styled column range) is fixed. Only #10 (field machines) and the 8–12 h release run remain) · **Target:** Microsoft Excel (Microsoft 365)
+drift did not reproduce over an hour. Earlier: **round 31 took the formula-body sort −28.9 %** (a new gate scenario first: `sort.formulas` 4.19 s at 1M; then only addresses whose formula shape changed are re-indexed, plus a printer that stops paying `core::fmt`): 1M 4,613 → 3,278 ms, 100k −24.9 %, gate 27/27. Earlier: **round 30 took the 1M sort a further −27.3 %** (gather in source order, and stripe offsets only re-walked when a cell's runs move): gate `sort.desc` 1M **2.06 s**, down from 3.80 s two rounds ago; 100k −18.85 %. Earlier: **round 29 found and fixed a memory regression a performance win had borrowed**: the heap re-measured 1.23 GB against 884 MB, all of it two evicted undo snapshots held for a later command that a stopped user never issues; an idle UI frame now drains them (884.7 MB / undo 212.4), with no change on the command path (sign tests INCONCLUSIVE, gate 25/25). Earlier: **round 28 took the 1M sort −12.6 %** (3,013 → 2,633 ms, 8/8, p=0.0039; 100k −11.4 %): the store's row write probes its band once a cell instead of three times, and a values-only sort skips 6M per-cell graph updates; an in-place permutation was built and reverted (band locality). Gate 25/25. Earlier: **round 27 landed three sign-tested knives**: the closure's second-dependent box (−18.4 % on the 2M-dirty edit), band-copy-tag pricing (−7.2 %), and the store's compare-before-write with a one-bit row find (−20.1 % built, −21.4 % reopened); gate 25/25. Earlier: **round 26 refuted the evaluator by measurement and deferred the undo release**: bytecode built, equivalence-proven, sign-tested a no-win (per-cell cost is kernel-bound); the attribution found the eviction destructor, and evicted undo steps now release on later cheap commands — built-case edit −30 % (8/8, p=0.0039), gate aggregate 443 ms, edit.recalc unchanged. Earlier: **round 25 fixed the soak's three findings and locked the budgets**: the two incremental-vs-full spill divergences and the suppressed-filter row-metadata save bug are fixed with red-first regressions (the 256 × 200 release soak green twice), the perf gate is twice-the-quiet-pass now and grew `mem_drift` and `save.repeat` (25/25 green), and the unmeasured workloads have numbers (pivots, PDF, Parquet, multi-sheet, the 100M paged case — performance.md). Earlier: **round 23 closed the performance line**: 2.90 → **0.971 GB** live (0.77 GB reopened), measured against Excel 16 and WPS 12.1 on one 70 MB file (open 3.3 s vs 8.0 / 10.7; recalc 0.75 s vs 0.31 / 15.3; idle 246 vs 35 / 288 MB), OpenGL the Windows default (183 MB lighter at the same 144 Hz), the 1M chain another −9–10 %, and a soak-found reference bug fixed. Earlier: the product position is recorded (§ Product position, 11-17): depth over breadth, measured against Excel only, upstream no longer tracked (read-only reference), and six things deliberately not built. Previously the memory round (11-17, two waves): byte accounting per part, then formula **shape sharing** — one interned tree per formula shape, 2M formulas → 3 shapes, a 1M-row autofill costs 0 parses, trees 768 → 12 MB — so a 1M × 6 workbook is **2.90 → 1.14 GB** live (reopened 2.18 → 0.95 GB; `Formula` 48 B, `Node` 16 B, no per-cell tree); a structural edit is rewritten once per shape (insert a row above 2M formulas 8.29 → 3.97 s, delete 8.61 → 3.59 s, rename 8.58 → 4.86 s), the graph's node table is per sheet (138.4 → 104.9 MB), and an undo restores a paged store behind a cost gate; with the graph index/packing (478.2 → 142.6 MB, nodes 172 → 138.4, areas 201.3 → 125.0), the parallel worksheet XML build (91 % → 46–49 % of a save) and a gated compressed history step (100k depth 4 → 15), **no scenario is slower**: save 3.7 → 1.97 s, open 5.5 → 4.08 s, recalc 2.3 → 1.81 s, rebuild 1.7 → 1.25 s. Previously minor (**N3.1, the query pipeline, 11-14**: a query is document data, the pipeline is a new L2 crate, eleven `data.query.*` commands load a query's result as a real sheet table, the Parquet reader landed and queries persist in our own `xl/cella/queries.json` part; previously **#10 is out of scope, 11-14**: the field machines behind those crash reports belong upstream, not to this repository, so the stability gate is not ours to close and the local net stays the soak. At that point the release run was still pending. 2026-11-13: **performance round**, measured before and after on one machine — `used_range` cached (6.5 ms → 10 ns at 1M rows; it ran twice per frame), conditional formats / chart layouts / sparkline paths kept across frames (grid paint on a 100k-row data bar 10.7 → 1.4 ms), a static defined name is a precedent not a dynamic reference (100,000-cell recalc per keystroke → 1 cell) and evaluates from a cache (at parity with an inline reference), the array guard asks the store instead of diffing it (1M-row keystroke 4.6 → 0.9 ms), and the parsed tree is handed back to the cell after a rebuild (a formula save stops rebuilding it three times; ~12 % of a save). `custom_filter_blanks` was reading the pre-bitmap hidden flag and is fixed, so the engine suite is green again. Round 18: the real-world corpus ran — 3,084 workbooks opened, 0 reader failures on valid files, 635 save/reopen with 0 mismatches, Excel 16 found the copies identical on 16 `.xlsx` files and all 37 readable `.xls`, so #1 is met in substance; the pinned corpus stays as the CI artefact (0–1 h). `cargo xtask corpus` gained printed warnings/errors, cloud-placeholder skipping, a much stronger digest and `--keep`. A real `.xls` used-range bug (a trailing styled column range) is fixed. At that point only #10 (field machines) and the release run remained) · **Target:** Microsoft Excel (Microsoft 365)
 
-Forward-looking plan. The one-page summary is [`ROADMAP.md`](../ROADMAP.md); the ranked work
-list is [`gaps.md`](gaps.md); numbers and method are in
-[`target-app-parity.md`](target-app-parity.md). Estimates are Opus 5.5 agent-hours.
+See the [summary](../ROADMAP.md), [gap evidence](gaps.md) and [assessment method](target-app-parity.md).
+
+## Execution queue
+
+**Stage: alpha.** This is the only current development order. Gap rankings, milestone numbers and past waves do not set priorities.
+
+### Development
+
+**Round four closed on 2026-12-28. Only the XLSX save change was retained.**
+
+1. **[Save-only comparison](performance.zh-CN.md#第四轮-xlsx-保存优化).** Eligible single-worker exports send worksheet XML to compression in bounded segments. At 100,000 and 1,000,000 rows, paired median save times fell 23.55% and 24.06%, and process peak RSS fell 16.96% and 18.24%. All five pairs improved at each size on both measures.
+2. **No opening gain.** The read candidate was withdrawn. In the final comparison, opening the million-row fixture took 0.55% longer by paired median (only 1/5 pairs improved). Results are limited to these two engine fixtures.
+3. **Acceptance.** Saved files were byte-identical at each size. All 24 runs including warm-ups passed verification, and standard full CI passed 12/12 steps.
+
+### Round three results
+
+**Round three closed — full CI passed and workbook stages were measured.**
+
+1. **Build and UI tests — resolved.** Core enables `monochrome_emoji_fonts` only as a development dependency. The `craft-ui` tests now use the current API and ASCII menu placeholders. All 55 UI tests across four suites passed, including the [five previous failures](#outstanding-issues-after-round-two). These were test updates, not changes to production UI behavior.
+2. **Full CI — 12/12 steps passed.** The standard command ran without package exclusions, temporary feature injection or relaxed gates.
+3. **[Workbook stage measurements](performance.zh-CN.md#第三轮工作簿分段计时) — complete.** Across both sizes, the combined worksheet pipeline accounted for about 87–89% of open and reopen time. Building the output bytes took 99.55% of save time, including XML generation and compression, not compression alone. No production code changed for profiling.
+
+**Investigated in round four:** Separate worksheet inflation from decoding and XML serialization from compression, accounting for overlap and waits.
+
+### Round two results
+
+**Round two closed. Full CI failed.** Follow-up checks found no confirmed new failures. Round three resolved the build and UI test failures listed below.
+
+1. **XLSB arithmetic — targeted checks passed.** [Live formulas](xlsb-import.md) support ordinary cell references (including `$`), integers, decimals, `+`, `-`, `*`, `/`, unary signs and parentheses, including right-nested expressions. The `cella-xlsx` filter `xlsb` passed 15/15 and engine `xlsb_formula` passed 1/1. Unsupported formulas such as powers and percentages retain cached values with a warning that they will not recalculate.
+2. **XLSB aggregates — targeted checks passed.** `SUM`, `AVERAGE`, `MIN`, `MAX` and `COUNT` accept only one rectangular range on the same sheet. All five were checked after input edits, recalculation, saving as XLSX and reopening. Multiple arguments and bare ranges keep cached results with a warning that they will not recalculate. No XLSB writing. The `cella-xlsx` XLSB tests passed 18/18, engine library `xlsb` 3/3 and integration `xlsb_formula` 1/1.
+3. **[Engine workbook benchmarks](performance.zh-CN.md#bench_e2e) — measured.** All 12 runs passed sample checks at 100,000 and 1,000,000 rows. Input hashes were unchanged. These are not GUI timings or budget checks.
+4. **[GUI comparison](performance.zh-CN.md#2026-12-27-启动到首个稳定数据帧).** Median seconds from process launch to the first stable frame showing data (Cella / WPS): 0.855 / 3.085 at 100,000 rows and 6.615 / 15.476 at 1,000,000. Each had five valid runs per file. The final runs were not interleaved; these measurements do not establish a general ranking.
+5. **Acceptance — full CI failed.** Supplementary checks are complete. Clippy passed with `craft-ui` excluded and `monochrome_emoji_fonts` temporarily enabled. Connector tests passed 7/7; formatting, documentation and the remaining static checks passed. Two XLSB tests affected by stale shared build artifacts passed after the affected artifacts were cleared.
+
+### Outstanding issues after round two
+
+**Round three update:** The build and UI test failures below are historical and resolved. The workbook phase breakdown is complete.
+
+- **Build and test configuration.** Unmodified `craft-ui` tests produced 37 deprecation diagnostics and two compile errors. The original workspace test command also failed to build. With vendored code excluded, core tests required temporarily enabling `monochrome_emoji_fonts`. These workarounds do not establish a full CI pass.
+- **Five UI failures across four suites.** Opening the Sort dialog from command search, IME Enter handling, Chinese PivotTable text and two duplicate-removal cases failed on the working tree both with and without the temporary feature. All five reproduced on HEAD: the Sort dialog test used the shared build directory; the other four used isolated build output.
+- **Performance.** Opening (including reopening) and saving took most of the time at one million rows. The phase timings do not identify a code hotspot. No optimization was made on this evidence alone.
+
+### Completed on December 27
+
+**PERF-1 — Two-pair `COUNTIFS` scan.** In addition to the one-pair path, [the evaluator's `countifs_two`](../crates/calc/src/eval/reference_fns.rs) scans two static single-column ranges on the same sheet and rows with literal criteria. It preserves range clipping and evaluation budgets. Dynamic inputs, formula cells and spills use the general path. In the [release probe](../crates/calc/examples/perf_countifs.rs), whole-column evaluation at 1,048,576 rows fell from 21.1 to 1.78 ms sparse and 93.2 to 60.7 ms dense. [Method and memory results](performance.zh-CN.md#countifs) cover all eight value checks, not end-to-end latency. Filters: `countifs_scan` 12/12, `formula_oracle` 9/9, `budgets` 8/8, engine `criteria_scan` 9/9.
+
+**DEV-1 — Limited XLSB formula import.** The first round covered ordinary cell references (including `$`), integers and left-associated multiplication. See [current formula support](xlsb-import.md) for the second-round extension. No XLSB writing. The `xlsb` filter passed 13/13 and engine `xlsb_formula` passed 1/1: `=A1*3` returned 30 after setting A1 to 10, then 12 after saving as XLSX, reopening and setting A1 to 4.
+
+**FIX-1 — Equation anchors.** Inserting three rows at row 1 now moves a move-with-cells equation from B5 to B8. This regression failed before the fix and passed afterwards. [Equations follow the same anchor rules as shapes (`shift_sheet_features`)](../crates/engine/src/cmd/sheet.rs) for row and column inserts and deletions. Checks covered all three modes, undo/redo and XLSX save/reopen. The `equation` filter passed 5/5 and `sheet` passed 80/80; these are separate filters, not additive totals.
+
+### December 26 results and verification
+
+- **Completed in targeted checks:** [22 repairs](../ROADMAP.md#progress-log), a fix for stalled motion, and [external-link fixes](gaps.md#beta-blockers) for workbook positions and file-name binding. The external-link checks covered 141 existing cases and 32 additional cases, not all Excel behavior.
+- **Pending verification:** Batched checks are not full CI. `cargo xtask ci` stopped at Clippy in vendored code. The pinned corpus was not rerun. Direct 100k and 1M timings met budgets, but the CPU-limited 100k gate exceeded the save and open budgets. The formal 1M gate and 100M-cell run were not performed.
+- **Historical blockers:** The November corpus and release dependencies belong to the old waves. [0.13.0](../ROADMAP.md) shipped December 2; its results do not verify later changes.
+- **Product exclusions:** [Product scope](product-scope.md) excludes eleven features from the UI and removes three outright. These are not development tasks.
 
 ## Product position (2026-11-17)
 
@@ -29,7 +82,7 @@ Chinese, deliberately.
 > with AI-controllable interfaces, AI optional and off by default, and no goal of
 > replicating every Excel button. "Measured against Excel only" below stays true as a
 > measurement statement; the percentages in [target-app-parity.md](target-app-parity.md)
-> are coverage instruments, not a completion target, and the eleven UI-hidden / four
+> are coverage instruments, not a completion target, and the eleven UI-hidden / three
 > removed features there are not gaps to close.
 
 - **Measured against Excel only.** The upstream line (`storytold/gridcraft`, forked at v0.11.1) is
@@ -40,23 +93,23 @@ Chinese, deliberately.
   repository deliberately does not take). The `upstream` remote stays configured as a **read-only
   reference** — "has upstream already fixed this?" is a fair input when a user reports a gap — but a
   fix lands here as our own work with our own tests.
-- **Not built on purpose:** Python cells (`crates/sandbox`), equation layout (`crates/math`,
-  `ratex`), twelve-language catalogs, real-time collaboration, mobile clients, an in-app assistant.
+- **Not built on purpose:** Python cells (`crates/sandbox`), twelve-language catalogs, real-time collaboration, mobile clients, an in-app assistant.
 - **Breadth is filled only where it loses our user**: a real file that fails to open, a chart an
-  analyst has to produce, a print that comes out wrong. [gaps.md](gaps.md) stays the ranked list;
+  analyst has to produce, a print that comes out wrong. [gaps.md](gaps.md) records evidence;
   nothing enters it to match a feature count.
 
-## Current focus (2026-12-01): the motion round
+<a id="current-focus-2026-12-01-the-motion-round"></a>
 
-**The next work is the few animations that carry information** — a save that says it is being
+## Historical focus: motion (closed December 2)
+
+The round covered animations that carry information — a save that says it is being
 written, a copied range whose dashes walk — and nothing else: the widget fades and slides stay off
 (`theme::apply` keeps `animation_time = 0`). [Motion](motion.md) has the rules (meaningful, cheap by
-construction, reduced-motion aware, interruptible, measured) and the list; M1 (save progress), M2 (copy/cut border), M3 (toast entrance) and M4 (drop preview) landed 12-01; M5 is a flash on what an undo, redo or paste changed, M6 the save bar's machinery for a big recalculation.
+construction, reduced-motion aware, interruptible, measured) and the list; M1 (save progress), M2 (copy/cut border), M3 (toast entrance) and M4 (drop preview) landed 12-01; M5 and M6 landed December 2: a flash on what an undo, redo or paste changed, and the save bar's machinery for a big recalculation.
 
 ## The feel round, closed
 
-**The plan changed on 12-01: the next work is what a user feels, not what Excel still has that we
-do not.** Every beta gate is met or out of scope and the throughput line is closed. The five slices
+**On December 1, interaction quality took priority over feature coverage.** The five slices
 landed the same day — typing latency (one frame in flight), IME composition, the font audit, the two
 dead click gestures, and busy feedback — and turned up four defects along the way ([feel.md](feel.md)
 has the measurements). Their three leftovers landed the same afternoon:
@@ -75,7 +128,7 @@ Apache POI's test data, pinned by commit and sha256, fetched and verified by `ca
 --fetch` — 18 opened, 0 failed, 0 warnings, 18 save/reopen with zero mismatches. What is left of §1 is
 running it where a network exists (CI stays offline).
 
-**Next: the release run** — the 9-step gate, the perf gate, a corpus fetch, 0.13.0 and the artefacts.
+The release run followed on December 2 (0.13.0).
 
 | # | Slice | Acceptance | Est |
 |---|---|---|---|
@@ -92,7 +145,7 @@ status-bar statistics and autofit. Detail and the why: [feel.md](feel.md).
 
 ### Background (2026-11-18): the gates, and how the performance line was closed
 
-**Stage: alpha, with every beta gate met except the ones that need the outside world.** The
+**November gate assessment (historical).** The
 large-workbook gate is met (100M cells with 16.7 MiB live, threaded recalc, structural edits as
 maps), and so are pass-through (#3), charts (#4), all-script text (#5, with a coverage caveat),
 calculation correctness (#6), PivotTables (#8) and keyboard access (#9). Round 16 closed the
@@ -105,17 +158,15 @@ Excel 16 by converting a five-kind workbook and reopening it with the same kinds
 anchors, and `.xls` shapes/text boxes by converting five shapes with the same text, fill, line and
 position. Round 18 ran a local real-world corpus: 3,084 workbooks opened with no reader failure,
 635 save/reopen with zero mismatches, and Excel 16 found Cella's copies identical (16 `.xlsx`
-files; all 37 readable `.xls`). #1 is met; the pinned corpus remains for CI. What is left of beta
-is the release run: **#10 is out of scope (11-14)** — the machines behind the field crash reports
-belong upstream, not to this repository, so nothing here can close it. The local net for stability
+files; all 37 readable `.xls`). The pinned corpus and release checks were pending then.
+The field machines behind #10 belonged upstream. The local stability check
 stays the soak (`command_sequence_fuzz`: 200 × 200 and 300 × 200 release runs, 60,000 random commands,
 **green as of 11-27** — five calculation defects it found are in `gaps` §6, each with a regression test)
 plus the fuzz budgets; what
 a specific GPU driver does on a machine we do not have is not verifiable from this codebase. `.xls` OLE objects,
-controls and chart sheets are full scope. The old open-PR queue is no longer the plan; if PRs are still open when picking up
-a gap, land/rebase them into that gap's task rather than scheduling a separate review wave.
+controls and chart sheets were outside the beta gate.
 
-**Round 23 (11-18) closed the performance line; the release run is what is left.** A 1M × 6
+**Round 23 (11-18) closed that performance round.** A 1M × 6
 workbook with 2M formulas is **2.90 → 0.884 GB** live (reopened 0.683 GB) and no scenario is slower,
 and the same 70 MB file was put in front of **Excel 16.0.20527 and WPS 12.1.0.25222**: opening 3.3 s
 against 7.9–8.2 and 10.7, recalculating 0.75 s against 0.31 and 15.3, working set 1,054 MB against
@@ -127,17 +178,11 @@ fallback ([rendering.md](rendering.md)). Two more changes took the 1M chained re
 (a shared scalar fast path, an eight-deep inline chain stack, and a closure pass that probes each
 cell once), and the soak found one reference bug: Remove Duplicates' row compaction moved a formula
 without re-basing its shape, so it read from its old row in memory and from its new one after a
-save. Fixed with a regression test. The next thing on this list is the release run: the 9-step gate,
-the perf gate, the pinned corpus, the oracle, 0.13.0 and the artefacts.
+save. Fixed with a regression test.
 
+## Historical beta waves
 
-### Execution queue
-
-**On hold (12-01):** the waves below describe the beta exit; they are deferred behind the
-[feel round](feel.md). Nothing here is cancelled — the pinned corpus and the release run are still
-what beta needs — but no wave is picked up before the feel round's five slices are closed.
-
-Ordered; each wave can overlap with the next where noted. Estimates are Opus 5.5 agent-hours.
+The December 1 hold ended with the [feel round](feel.md). The table preserves the earlier estimates and dependencies, not current instructions.
 
 | Order | Work | Gap | Hours | Depends / notes |
 |---|---|---|---|---|
@@ -153,11 +198,7 @@ Ordered; each wave can overlap with the next where noted. Estimates are Opus 5.5
 | **4** | **Beta exit**: stability soak, all gates green, full `cargo xtask ci`, docs, release, corpus re-run | all | 8–12 | After 0–3b. |
 | **Post-beta** | M21 Parquet read half and linked tables (20–30 h) · M17 zone maps (8–12 h) · localization, twelve languages (100–165 h) · Get & Transform/data model (60–100 h) · full chart depth, collaboration, mobile, AI · M22 only if a measured trigger fires | M17/M21/M22 | — | Not beta blockers. Keep the 100M/paging base stable; no native format before a trigger. |
 
-**Parallel plan.** With 4–6 agents: A owns wave 0 (M20/M19 base); B owns wave 1 (XLSX); C owns
-charts (wave 2); D owns text + keyboard (2b/2c); E owns `.xls`/encryption (3); the integrator owns
-stability, the beta gate table, and the release. The pinned corpus and the machines behind the
-field crash reports are the critical external dependencies; the Excel checks themselves now run
-here against every oracle fixture.
+The original waves depended on corpus access and hardware for reproducing field reports.
 
 ## Alpha gate
 
@@ -181,15 +222,14 @@ work ~55% is inside the 40–75% alpha band.
 
 ## Beta gates
 
-*(On hold as the working plan since 12-01 — kept as the definition of done for beta; the work is the
-[feel round](feel.md).)*
+These criteria and estimates record the historical beta assessment. For current checks see the [execution queue](#execution-queue).
 
 Beta means: ~75% ready for real work, opens and saves XLSX reliably, remaining gaps are known bugs
 and edge features. Each gate links its gap.
 
 | Gate | Gap | Status (2026-11-03) | Hours left |
 |---|---|---|---|
-| XLSX proven on a real-world corpus; Excel opens our output without repair | #1 | **Excel half met 11-02** (the owner activated Excel 16): `cargo xtask oracle` opens every fixture in **Excel**, refreshes every PivotTable, recalculates, saves and re-reads the copy, comparing every cell/format/merge/table/CF/DV/chart count and name — all five fixtures pass in Excel and WPS with no repair and no loss (only Excel's localized PivotTable chrome differs). The package validator still refuses any undeclared namespace prefix. **What is left: the pinned real-world corpus** (3–6 h; no URL in the repo, no checkout, no network here) | 3–6 |
+| XLSX proven on a real-world corpus; Excel opens our output without repair | #1 | **Excel half met 11-02** (the owner activated Excel 16): `cargo xtask oracle` opens every fixture in **Excel**, refreshes every PivotTable, recalculates, saves and re-reads the copy, comparing every cell/format/merge/table/CF/DV/chart count and name — all five fixtures pass in Excel and WPS with no repair and no loss (only Excel's localized PivotTable chrome differs). The package validator still refuses any undeclared namespace prefix. The [pinned corpus](corpus.md) followed on December 1. | Historical |
 | Unmodelled XLSX parts preserved on save | #3 | **met 10-29** (slicers, timelines, table query tables, unknown `extLst`, strict package validator); data model and chart `extLst` remain, Excel check folded into #1 | 0 for the gate (the data model and chart `extLst` are post-beta; the Excel check is #1's) |
 | 100 MB workbooks open; 1M rows usable; multi-threaded recalc; 100k-edit recalc < 100 ms | #2 | **met 10-28** (M19/M20); the base is closed (save peak measured at 100M cells); the page-file rewrite and streaming save are post-beta | 0 for the gate |
 | Charts: kinds and options survive round trip; axes, trendlines, error bars | #4 | **met 11-02**: axis scaling, data labels (including a label's own size, weight and colour at the chart, series and point level), error bars and per-point formatting modelled, round-tripped, drawn and command-driven; an edit patches the kept chart part so unmodelled XML (manual layout, callouts, `dTable`, date-axis units, `extLst`) survives; unmodelled kinds are kept whole; secondary axis modelled, written and drawn, with combo series read back in `c:order`; clicking a bar, slice, marker, legend entry or axis label selects it in the Format pane. What is left is chartex granularity (its label font and per-point options stay with the kept part) and a pane per shape/picture, neither of which the gate asks for | 0 |
@@ -199,13 +239,9 @@ and edge features. Each gate links its gap.
 | PivotTables: slicers, calculated items, verified in Excel | #8 | **met for beta 11-02 (calculated items are the last feature; the real-world corpus is #1's)**: **partial 10-30; timeline drag, GETPIVOTDATA, grouping, filters and calculated items 11-02; the Excel check now runs**: slicers and timelines are modelled, written from the model, placed on the sheet, **drawn and driven by real input** (tiles through `slicer.toggle`, filter button, drag/nudge through `slicer.move` with sub-cell `dx`/`dy`, Delete, context menu, style submenu), a selection filters the pivot through its own refresh path, and a timeline's range handles drag (both ends, or the band, one undo step). A filter records its area now (a page filter on a field that is also on an axis keeps its row; `PivotFilterArea`). **`GETPIVOTDATA` reads a report cell by its field items** — case-insensitive, numbers by value or shown text, `Grand Total` on either axis, no pairs = the grand total — in every layout, with Σ Values in Rows, subtotals and page filters; it depends on the report's written area, so a refresh recalculates it. **Number grouping landed 11-02**: a number field groups into half-open buckets (whole steps read `0-9`, `<start`/`>end` capture what falls outside) set by `pivot.group` start/end/interval, and the cache writes `rangePr startNum`/`endNum`/`groupInterval` with `groupBy="range"`. **Label and value filters landed 11-02**: the field's items are kept or hidden by a caption rule or by an aggregate of a chosen value field, evaluated when set and stored as the field's hidden items. **Calculated items landed 11-02** (`pivot.calculatedItem`: an item of a row or column field computed from that field's own items, sorted last and out of the grand totals, written in Excel's own encoding — the caption as the field's last shared item with `f="1"`, `<item f="1" x>` and `<calculatedItems>` on the cache definition). **Verified in Excel 16 (11-02)**: the grouped-number pivot with a value filter, a slicer and `Region[East]+Region[West]` opens, refreshes and re-saves with every cell agreeing (localized chrome excepted), Excel keeping the calculated item and recomputing 116,320. Missing: data-model (OLAP) pivots, the "Generate GetPivotData" click option and the real-world corpus (#1) | 0 (the corpus is #1's; data-model pivots are full scope) |
 | Keyboard: key tips, shortcut audit, context menus | #9 | **met 10-29** (417 sequences, keyboard context menus, six shortcuts; **11-03: `Shift+F10` opens a selected chart/picture/shape menu**; the Menu key itself is blocked upstream, and the View tab's two combo boxes have no badges) | 0–6 |
 | Field crashes and freezes closed; autosave/recovery soak | #10 | **partial 10-27/11-02**: the command-sequence soak is green at 500 seeds (release, 10-27) and 100 × 200 steps after the chart/timeline work (debug, 68.3 s, 0 failures, 0 slow); the Windows GPU (#120, #76) and macOS (#117, #166) field reports still need the machines they were reported on | 8–12 |
-| **Total** | | every gate is met or out of scope: #1 (real-world corpus), pass-through #3, charts #4, keyboard #9, calc #6, all-script text #5, PivotTables #8 and `.xls` charts/shapes are met for beta; #10 (the field machines) is **out of scope** — it belongs upstream. What remains is the pinned corpus (0–1 h once a URL exists) and the release run | **0–1 + 8–12 release** |
+| **Historical assessment** | | The original beta assessment excluded upstream field machines (#10). The December 2 release included corpus testing. | — |
 
-With 4–6 agents and an integrator, ~25–50 h of work. Needs the owner: the pinned corpus (or a
-machine with the network for it) and Windows machines with the reported GPU drivers (gate #10).
-Excel 16 is activated here and `cargo xtask oracle` runs it on every fixture, so the Excel checks
-no longer wait on a licence — only the corpus and the `.xls` run do. [oracle.md](oracle.md) is what
-runs where Excel is absent and is not a substitute for the corpus.
+The [oracle](oracle.md) is not a substitute for the corpus.
 
 ## Milestones
 
@@ -225,7 +261,7 @@ runs where Excel is absent and is not a substitute for the corpus.
 | M11 | Automation (record actions, scripts) | done |
 | M12 | Performance, accessibility, i18n | performance gate met (10-28) and hardened 11-13/14: per-frame work removed (used range, CF statistics, chart/sparkline layouts), name recalc, the commit-path store diff, the formula tree in a save, then MODE/lookup/criteria and the grid's per-cell tax; the screen-reader grid, high contrast and the status-bar accessibility entry landed 11-02/03; i18n remains; **11-17** added the live-heap accounting (`Session::memory_report`, `examples/memory.rs`), the per-sheet precedent index (478.2 → 142.6 MB), the parallel worksheet build (save 3.7 → 2.45 s) and then **shape sharing** (trees 768 → 12 MB, the per-cell tree deleted, total 2.90 → 1.14 GB, autofill 0 parses, a structural edit rewritten once per shape, a per-sheet node table, and a paged undo), with the graph's nodes/areas packed (172 → 138.4, 201.3 → 125.0 MB) and a gated compressed history step (100k depth 4 → 15) — no scenario slower, and the ranked remainder is in [performance.md](performance.zh-CN.md) |
 | M13 | Release & polish | releases shipping (v0.2.0–v0.4.0, signed) |
-| M14 | **Beta gates** (table above) | **in progress**: every gate met or out of scope — #1 is met in substance and only its pinned CI corpus is missing, #7 is met for beta, and #10 (the field machines) is out of scope since 11-14. What is left is the release run |
+| M14 | **Beta gates** (table above) | **in progress**: every gate met or out of scope — #1 is met in substance and only its pinned CI corpus is missing, #7 is met for beta, and #10 (the field machines) is out of scope since 11-14. The release followed on December 2. |
 | M15 | Localization infrastructure | **rescoped 11-14 to English + Simplified Chinese**: the 18 catalogs that had accumulated are removed, the enum is `En | Zh`, an old `ui.json` falls back to English, and two CI guards keep the Chinese catalog honest. Formula syntax and number formats stay en-US, as in Excel's own Chinese build |
 | M16 | Get & Transform, data model | not started |
 | M17 | Block statistics (zone maps) for skips and whole-column bounds | planned |
@@ -851,9 +887,7 @@ L2, wasm-clean) rather than by hand — the metadata is Thrift.
 
 Measured on the 118 MB report: its 26M-cell sheet exports in ~2.6 s (on top of a 3.2 s open) to
 **8.5 MB**, and `pyarrow` — a different implementation — reads it back with the same schema, the
-same row count, and the same per-column sums as our own `SUM` (展现量 17,950,607; 花费 551,889.98;
-总成交金额 3,070,965.57). A pandas `groupby` over 289 主体ID takes under a second: the query this
-was for.
+same row count, and the same per-column sums as our own `SUM`. A pandas `groupby` over 289 keys took under a second.
 
 What remains of M21 is the read half — opening a Parquet file, and a linked table that reads row
 groups lazily — which needs M19.
@@ -902,6 +936,8 @@ different trade — speed and size against interoperability, and against every t
 
 ### Order, and why
 
+Historical design rationale for M17–M22, not the [execution queue](#execution-queue).
+
 1. **M17** — cheapest, fixes a known correctness gap, and pays for the other work with skips.
 2. **M21 (export half)** — a week of work that answers "my 30M rows are a nightmare" without a
    single line of query engine: the file goes to DuckDB or pandas, which are built for it.
@@ -920,6 +956,8 @@ different trade — speed and size against interoperability, and against every t
 | MVCC / transaction logs | copy-on-write bands are the simpler equivalent for one writer |
 
 ## After beta (ranked)
+
+Historical estimates only. [Product scope](product-scope.md) supersedes the feature list.
 
 | Work | Gap | Hours |
 |---|---|---|
@@ -954,6 +992,8 @@ different trade — speed and size against interoperability, and against every t
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-28 | minor | Recorded the save-only comparison, unchanged XLSX output and full CI pass. No opening speedup claimed. |
+| 2026-12-27 | minor | Opened round four for controlled XLSX performance trials. Recorded the round-three 12-step CI pass and completed workbook profiling. Closed round two with outstanding build and UI failures. Recorded the GUI comparison, full CI failure, single-range XLSB aggregates and engine workbook timings after the arithmetic checks. Opened round two for XLSB expressions, workbook benchmarks, comparison and full CI. Recorded the equation anchor fix, limited XLSB formula import and two-pair `COUNTIFS` measurements. Separated the development order from verification, historical priorities and product exclusions. Recorded the limits of the December 26 checks. |
 | 2026-11-21 | minor | **Round 34: the formula text is printed, not stored.** A filled formula's text is
 `Shape::print_at(at)` — the invariant the shape work pins — so `Formula` is **48 → 32 bytes** with
 text only for formulas a shape cannot spell (JSON-only, unparseable, a clamped reference). **Live
@@ -1021,7 +1061,7 @@ did not reproduce (−32.6 MB/h over an hour) |
 | 2026-11-02 | minor | Gate 3b: number grouping landed (half-open buckets with `<start`/`>end` items, `pivot.group` start/end/interval defaulting to the field's extent, `rangePr startNum/endNum/groupInterval groupBy="range"` in the cache, model + report + save/reopen tests); #8 falls to 2–5 h, beta ~71–127 h |
 | 2026-11-02 | minor | Gate 3b: label and value filters landed (`pivot.filterByLabel`, `pivot.filterByValue`; evaluated when set, stored as the field's hidden items so report/reopen/refresh agree, the rule kept in the model and reported by `pivot.fields`); #8 falls to 2–4 h, beta ~71–125 h |
 | 2026-11-02 | minor | Gate 3b: `GETPIVOTDATA` landed (reads the report's own labels in every layout, with Σ Values in Rows, subtotals and page filters; depends on the report's written area so a refresh recalculates it; in the Insert Function list); #8 falls to 3–7 h, beta ~72–128 h |
-| 2026-11-02 | minor | Gate #1 split and recorded as **owner-blocked at the time** (Excel was unlicensed here — volume SKU, no key, no account; the owner activated it later the same day, see the major row), so `cargo xtask oracle` — openpyxl as a foreign reader, WPS 12.0 as a foreign application that recalculates and re-saves — is the accepted substitute ([oracle.md](oracle.md)). It found a PivotTable part using an undeclared `r:` prefix, which `lxml` and WPS both rejected; fixed, and the package validator now refuses that class (11 saving tests red first). #1 → 3–6 h + the owner's run |
+| 2026-11-02 | minor | Gate #1 split and recorded as **blocked at the time** (Excel verification was unavailable; the owner activated it later the same day, see the major row), so `cargo xtask oracle` — openpyxl as a foreign reader, WPS 12.0 as a foreign application that recalculates and re-saves — is the accepted substitute ([oracle.md](oracle.md)). It found a PivotTable part using an undeclared `r:` prefix, which `lxml` and WPS both rejected; fixed, and the package validator now refuses that class (11 saving tests red first). #1 → 3–6 h + the owner's run |
 | 2026-11-02 | minor | High contrast (`view.highContrast`, View ▸ Show, keytip WVI): black/white/yellow chrome, yellow selection, egui widgets dark, the sheet's own white page, remembered in `ui.json`. Gap #18 → 1–2 h |
 | 2026-11-02 | minor | A screen reader can walk the sheet: the visible cells are an AccessKit grid (value, address, formula, row/column index, the active cell selected and named as the grid's active descendant; frozen panes, scrolling, capped at 2,000 cells, built only while a reader is attached). Gap #18 → 3–5 h (high contrast and a status-bar entry remain); the header row and column are header nodes too |
 | 2026-11-02 | minor | Alternative text for charts and shapes written to `xdr:cNvPr/@descr` (escaped) and set by `object.setAltText`; the accessibility check covers charts, pictures, shapes, pictures in cells and tables without a header row, and its dialog goes to each issue and sets alt text inline. Not a beta gate; #18 drops to 8–12 h |
