@@ -102,7 +102,10 @@ pub fn fill(cx: &mut Ctx, sheet: usize, src: RangeRef, target: RangeRef, mode: F
         let targets: Vec<CellRef> = if vertical {
             let rows: Vec<u32> =
                 if forward { (src.end.row + 1..=target.end.row).collect() } else { (target.start.row..src.start.row).rev().collect() };
-            rows.into_iter().map(|r| CellRef::new(r, lane)).collect()
+            // Rows an AutoFilter hides are not filled: a fill over a filtered range touches
+            // visible cells only (Excel/WPS). Rows hidden by hand still are filled, so the
+            // test is `is_row_filtered`, not hidden.
+            rows.into_iter().filter(|&r| !sh.is_row_filtered(r)).map(|r| CellRef::new(r, lane)).collect()
         } else {
             let cols: Vec<u32> =
                 if forward { (src.end.col + 1..=target.end.col).collect() } else { (target.start.col..src.start.col).rev().collect() };
