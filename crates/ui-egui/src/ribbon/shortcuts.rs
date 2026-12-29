@@ -54,24 +54,39 @@ pub fn shortcut(app: &mut SheetApp, key: Key, m: Modifiers) {
         Key::Num0 if shift => Some(("home.unhideColumns", json!({}))),
         Key::Num0 => Some(("home.hideColumns", json!({}))),
         // As in Excel: with whole rows or whole columns selected, Ctrl+Shift+= / Ctrl+- insert or
-        // delete them at once; any other selection asks which way to shift.
-        Key::Minus => match whole_lines(app) {
-            Some(true) => Some(("home.deleteRows", json!({}))),
-            Some(false) => Some(("home.deleteColumns", json!({}))),
-            None => {
-                app.open_dialog("deleteCells", json!({}));
+        // delete them at once; any other selection asks which way to shift. The whole sheet has
+        // nowhere to insert into or delete from, so it gets a toast and no dialog.
+        Key::Minus => {
+            if whole_sheet(app) {
+                note_whole_sheet(app);
                 None
+            } else {
+                match whole_lines(app) {
+                    Some(true) => Some(("home.deleteRows", json!({}))),
+                    Some(false) => Some(("home.deleteColumns", json!({}))),
+                    None => {
+                        app.open_dialog("deleteCells", json!({}));
+                        None
+                    }
+                }
             }
-        },
+        }
         // Insert works on one area at a time, so several areas still go through the dialog.
-        Key::Plus | Key::Equals if shift => match whole_lines(app).filter(|_| single_area(app)) {
-            Some(true) => Some(("home.insertRows", json!({}))),
-            Some(false) => Some(("home.insertColumns", json!({}))),
-            None => {
-                app.open_dialog("insertCells", json!({}));
+        Key::Plus | Key::Equals if shift => {
+            if whole_sheet(app) {
+                note_whole_sheet(app);
                 None
+            } else {
+                match whole_lines(app).filter(|_| single_area(app)) {
+                    Some(true) => Some(("home.insertRows", json!({}))),
+                    Some(false) => Some(("home.insertColumns", json!({}))),
+                    None => {
+                        app.open_dialog("insertCells", json!({}));
+                        None
+                    }
+                }
             }
-        },
+        }
         Key::Semicolon => {
             // Insert today's date.
             let text = app
@@ -112,4 +127,18 @@ fn whole_lines(app: &SheetApp) -> Option<bool> {
     } else {
         None
     }
+}
+
+/// Whether the selection is the whole sheet (every area spans all rows and all columns, as
+/// Ctrl+A twice selects). There is nothing to insert or delete there, so the shortcuts above
+/// explain that with a toast instead of opening the shift dialog a partial selection gets.
+fn whole_sheet(app: &SheetApp) -> bool {
+    app.session.active().is_some_and(|d| !d.selection.ranges.is_empty() && d.selection.ranges.iter().all(|r| r.is_full_rows() && r.is_full_cols()))
+}
+
+/// The toast for an insert/delete shortcut on a whole-sheet selection. The English text is
+/// the translation key; the toast widget translates it for display. Mirrors
+/// `whole_sheet_toast` in the cell menu.
+fn note_whole_sheet(app: &mut SheetApp) {
+    app.toast = Some(("Whole sheet selected: nothing to insert or delete here.".to_string(), crate::now_ms()));
 }

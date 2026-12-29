@@ -5371,8 +5371,21 @@ fn run_menu_item(app: &mut SheetApp, ui: &egui::Ui, id: &str) {
         }
         "ui:pasteSpecial" => app.open_dialog("pasteSpecial", json!({})),
         "ui:insertPaste" => app.open_dialog("insertPaste", json!({})),
-        "ui:insertCells" => app.open_dialog("insertCells", json!({})),
-        "ui:deleteCells" => app.open_dialog("deleteCells", json!({})),
+        "ui:insertCells" => {
+            if whole_sheet_selected(app) {
+                whole_sheet_toast(app);
+            } else {
+                app.open_dialog("insertCells", json!({}));
+            }
+        }
+        "ui:deleteCells" => {
+            if whole_sheet_selected(app) {
+                whole_sheet_toast(app);
+            } else {
+                app.open_dialog("deleteCells", json!({}));
+            }
+        }
+        "ui:wholeSheetNoop" => whole_sheet_toast(app),
         "ui:formatCells" => app.open_dialog("formatCells", json!({})),
         "ui:newComment" => app.open_dialog("comment", json!({"threaded": true})),
         "ui:newNote" => app.open_dialog("comment", json!({"threaded": false})),
@@ -5403,8 +5416,26 @@ fn run_menu_item(app: &mut SheetApp, ui: &egui::Ui, id: &str) {
         }
         "edit.copy" | "edit.cut" => app.copy_to_clipboard(ui.ctx(), id),
         "edit.paste" => app.paste_from_clipboard(),
+        "ui:insertColumnsRight" => insert_columns_to_right(app),
         other => app.run_or_alert(other, json!({})),
     }
+}
+
+/// Insert as many blank columns immediately to the right of the current selection as it holds
+/// (WPS 在右侧插入列）. `home.insertColumns` inserts at the start of the `cols` range and takes
+/// `count` (defaulting to the range width), so passing the column after the selection with the
+/// selection's width as the count lands the new columns exactly there; the vacated columns and
+/// every formula pointing at them shift right with the old data. A range running off the sheet
+/// is refused by the engine and shown as an alert, never a panic.
+fn insert_columns_to_right(app: &mut SheetApp) {
+    let params = {
+        let Some(d) = app.session.active() else { return };
+        let cur = d.selection.current();
+        let count = cur.end.col.saturating_sub(cur.start.col).saturating_add(1).max(1);
+        let Some(at) = cur.end.col.checked_add(1) else { return };
+        json!({"cols": col_to_letters(at), "count": count})
+    };
+    app.run_or_alert("home.insertColumns", params);
 }
 
 /// The rows of the cell menu, as data: the tests sweep this list so a new row cannot arrive
@@ -5414,11 +5445,29 @@ pub fn cell_menu_items(app: &mut SheetApp) -> Vec<(&'static str, &'static str)> 
     cell_menu_items_with(app, paste_values)
 }
 
+/// Whether the selection is the whole sheet (every area spans all rows and all columns, as
+/// Ctrl+A twice selects). Inserting or deleting rows or columns there has no meaning, so the
+/// cell menu's Insert/Delete rows and the Ctrl+Shift+= / Ctrl+- shortcuts explain that with a
+/// toast instead of opening the shift dialog. Mirrors `whole_sheet` in the ribbon shortcuts.
+fn whole_sheet_selected(app: &SheetApp) -> bool {
+    app.session.active().is_some_and(|d| !d.selection.ranges.is_empty() && d.selection.ranges.iter().all(|r| r.is_full_rows() && r.is_full_cols()))
+}
+
+/// The toast for an insert/delete that has nowhere to go on a whole-sheet selection. The
+/// English text is the translation key; the toast widget translates it for display.
+fn whole_sheet_toast(app: &mut SheetApp) {
+    app.toast = Some(("Whole sheet selected: nothing to insert or delete here.".to_string(), crate::now_ms()));
+}
+
 /// The cell menu's Delete row: with whole rows or whole columns selected it deletes them
 /// straight away, as the header menu and Ctrl+- already do (WPS/Excel: right-click, D, done),
 /// so a multi-column selection does not stop at a dialog asking how to shift. Any other
-/// selection keeps the dialog. Mirrors `whole_lines` in the ribbon shortcuts.
+/// selection keeps the dialog, except the whole sheet, which does nothing (see
+/// `whole_sheet_selected`). Mirrors `whole_lines` in the ribbon shortcuts.
 fn cell_menu_delete_item(app: &SheetApp) -> (&'static str, &'static str) {
+    if whole_sheet_selected(app) {
+        return ("Delete", "ui:wholeSheetNoop");
+    }
     let (cols, rows) = match app.session.active() {
         Some(d) => {
             let sel = &d.selection;
@@ -5439,11 +5488,15 @@ fn cell_menu_delete_item(app: &SheetApp) -> (&'static str, &'static str) {
     }
 }
 
-/// The cell menu's Insert row: a single whole-row/whole-column selection inserts straight
-/// away, as Ctrl+Shift+= does; several areas or a partial selection keep the dialog
+/// The cell menu's Insert rows: a single whole-column selection offers inserting straight away
+/// on either side (WPS: 在左侧插入列 / 在右侧插入列）, as Ctrl+Shift+= does on the left; a single
+/// whole-row selection inserts above. Several areas or a partial selection keep the dialog
 /// (inserting at several areas at once is not something the engine does). Mirrors
 /// `whole_lines` plus the single-area gate in the ribbon shortcuts.
-fn cell_menu_insert_item(app: &SheetApp) -> (&'static str, &'static str) {
+fn cell_menu_insert_items(app: &SheetApp) -> Vec<(&'static str, &'static str)> {
+    if whole_sheet_selected(app) {
+        return vec![("Insert", "ui:wholeSheetNoop")];
+    }
     let direct = match app.session.active() {
         Some(d) => match d.selection.ranges.as_slice() {
             [r] if r.is_full_cols() && !r.is_full_rows() => "home.insertColumns",
@@ -5453,9 +5506,9 @@ fn cell_menu_insert_item(app: &SheetApp) -> (&'static str, &'static str) {
         None => "",
     };
     match direct {
-        "home.insertColumns" => ("Insert", "home.insertColumns"),
-        "home.insertRows" => ("Insert", "home.insertRows"),
-        _ => ("Insert…", "ui:insertCells"),
+        "home.insertColumns" => vec![("Insert Columns to the Left", "home.insertColumns"), ("Insert Columns to the Right", "ui:insertColumnsRight")],
+        "home.insertRows" => vec![("Insert", "home.insertRows")],
+        _ => vec![("Insert…", "ui:insertCells")],
     }
 }
 
@@ -5470,7 +5523,6 @@ fn cell_menu_items_with(app: &mut SheetApp, paste_values: bool) -> Vec<(&'static
         ("Paste", "edit.paste"),
         ("Paste Special…", "ui:pasteSpecial"),
         ("-", ""),
-        cell_menu_insert_item(app),
         cell_menu_delete_item(app),
         // The clearing group: Clear Contents first (the Delete-key action, where it always
         // sat), then the ribbon Clearing group's other commands under their own names, so
@@ -5493,11 +5545,17 @@ fn cell_menu_items_with(app: &mut SheetApp, paste_values: bool) -> Vec<(&'static
         ("Define Name…", "ui:defineName"),
         ("Link…", "ui:insertLink"),
     ];
+    // The Insert row(s) sit between the first separator and Delete.
+    for (n, item) in cell_menu_insert_items(app).into_iter().enumerate() {
+        items.insert(5 + n, item);
+    }
     if paste_values {
         items.insert(3, ("Paste Values", "ui:pasteValues"));
     }
     if let Some(item) = insert_copied
-        && let Some(after_insert) = items.iter().position(|(_, id)| matches!(*id, "ui:insertCells" | "home.insertColumns" | "home.insertRows"))
+        && let Some(after_insert) = items.iter().position(|(_, id)| {
+            matches!(*id, "ui:insertCells" | "ui:wholeSheetNoop" | "home.insertColumns" | "ui:insertColumnsRight" | "home.insertRows")
+        })
     {
         items.insert(after_insert + 1, item);
     }
@@ -5561,18 +5619,78 @@ fn menu_paste_values(app: &mut SheetApp, ui: &egui::Ui) -> bool {
     available
 }
 
-/// The cell menu's mnemonics. Paste Values is outside the sequential pool and takes V only when
-/// no existing row already uses it: adding it must not take A from Paste Special, S from Sort A to
-/// Z, or T from the rows after it. The rest of the menu keeps exactly the letters it had before the
-/// new row.
-fn cell_menu_letters(items: &[(&str, &str)]) -> Vec<Option<char>> {
-    let old: Vec<&str> = items.iter().filter_map(|(label, id)| (*id != "ui:pasteValues").then_some(*label)).collect();
-    let mut letters = crate::widgets::menu_letters(&old);
-    if let Some(index) = items.iter().position(|(_, id)| *id == "ui:pasteValues") {
-        let v_is_free = !letters.iter().flatten().any(|used| *used == 'v');
-        letters.insert(index, v_is_free.then_some('v'));
+/// The grid menus' mnemonics over the plain sequential pool ([`crate::widgets::menu_letters`]),
+/// with some rows holding a letter of their own, as WPS/Excel spell them: Insert Columns to the
+/// Right answers to R, Format Cells… (cell and header menus) to F, Link… (cell menu) to L and
+/// Hide (header menus) to H; Paste Values (cell menu only) answers to V. The reserved letters
+/// are held before the pool runs, so rows that would have taken them in order (Clear Contents
+/// took L, Filter by Selected Cell's Value took F, Clear Hyperlinks took H in the column
+/// header) slide to their next free letter instead, as Clear Formats already slides past R.
+/// Paste Values stays outside the pool entirely, so adding it cannot take A from Paste
+/// Special, S from Sort A to Z, or T from the rows after it. The conditional rows (Insert
+/// Copied Cells, Refresh Query) stay outside the pool too: they appear only with a clipboard
+/// copy or a saved query underneath, and in the pool they would take N from New Comment
+/// (N→W) and R from Insert Right the moment they show up. They take a leftover letter
+/// afterwards, if one is left in their own label.
+fn menu_letters_with_forced_rows(items: &[(&str, &str)]) -> Vec<Option<char>> {
+    fn forced_letter(id: &str) -> Option<char> {
+        Some(match id {
+            "ui:insertColumnsRight" => 'r',
+            "ui:formatCells" => 'f',
+            "ui:insertLink" => 'l',
+            "home.hideRows" | "home.hideColumns" => 'h',
+            _ => return None,
+        })
+    }
+    fn conditional_row(id: &str) -> bool {
+        matches!(id, "ui:pasteValues" | "home.insertCopiedCells" | "ui:insertPaste" | "ui:refreshQuery")
+    }
+    fn first_free(label: &str, used: &[char]) -> Option<char> {
+        label.chars().filter(char::is_ascii_alphabetic).map(|c| c.to_ascii_lowercase()).find(|c| !used.contains(c))
+    }
+    let mut used: Vec<char> = items.iter().filter_map(|(_, id)| forced_letter(id)).collect();
+    let mut letters: Vec<Option<char>> = Vec::with_capacity(items.len());
+    for (label, id) in items {
+        if conditional_row(id) {
+            letters.push(None);
+            continue;
+        }
+        if let Some(c) = forced_letter(id) {
+            letters.push(Some(c));
+            continue;
+        }
+        let letter = first_free(label, &used);
+        if let Some(c) = letter {
+            used.push(c);
+        }
+        letters.push(letter);
+    }
+    for (index, (label, id)) in items.iter().enumerate() {
+        if !conditional_row(id) || *id == "ui:pasteValues" {
+            continue;
+        }
+        if let Some(c) = first_free(label, &used) {
+            used.push(c);
+            letters[index] = Some(c);
+        }
+    }
+    if let Some(index) = items.iter().position(|(_, id)| *id == "ui:pasteValues")
+        && !used.contains(&'v')
+    {
+        letters[index] = Some('v');
     }
     letters
+}
+
+/// The cell menu's letters: [`menu_letters_with_forced_rows`].
+pub fn cell_menu_letters(items: &[(&str, &str)]) -> Vec<Option<char>> {
+    menu_letters_with_forced_rows(items)
+}
+
+/// The header menus' letters: the same forced rows (R for Insert Right, F for Format Cells, H
+/// for Hide); no Paste Values or Link row lives here.
+pub fn header_menu_letters(items: &[(&str, &str)]) -> Vec<Option<char>> {
+    menu_letters_with_forced_rows(items)
 }
 
 /// The real platform shortcut a cell-menu row shows. Only the bindings the app actually has are
@@ -5598,14 +5716,14 @@ fn cell_menu_shortcut(id: &str, mac: bool) -> Option<&'static str> {
                 "Ctrl+Alt+V"
             }
         }
-        "ui:insertCells" => {
+        "ui:insertCells" | "home.insertRows" | "home.insertColumns" => {
             if mac {
                 "⌘⇧="
             } else {
                 "Ctrl+Shift+="
             }
         }
-        "ui:deleteCells" => {
+        "ui:deleteCells" | "home.deleteRows" | "home.deleteColumns" => {
             if mac {
                 "⌘-"
             } else {
@@ -6210,7 +6328,8 @@ pub fn header_menu_items(app: &mut SheetApp, rows: bool) -> Vec<(&'static str, &
             ("Copy", "edit.copy"),
             ("Paste", "edit.paste"),
             ("-", ""),
-            ("Insert", "home.insertColumns"),
+            ("Insert Columns to the Left", "home.insertColumns"),
+            ("Insert Columns to the Right", "ui:insertColumnsRight"),
             ("Delete", "home.deleteColumns"),
             ("Clear Contents", "edit.clearContents"),
             ("Clear All", "edit.clearAll"),
@@ -6228,7 +6347,8 @@ pub fn header_menu_items(app: &mut SheetApp, rows: bool) -> Vec<(&'static str, &
         ]
     };
     if let Some(item) = insert_copied {
-        items.insert(5, item);
+        // After the Insert row(s): one for rows, the left/right pair for columns.
+        items.insert(if rows { 5 } else { 6 }, item);
     }
     items
 }
@@ -6236,8 +6356,7 @@ pub fn header_menu_items(app: &mut SheetApp, rows: bool) -> Vec<(&'static str, &
 fn header_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool) {
     let Some((at, rows)) = app.grid.header_menu else { return };
     let items = header_menu_items(app, rows);
-    let labels: Vec<&str> = items.iter().map(|(l, _)| *l).collect();
-    let letters = crate::widgets::menu_letters(&labels);
+    let letters = header_menu_letters(&items);
     let typed = crate::widgets::typed_menu_letter(ui);
     let (keys_closed, activate, _) = menu_keys(ui, &items, &mut app.grid.menu_nav);
     let mut close = keys_closed;
@@ -7357,6 +7476,13 @@ mod context_menu_shortcut_tests {
         assert_eq!(cell_menu_shortcut("ui:insertCells", true), Some("⌘⇧="));
         assert_eq!(cell_menu_shortcut("ui:deleteCells", false), Some("Ctrl+-"));
         assert_eq!(cell_menu_shortcut("ui:deleteCells", true), Some("⌘-"));
+        assert_eq!(cell_menu_shortcut("home.insertRows", false), Some("Ctrl+Shift+="));
+        assert_eq!(cell_menu_shortcut("home.insertColumns", false), Some("Ctrl+Shift+="));
+        assert_eq!(cell_menu_shortcut("home.insertColumns", true), Some("⌘⇧="));
+        assert_eq!(cell_menu_shortcut("home.deleteRows", false), Some("Ctrl+-"));
+        assert_eq!(cell_menu_shortcut("home.deleteColumns", false), Some("Ctrl+-"));
+        assert_eq!(cell_menu_shortcut("home.deleteColumns", true), Some("⌘-"));
+        assert_eq!(cell_menu_shortcut("ui:insertColumnsRight", false), None, "inserting right has no shortcut of its own");
         assert_eq!(cell_menu_shortcut("edit.clearContents", false), Some("Delete"));
         assert_eq!(cell_menu_shortcut("ui:newComment", false), Some("Ctrl+Shift+F2"));
         assert_eq!(cell_menu_shortcut("ui:newComment", true), Some("⌘⇧F2"));

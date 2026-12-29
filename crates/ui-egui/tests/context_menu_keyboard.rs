@@ -201,10 +201,10 @@ fn column_header_menu_answers_to_the_keyboard() {
     let mut h = harness();
     right_click_col_header(&mut h, "B3");
     assert!(h.state().grid.header_menu.is_some());
-    // Columns: Cut, Copy, Paste, Insert, Delete, Clear Contents, Clear All, Clear Formats,
+    // Columns: Cut, Copy, Paste, Insert Left, Insert Right, Delete, Clear Contents, Clear All, Clear Formats,
     // Clear Comments and Notes, Clear Hyperlinks, Format Cells…, Column Width…,
-    // AutoFit Column Width, Hide — the fourteenth actionable row (Unhide and Sort follow it).
-    for _ in 0..14 {
+    // AutoFit Column Width, Hide — the fifteenth actionable row (Unhide and Sort follow it).
+    for _ in 0..15 {
         key(&mut h, Key::ArrowDown, Modifiers::NONE);
     }
     key(&mut h, Key::Enter, Modifiers::NONE);
@@ -309,6 +309,50 @@ fn i_in_the_cell_menu_inserts_selected_whole_columns_without_a_dialog() {
     assert_eq!(value(&h, "C1"), Value::from(1.0), "the old column A moved right");
 }
 
+/// The right-hand counterpart (WPS: 在右侧插入列， R): with B:C selected, R inserts two columns
+/// immediately to the right of the selection — B and C stay put, the count matches the selection,
+/// no dialog opens, and a formula pointing at the shifted column follows it to its new home.
+#[test]
+fn r_in_the_cell_menu_inserts_columns_to_the_right_of_the_selection() {
+    let mut h = harness();
+    let s = &mut h.state_mut().session;
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1, 2, 3, 4]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "=D1+100"})).unwrap();
+    s.execute("selection.set", json!({"range": "B:C"})).unwrap();
+    key(&mut h, Key::F10, Modifiers::SHIFT);
+    h.input_mut().events.push(Event::Text("r".into()));
+    h.run_steps(2);
+    assert!(h.state().grid.context_menu.is_none(), "R ran an item and closed the menu");
+    assert!(h.state().dialog.is_none(), "inserting right from the cell menu opens no dialog");
+    assert_eq!(value(&h, "B1"), Value::from(2.0), "the selected columns stay put");
+    assert_eq!(value(&h, "C1"), Value::from(3.0), "the selected columns stay put");
+    assert_eq!(value(&h, "D1"), Value::Empty, "a blank column was inserted at D");
+    assert_eq!(value(&h, "E1"), Value::Empty, "as many columns as the selection holds");
+    assert_eq!(value(&h, "F1"), Value::from(4.0), "the old column D moved right past the new ones");
+    assert_eq!(value(&h, "A2"), Value::from(104.0), "the formula followed D1 to F1 instead of reading the blank D1");
+}
+
+/// The column-header menu splits Insert the same way: Left keeps the plain insert at the
+/// selection, Right inserts after it. R answers in the header menu too.
+#[test]
+fn r_in_the_column_header_menu_inserts_a_column_to_the_right() {
+    let mut probe = harness();
+    let cols = grid::header_menu_items(probe.state_mut(), false);
+    assert!(cols.contains(&("Insert Columns to the Left", "home.insertColumns")), "the left insert is offered: {cols:?}");
+    assert!(cols.contains(&("Insert Columns to the Right", "ui:insertColumnsRight")), "the right insert is offered: {cols:?}");
+    let mut h = harness();
+    h.state_mut().session.execute("range.setValues", json!({"range": "A1", "values": [[1, 2, 3]]})).unwrap();
+    right_click_col_header(&mut h, "B1");
+    assert!(h.state().grid.header_menu.is_some(), "the header menu is open");
+    h.input_mut().events.push(Event::Text("r".into()));
+    h.run_steps(2);
+    assert!(h.state().grid.header_menu.is_none(), "R ran an item and closed the menu");
+    assert!(h.state().dialog.is_none(), "inserting right from the header menu opens no dialog");
+    assert_eq!(value(&h, "B1"), Value::from(2.0), "the clicked column stays put");
+    assert_eq!(value(&h, "C1"), Value::Empty, "one blank column was inserted at C");
+    assert_eq!(value(&h, "D1"), Value::from(3.0), "the old column C moved right");
+}
+
 /// The engine's data, not a hand-written list: every row of every grid menu is opened and its
 /// own letter is typed. One test covers N items, and a row added tomorrow is covered the moment
 /// it joins the list — there is nothing to enumerate by hand.
@@ -322,7 +366,12 @@ fn every_menu_row_answers_to_its_own_letter() {
                 Some(r) => cella_ui_egui::grid::header_menu_items(probe.state_mut(), r),
             }
         };
-        let letters = cella_ui_egui::widgets::menu_letters(&items.iter().map(|(l, _)| *l).collect::<Vec<_>>());
+        // The letters the menus themselves assign (which force R for Insert Right, as WPS does),
+        // not the plain label pool: the sweep must type what the menu actually answers to.
+        let letters = match rows {
+            None => grid::cell_menu_letters(&items),
+            Some(_) => grid::header_menu_letters(&items),
+        };
         // One letter per item, and no two items share one: a duplicate would make a key ambiguous.
         let mut seen = std::collections::HashMap::new();
         for (i, letter) in letters.iter().enumerate() {
@@ -441,4 +490,144 @@ fn clear_all_row_removes_value_format_and_comment() {
     assert_eq!(value(&h, "B3"), Value::Empty, "the value went");
     assert!(!bold(&h, "B3"), "the format went");
     assert!(!has_comment(&h, "B3"), "the comment went");
+}
+
+/// F is Format Cells…, as WPS/Excel spell it — not Filter by Selected Cell's Value, which took
+/// F in list order before the letter was reserved, and not the Find dialog the grid's own F
+/// opens. The letter at the data level and the dialog it opens both say so.
+#[test]
+fn f_in_the_cell_menu_opens_format_cells() {
+    let mut probe = harness();
+    let items = grid::cell_menu_items(probe.state_mut());
+    let letters = grid::cell_menu_letters(&items);
+    let letter_of = |id: &str| items.iter().zip(letters.iter()).find(|((_, i), _)| *i == id).map(|(_, l)| *l);
+    assert_eq!(letter_of("ui:formatCells"), Some(Some('f')), "Format Cells… holds F: {items:?}");
+    assert_eq!(letter_of("ui:insertLink"), Some(Some('l')), "Link… holds L: {items:?}");
+
+    let mut h = harness();
+    key(&mut h, Key::F10, Modifiers::SHIFT);
+    h.input_mut().events.push(Event::Text("f".into()));
+    h.run_steps(2);
+    assert!(h.state().grid.context_menu.is_none(), "F ran an item and closed the menu");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name().to_string()).as_deref(), Some("formatCells"), "F opened Format Cells…, not the filter");
+    assert_eq!(value(&h, "B3"), Value::Number(6.0), "nothing was filtered or cleared");
+}
+
+/// L is Link…, not Clear Contents, which took L in list order before the letter was reserved
+/// (and cleared the cell when L was typed).
+#[test]
+fn l_in_the_cell_menu_opens_link_not_clear_contents() {
+    let mut h = harness();
+    key(&mut h, Key::F10, Modifiers::SHIFT);
+    h.input_mut().events.push(Event::Text("l".into()));
+    h.run_steps(2);
+    assert!(h.state().grid.context_menu.is_none(), "L ran an item and closed the menu");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name().to_string()).as_deref(), Some("insertLink"), "L opened Link…");
+    assert_eq!(value(&h, "B3"), Value::Number(6.0), "Clear Contents did not run");
+}
+
+/// H is Hide in the column-header menu, not Clear Hyperlinks, which took H in list order
+/// before the letter was reserved (Hide itself had no letter at all there).
+#[test]
+fn h_in_the_column_header_menu_hides_the_column() {
+    let mut probe = harness();
+    let items = grid::header_menu_items(probe.state_mut(), false);
+    let letters = grid::header_menu_letters(&items);
+    let hide = items.iter().zip(letters.iter()).find(|((_, id), _)| *id == "home.hideColumns").map(|(_, l)| *l);
+    assert_eq!(hide, Some(Some('h')), "Hide holds H: {items:?}");
+
+    let mut h = harness();
+    right_click_col_header(&mut h, "B3");
+    assert!(h.state().grid.header_menu.is_some(), "the header menu is open");
+    h.input_mut().events.push(Event::Text("h".into()));
+    h.run_steps(2);
+    assert!(h.state().grid.header_menu.is_none(), "H ran an item and closed the menu");
+    assert!(h.state().dialog.is_none(), "hiding opens no dialog");
+    let d = h.state().session.active().unwrap();
+    assert!(d.wb.active().unwrap().is_col_hidden(1), "H hid the clicked column B");
+    assert_eq!(value(&h, "A1"), Value::from(1.0), "no column was deleted");
+}
+
+/// The conditional rows (Paste Values, Insert Copied Cells…, Refresh Query) stay outside the
+/// letter pool: adding them must not move any other row's letter — in the pool Insert Copied
+/// Cells… took N from New Comment and Refresh Query took R from Insert Right.
+#[test]
+fn conditional_rows_do_not_move_the_other_rows_letters() {
+    let mut probe = harness();
+    let base = grid::cell_menu_items(probe.state_mut());
+    let base_letters = grid::cell_menu_letters(&base);
+    let letter_in =
+        |items: &[(&str, &str)], letters: &[Option<char>], id: &str| items.iter().zip(letters.iter()).find(|((_, i), _)| *i == id).map(|(_, l)| *l);
+    let mut with_conditional = base.clone();
+    // Refresh Query goes first (before Cut), Paste Values after Paste, Insert Copied Cells…
+    // after Insert…, exactly where the menu itself puts them.
+    with_conditional.insert(0, ("Refresh Query", "ui:refreshQuery"));
+    with_conditional.insert(1, ("-", ""));
+    let paste_at = with_conditional.iter().position(|(_, id)| *id == "edit.paste").unwrap();
+    with_conditional.insert(paste_at + 1, ("Paste Values", "ui:pasteValues"));
+    let insert_at = with_conditional.iter().position(|(_, id)| *id == "ui:insertCells").unwrap();
+    with_conditional.insert(insert_at + 1, ("Insert Copied Cells…", "ui:insertPaste"));
+    let letters = grid::cell_menu_letters(&with_conditional);
+    for (label, id) in &base {
+        if *label == "-" {
+            continue;
+        }
+        assert_eq!(
+            letter_in(&with_conditional, &letters, id),
+            letter_in(&base, &base_letters, id),
+            "{label} ({id}) keeps its letter with the clipboard rows present"
+        );
+    }
+    assert_eq!(letter_in(&with_conditional, &letters, "ui:pasteValues"), Some(Some('v')), "Paste Values still holds V");
+}
+
+/// Ctrl+A twice: the used region first, then the whole sheet (edit.selectAll in the engine).
+fn select_whole_sheet(h: &mut Harness) {
+    key(h, Key::A, Modifiers::COMMAND);
+    key(h, Key::A, Modifiers::COMMAND);
+    let d = h.state().session.active().unwrap();
+    assert!(
+        d.selection.ranges.len() == 1 && d.selection.ranges[0].is_full_rows() && d.selection.ranges[0].is_full_cols(),
+        "the whole sheet is selected: {:?}",
+        d.selection.ranges
+    );
+}
+
+/// On the whole sheet Ctrl+- and Ctrl+Shift+= have nowhere to delete from or insert into:
+/// no shift dialog opens, no data moves, and a toast says so. A partial selection still asks
+/// (tests/whole_line_shortcuts.rs keeps that side).
+#[test]
+fn ctrl_minus_and_ctrl_shift_equals_do_nothing_on_the_whole_sheet() {
+    let mut h = harness();
+    select_whole_sheet(&mut h);
+    key(&mut h, Key::Minus, Modifiers::COMMAND);
+    assert!(h.state().dialog.is_none(), "Ctrl+- on the whole sheet opens no dialog");
+    assert_eq!(
+        h.state().toast.as_ref().map(|(m, _)| m.as_str()),
+        Some("Whole sheet selected: nothing to insert or delete here."),
+        "a toast explains the no-op"
+    );
+    assert_eq!(value(&h, "A1"), Value::from(1.0), "nothing was deleted");
+    assert_eq!(value(&h, "B3"), Value::Number(6.0), "nothing was deleted");
+
+    key(&mut h, Key::Equals, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert!(h.state().dialog.is_none(), "Ctrl+Shift+= on the whole sheet opens no dialog");
+    assert_eq!(value(&h, "B3"), Value::Number(6.0), "nothing was inserted either");
+}
+
+/// The cell menu's Delete and Insert rows take the same whole-sheet exit: D and I toast
+/// instead of opening the shift dialogs, and the data stays put.
+#[test]
+fn d_and_i_in_the_cell_menu_do_nothing_on_the_whole_sheet() {
+    for letter in ["d", "i"] {
+        let mut h = harness();
+        select_whole_sheet(&mut h);
+        key(&mut h, Key::F10, Modifiers::SHIFT);
+        h.input_mut().events.push(Event::Text(letter.into()));
+        h.run_steps(2);
+        assert!(h.state().grid.context_menu.is_none(), "{letter} ran an item and closed the menu");
+        assert!(h.state().dialog.is_none(), "{letter} on the whole sheet opens no dialog");
+        assert!(h.state().toast.is_some(), "{letter} explains itself with a toast");
+        assert_eq!(value(&h, "B3"), Value::Number(6.0), "{letter} changed no data");
+    }
 }
