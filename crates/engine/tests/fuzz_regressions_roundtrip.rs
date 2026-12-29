@@ -12,7 +12,10 @@
 //!   writer clamps or the reader ignores, so the column map came back different;
 //! - a row a filter hides that also carries a height: the file has one place for both, the sheet
 //!   two (the filter bitmap and the line map), and the reader moved the hidden bit into the bitmap
-//!   only when the row had nothing else — so the reloaded sheet hid that row by hand.
+//!   only when the row had nothing else — so the reloaded sheet hid that row by hand;
+//! - a row the filter hides whose parked whole-row style meets a height set on it while
+//!   hidden: write, restore and the harness's own merge each read the two halves
+//!   differently, so the row came back from a save styled whole (seed 71).
 
 use cella_core::CellRef;
 use cella_engine::Session;
@@ -155,7 +158,7 @@ fn kept_rows(sheet: &Sheet, styles: &cella_engine::model::StyleTable) -> Vec<(u3
     // the sheet *means*: hidden or not, with its height, style, outline and collapse.
     let mut lines: std::collections::BTreeMap<u32, LineInfo> = sheet.rows.iter().map(|(line, info)| (line, *info)).collect();
     for (line, info) in sheet.filter_hidden.saved() {
-        lines.entry(*line).or_insert(*info);
+        lines.entry(*line).and_modify(|e| *e = e.filled_from(*info)).or_insert(*info);
     }
     for line in sheet.filter_hidden.rows() {
         lines.entry(line).or_insert_with(|| LineInfo { hidden: true, ..LineInfo::default() });
@@ -253,4 +256,38 @@ fn rows_hidden_by_hand_beside_a_filter_survive_a_save() {
     for (x, y) in before.sheets.iter().zip(&after.sheets) {
         assert_eq!(kept_rows(x, &before.styles), kept_rows(y, &after.styles), "{}: rows differ after reload", x.name);
     }
+}
+
+#[test]
+fn a_row_the_filter_hides_keeps_its_style_when_its_height_is_set_while_hidden() {
+    // Seed 71 of the 200 x 200 soak (2026-12-29): a whole-row style (0%) on row 3, a filter
+    // that hides row 3 (the style parks in the filter's saved map), then a height set on the
+    // hidden row (a line-map entry of its own). Save/reload must give back the one row the
+    // sheet means — hidden, styled, custom height — and clearing the filter must keep both
+    // halves instead of the parked style overwriting the height set while hidden.
+    let mut s = session();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Fruit", "Qty"], ["Apple", 2], ["Banana", 3]]})).expect("values");
+    s.execute("selection.set", json!({"range": "3:3"})).expect("whole row 3");
+    s.execute("home.numberFormat", json!({"format": "Percentage"})).expect("row style");
+    s.execute("data.filter", json!({"range": "A1:B3"})).expect("filter");
+    s.execute("data.filterBy", json!({"column": "A", "values": ["Apple"]})).expect("hide Banana");
+    s.execute("selection.set", json!({"range": "3:3"})).expect("hidden row 3");
+    s.execute("home.rowHeight", json!({"height": 30})).expect("height while hidden");
+
+    let before = workbook(&s);
+    let after = reload(&before);
+    for (x, y) in before.sheets.iter().zip(&after.sheets) {
+        assert_eq!(kept_rows(x, &before.styles), kept_rows(y, &after.styles), "{}: rows differ after reload", x.name);
+    }
+
+    // Clearing the filter gives the row back with the height set while it was hidden *and*
+    // the style it parked: neither half wins whole.
+    s.execute("data.clearFilter", json!({})).expect("clear filter");
+    let cleared = workbook(&s);
+    let sh = cleared.active().expect("sheet");
+    let kept = kept_rows(sh, &cleared.styles);
+    let row3 = kept.iter().find(|(line, ..)| *line == 2).expect("row 3 keeps a line");
+    assert!(!row3.1, "row 3 is visible again: {row3:?}");
+    assert!(row3.5.is_some(), "row 3 keeps its parked style: {row3:?}");
+    assert_eq!(row3.6, Some(30 * 75), "row 3 keeps the height set while hidden: {row3:?}");
 }

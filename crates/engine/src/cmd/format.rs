@@ -1559,7 +1559,13 @@ fn hide(s: &mut Session, p: &Json, rows: bool, on: bool) -> Result<Json> {
             let mut saved = sh.filter_hidden.take_saved();
             for i in &by_filter {
                 if let Some(info) = sh.rows.remove(i) {
-                    saved.insert(*i, info);
+                    // Parking over an already-parked entry merges instead of replacing: a
+                    // style parked by the filter and a height set since both survive.
+                    let merged = match saved.remove(i) {
+                        Some(parked) => info.filled_from(parked),
+                        None => info,
+                    };
+                    saved.insert(*i, merged);
                 }
                 hidden.push(*i);
             }
@@ -1601,11 +1607,12 @@ fn hide(s: &mut Session, p: &Json, rows: bool, on: bool) -> Result<Json> {
                 sh.filter_hidden.retain(|row| !released.contains(&row));
                 for (row, info) in saved {
                     if released.contains(&row) {
-                        // Unhide Rows shows the row even if the filter still covers it: the row's
-                        // parked hand-hidden flag is cleared with the release.
-                        let mut info = info;
-                        info.hidden = false;
-                        sh.rows.insert(row, info);
+                        // Unhide Rows shows the row even if the filter still covers it: the
+                        // merged entry's hidden flag is cleared with the release, whatever
+                        // either half carried.
+                        let cur = sh.rows.entry(row).or_default();
+                        *cur = (*cur).filled_from(info);
+                        cur.hidden = false;
                     } else {
                         sh.filter_hidden.save(row, info);
                     }

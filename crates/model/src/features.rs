@@ -1867,6 +1867,29 @@ pub struct LineInfo {
     pub custom: bool,
 }
 
+impl LineInfo {
+    /// This entry completed by the parked one: fields this entry leaves unset (no style,
+    /// no size) take the parked value, flags combine, the outline takes the deeper of the
+    /// two. One merge rule for every place the two halves of a filter-hidden row meet again —
+    /// the XLSX writer, the paths that give a hidden row its parked info back, and the test
+    /// oracles that describe what a save owes — so a height set while a row was filter-hidden
+    /// and the whole-row style it parked under the filter survive together instead of either
+    /// half overwriting the other whole.
+    pub fn filled_from(mut self, parked: LineInfo) -> LineInfo {
+        if self.style.is_none() {
+            self.style = parked.style;
+        }
+        if self.size.is_none() {
+            self.size = parked.size;
+        }
+        self.custom |= parked.custom;
+        self.outline = self.outline.max(parked.outline);
+        self.collapsed |= parked.collapsed;
+        self.hidden |= parked.hidden;
+        self
+    }
+}
+
 // ---------------------------------------------------------------- pivot tables
 
 /// How a PivotTable lays out its row fields.

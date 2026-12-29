@@ -1026,15 +1026,7 @@ fn walk_rows<V: RowVisitor>(
             // and both halves belong to the one row the file stores: the entry's own attributes
             // first, the parked ones filling whatever it leaves out.
             if let Some(parked) = sheet.filter_hidden.saved().get(&row) {
-                if info.style.is_none() {
-                    info.style = parked.style;
-                }
-                if info.size.is_none() {
-                    info.size = parked.size;
-                }
-                info.custom |= parked.custom;
-                info.outline = info.outline.max(parked.outline);
-                info.collapsed |= parked.collapsed;
+                info = info.filled_from(*parked);
             }
             info.hidden = true;
         }

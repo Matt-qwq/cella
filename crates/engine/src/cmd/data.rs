@@ -1251,7 +1251,10 @@ pub(crate) fn drop_filter_over(sh: &mut Sheet, range: RangeRef) {
     sh.filter_hidden.retain(|row| row < body.start.row || row > body.end.row);
     for (row, info) in saved {
         if row >= body.start.row && row <= body.end.row {
-            sh.rows.insert(row, info);
+            // Merge, never overwrite: a height or style set on the row while the filter
+            // hid it lives in the line map and survives the give-back (filled_from).
+            let cur = sh.rows.entry(row).or_default();
+            *cur = (*cur).filled_from(info);
         } else {
             sh.filter_hidden.save(row, info);
         }
@@ -1294,7 +1297,8 @@ fn toggle_filter(s: &mut Session, p: &Json) -> Result<Json> {
             // stay hidden, and so do a table's (its filter is still on).
             let mut gone = std::mem::take(&mut sh.filter_hidden);
             for (r, info) in gone.take_saved() {
-                sh.rows.insert(r, info);
+                let cur = sh.rows.entry(r).or_default();
+                *cur = (*cur).filled_from(info);
             }
             let filtered: Vec<u32> = sh.rows.keys().filter(|r| sh.is_row_filtered(*r)).collect();
             sh.autofilter = None;
@@ -1471,7 +1475,8 @@ pub(crate) fn apply_filter(wb: &mut Workbook, sheet: usize) {
     // The previous filter gives back what it took off the rows it hid.
     let mut previous = std::mem::take(&mut shm.filter_hidden);
     for (row, info) in previous.take_saved() {
-        shm.rows.insert(row, info);
+        let cur = shm.rows.entry(row).or_default();
+        *cur = (*cur).filled_from(info);
     }
     // The answer is a bitmap, not a line-info entry per row: a filtered id column hides a
     // million rows, and an entry each made every scroll walk all of them (see FilterHidden).

@@ -818,7 +818,9 @@ fn kept_lines(sh: &Sheet, styles: &StyleTable, rows: bool) -> Vec<KeptLine> {
     let mut lines: std::collections::BTreeMap<u32, LineInfo> = source.iter().map(|(line, info)| (line, *info)).collect();
     if rows {
         for (line, info) in sh.filter_hidden.saved() {
-            lines.entry(*line).or_insert(*info);
+            // The entry completed by the parked one, the model's own merge rule: a height
+            // set while hidden and the style parked under the filter are one line.
+            lines.entry(*line).and_modify(|e| *e = e.filled_from(*info)).or_insert(*info);
         }
         for line in sh.filter_hidden.rows() {
             lines.entry(line).or_insert_with(|| LineInfo { hidden: true, ..LineInfo::default() });
@@ -946,8 +948,8 @@ const CURATED: &[(&str, usize)] = &[
     ("chart.delete", 1),
     ("data.sortAscending", 2),
     ("data.sort", 2),
-    ("data.filter", 2),
-    ("data.filterBy", 2),
+    ("data.filter", 3),
+    ("data.filterBy", 3),
     ("data.clearFilter", 1),
     ("data.removeDuplicates", 1),
     ("formulas.defineName", 2),
@@ -1086,13 +1088,86 @@ fn curated_params(rng: &mut Rng, wb: &Workbook, id: &str) -> Json {
             "keys": [{"column": letter(rng.int(0, 9) as u32), "order": rng.pick(&["asc", "desc"])}],
             "orientation": if rng.chance(15) { "columns" } else { "rows" },
         }),
-        "data.filter" => maybe_range(rng),
+        // Half the time filter the active sheet's used range, so a later filterBy has a
+        // real AutoFilter to act on (a drawn range over empty cells installs one that
+        // hides nothing and usually is not the active sheet's). The drawn range stays
+        // half the time: filtering arbitrary ranges is its own surface.
+        "data.filter" => {
+            if rng.chance(50) {
+                match wb.active().and_then(|sh| sh.used_range()) {
+                    Some(u) => json!({"range": u.a1()}),
+                    None => maybe_range(rng),
+                }
+            } else {
+                maybe_range(rng)
+            }
+        }
         "data.clearFilter" => json!({}),
         "data.filterBy" => {
-            let column = letter(rng.int(0, 9) as u32);
+            // State-aware (ux-inspection layer 4): when the active sheet carries an
+            // AutoFilter, pick a column inside it and values that actually occur in its
+            // body, so the criteria really hide rows and the steps after run under a
+            // filter — the random column/literals mostly errored or matched nothing,
+            // and the filtered state the soak exists to cover rarely formed. Without an
+            // installed filter the drawn column/literals stand (the refusal path).
+            let (column, actuals, numbers): (String, Vec<String>, Vec<f64>) =
+                match wb.active().and_then(|sh| sh.autofilter.as_ref().map(|af| (sh, af.range))) {
+                    Some((sh, af_range)) => {
+                        let width = af_range.end.col.saturating_sub(af_range.start.col).saturating_add(1) as usize;
+                        let col = af_range.start.col + rng.below(width.max(1)) as u32;
+                        let last = af_range.end.row.min(af_range.start.row.saturating_add(256));
+                        let (mut texts, mut nums): (Vec<String>, Vec<f64>) = (Vec::new(), Vec::new());
+                        for r in af_range.start.row + 1..=last {
+                            match sh.value(CellRef::new(r, col)) {
+                                Value::Number(n) => {
+                                    if !nums.contains(&n) {
+                                        nums.push(n);
+                                    }
+                                }
+                                v if !v.is_empty() => {
+                                    let s = v.display();
+                                    if !s.is_empty() && !texts.contains(&s) {
+                                        texts.push(s);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        (letter(col), texts, nums)
+                    }
+                    None => (letter(rng.int(0, 9) as u32), Vec::new(), Vec::new()),
+                };
             match rng.below(4) {
-                0 => json!({"column": column, "values": [literal(rng), literal(rng)]}),
-                1 => json!({"column": column, "custom": {"op": ">", "value": rng.int(0, 60000).to_string()}}),
+                0 => {
+                    if actuals.is_empty() && numbers.is_empty() {
+                        json!({"column": column, "values": [literal(rng), literal(rng)]})
+                    } else {
+                        let mut vals: Vec<String> = Vec::new();
+                        if !actuals.is_empty() {
+                            vals.push(actuals[rng.below(actuals.len())].clone());
+                        }
+                        if !numbers.is_empty() {
+                            vals.push(numbers[rng.below(numbers.len())].to_string());
+                        }
+                        if rng.chance(40) && actuals.len() > 1 {
+                            let extra = actuals[rng.below(actuals.len())].clone();
+                            if !vals.contains(&extra) {
+                                vals.push(extra);
+                            }
+                        }
+                        json!({"column": column, "values": vals})
+                    }
+                }
+                1 => {
+                    // Threshold at nine tenths of a present number: matches some rows
+                    // instead of the drawn 0..60000, which usually hid everything or
+                    // nothing depending on the column.
+                    let value = match numbers.get(rng.below(numbers.len().max(1))) {
+                        Some(n) => format!("{}", (n * 0.9) as i64),
+                        None => rng.int(0, 60000).to_string(),
+                    };
+                    json!({"column": column, "custom": {"op": ">", "value": value}})
+                }
                 2 => json!({"column": column, "top": {"count": rng.int(1, 5)}}),
                 _ => json!({"column": column, "clear": true}),
             }
