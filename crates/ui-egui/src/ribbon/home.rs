@@ -376,6 +376,8 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
             );
         });
         egui::Popup::menu(&sheet).show(|ui| {
+            // Hide from here acts on the tab group too, when one is active.
+            let hide_params = if app.grid.sheet_group.len() > 1 { json!({"sheets": app.grid.sheet_group.to_vec()}) } else { json!({}) };
             menu_items(
                 app,
                 ui,
@@ -384,7 +386,7 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
                     ("Rename Sheet", "dialog:renameSheet", json!({})),
                     ("Move or Copy Sheet…", "dialog:moveSheet", json!({})),
                     ("-", "", json!(null)),
-                    ("Hide Sheet", "sheet.hide", json!({})),
+                    ("Hide Sheet", "sheet.hide", hide_params),
                     ("Unhide Sheet…", "sheet.unhide", json!({})),
                 ],
             );

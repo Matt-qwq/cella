@@ -554,6 +554,12 @@ impl Dialog {
                 );
                 if let Some(s) = params.get("sheet") {
                     d.values.insert("sheet".into(), s.clone());
+                } else if let Some(s) = params.get("sheets") {
+                    d.values.insert("sheets".into(), s.clone());
+                } else if app.grid.sheet_group.len() > 1 {
+                    // Opened from the ribbon/search with a group active: the move acts on
+                    // the group, as Delete and Hide from the tab strip already do.
+                    d.values.insert("sheets".into(), json!(app.grid.sheet_group.to_vec()));
                 }
                 d
             }

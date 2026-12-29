@@ -54,8 +54,16 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("home.insertSheet", "Insert Sheet", ["Home", "Cells", "Insert"], Some("Shift+F11"), "{name?, before?: index}", has_doc, insert_sheet),
         cmd!("home.deleteSheet", "Delete Sheet", ["Home", "Cells", "Delete"], None, "{sheet?}", has_doc, delete_sheet),
         cmd!("sheet.rename", "Rename Sheet", ["Home", "Cells", "Format"], None, "{sheet?, name}", has_doc, rename_sheet),
-        cmd!("sheet.move", "Move or Copy Sheet…", ["Home", "Cells", "Format"], None, "{sheet?, to: index, copy?: bool}", has_doc, move_sheet),
-        cmd!("sheet.tabColor", "Tab Color", ["Home", "Cells", "Format"], None, "{sheet?, color: \"#FF0000\"|\"none\"}", has_doc, tab_color),
+        cmd!(
+            "sheet.move",
+            "Move or Copy Sheet…",
+            ["Home", "Cells", "Format"],
+            None,
+            "{sheet? | sheets?, to: index, copy?: bool}",
+            has_doc,
+            move_sheet
+        ),
+        cmd!("sheet.tabColor", "Tab Color", ["Home", "Cells", "Format"], None, "{sheet? | sheets?, color: \"#FF0000\"|\"none\"}", has_doc, tab_color),
         cmd!("sheet.hide", "Hide Sheet", ["Home", "Cells", "Format", "Hide & Unhide"], None, "{sheet?}", has_doc, hide_sheet),
         cmd!("sheet.unhide", "Unhide Sheet…", ["Home", "Cells", "Format", "Hide & Unhide"], None, "{sheet}", has_doc, unhide_sheet),
         cmd!(noundo "sheet.activate", "Activate Sheet", [], None, "{sheet: index | name}", has_doc, activate),
@@ -1319,78 +1327,149 @@ fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
     if s.doc()?.wb.protected_structure {
         return Err(EngineError::Other("The workbook is protected and cannot be changed.".into()));
     }
-    let i = target_any_sheet(s, p)?;
+    // A grouped move/copy: targets in workbook order (the list's own order does not
+    // reorder the block), moved as one block in one undo step. `to` keeps the
+    // single-sheet meaning per kind: for a move it is the final index of the block's
+    // first sheet; for a copy it is the index the copies are inserted at. The block
+    // becomes active, as the one moved/copied sheet did before batches existed.
+    let mut targets = target_sheets(s, p, "sheet.move")?;
+    targets.sort_unstable();
     let copy = bool_param(p, "copy").unwrap_or(false);
     let to = p.get("to").and_then(Json::as_u64).map(|v| v as usize).ok_or_else(|| bad("sheet.move", "missing `to`"))?;
+    let n0 = s.doc()?.wb.sheets.len();
+    let k = targets.len();
+    // Move only: where each old index lands (old → new), for the sheet-scoped names
+    // below and the per-sheet selections after the edit.
+    let new_index_of_old: Vec<usize> = if copy {
+        Vec::new()
+    } else {
+        let at = to.min(n0.saturating_sub(k));
+        let mut order: Vec<usize> = (0..n0).filter(|i| !targets.contains(i)).collect();
+        for (off, t) in targets.iter().enumerate() {
+            order.insert(at + off, *t);
+        }
+        let mut inv = vec![0usize; n0];
+        for (new_i, old_i) in order.into_iter().enumerate() {
+            if let Some(v) = inv.get_mut(old_i) {
+                *v = new_i;
+            }
+        }
+        inv
+    };
     edit(s, |cx| {
         let n = cx.wb.sheets.len();
-        let Some(src) = cx.wb.sheets.get(i).cloned() else { return Err(bad("sheet.move", "no such sheet")) };
         if copy {
-            let mut sh = (*src).clone();
-            let base = sh.name.clone();
-            // `Name (2)`: the name is shortened so the suffix fits in Excel's 31 characters.
-            let name = (2..)
-                .map(|k| {
-                    let suffix = format!(" ({k})");
-                    let keep = 31usize.saturating_sub(suffix.chars().count());
-                    format!("{}{suffix}", base.chars().take(keep).collect::<String>().trim_end())
-                })
-                .find(|nm| cx.wb.sheet_index(nm).is_none())
-                .unwrap_or(base.clone());
-            sh.name = name;
-            sh.tables.clear(); // table names must be unique
-            sh.preserved = None; // kept file content (form controls, OLE objects…) stays with the original
             let at = to.min(n);
-            // The copy gets its own copies of the sheet's names, referring to the copy.
-            let copies: Vec<cella_model::DefinedName> = cx
-                .wb
-                .names
-                .iter()
-                .filter(|nm| nm.scope == Some(i))
-                .map(|nm| {
-                    let formula = cella_formula::parse_name(&nm.formula)
-                        .map(|e| cella_formula::print(&cella_formula::adjust::rename_sheet(e, &base, &sh.name)))
-                        .unwrap_or_else(|_| nm.formula.clone());
-                    cella_model::DefinedName { scope: Some(at), formula, ..nm.clone() }
-                })
-                .collect();
-            for nm in cx.wb.names.iter_mut() {
-                if let Some(sc) = nm.scope.as_mut()
-                    && *sc >= at
-                {
-                    *sc += 1;
+            // Clone the sources first: each insert renumbers the sheets after it.
+            let mut srcs = Vec::with_capacity(k);
+            for i in &targets {
+                match cx.wb.sheets.get(*i) {
+                    Some(src) => srcs.push(src.clone()),
+                    None => return Err(bad("sheet.move", "no such sheet")),
                 }
             }
-            cx.wb.names.extend(copies);
-            cx.wb.sheets.insert(at, Arc::new(sh));
+            for (off, (oi, src)) in targets.iter().zip(srcs.iter()).enumerate() {
+                let pos = at + off;
+                let mut sh = (**src).clone();
+                let base = sh.name.clone();
+                // `Name (2)`: the name is shortened so the suffix fits in Excel's 31 characters.
+                let name = (2..)
+                    .map(|k| {
+                        let suffix = format!(" ({k})");
+                        let keep = 31usize.saturating_sub(suffix.chars().count());
+                        format!("{}{suffix}", base.chars().take(keep).collect::<String>().trim_end())
+                    })
+                    .find(|nm| cx.wb.sheet_index(nm).is_none())
+                    .unwrap_or(base.clone());
+                sh.name = name;
+                sh.tables.clear(); // table names must be unique
+                sh.preserved = None; // kept file content (form controls, OLE objects…) stays with the original
+                // The original's current index: earlier copies in this batch sit at
+                // `at..pos`, all at or before it when it stood at or after `at`.
+                let cur = if *oi >= at { *oi + off } else { *oi };
+                // The copy gets its own copies of the sheet's names, referring to the copy.
+                let copies: Vec<cella_model::DefinedName> = cx
+                    .wb
+                    .names
+                    .iter()
+                    .filter(|nm| nm.scope == Some(cur))
+                    .map(|nm| {
+                        let formula = cella_formula::parse_name(&nm.formula)
+                            .map(|e| cella_formula::print(&cella_formula::adjust::rename_sheet(e, &base, &sh.name)))
+                            .unwrap_or_else(|_| nm.formula.clone());
+                        cella_model::DefinedName { scope: Some(pos), formula, ..nm.clone() }
+                    })
+                    .collect();
+                for nm in cx.wb.names.iter_mut() {
+                    if let Some(sc) = nm.scope.as_mut()
+                        && *sc >= pos
+                    {
+                        *sc += 1;
+                    }
+                }
+                cx.wb.names.extend(copies);
+                cx.wb.sheets.insert(pos, Arc::new(sh));
+            }
             cx.wb.active_sheet = at;
         } else {
-            let sh = cx.wb.sheets.remove(i);
-            let at = to.min(n - 1);
-            cx.wb.sheets.insert(at, sh);
+            let at = to.min(n.saturating_sub(k));
+            let block: Vec<_> = targets.iter().filter_map(|i| cx.wb.sheets.get(*i).cloned()).collect();
+            if block.len() != k {
+                return Err(bad("sheet.move", "no such sheet"));
+            }
+            let mut rest: Vec<_> = cx.wb.sheets.iter().enumerate().filter(|(idx, _)| !targets.contains(idx)).map(|(_, sh)| sh.clone()).collect();
+            let tail = rest.split_off(at.min(rest.len()));
+            let mut out: Vec<_> = Vec::with_capacity(n);
+            out.extend(rest);
+            out.extend(block);
+            out.extend(tail);
+            cx.wb.sheets = out;
             cx.wb.active_sheet = at;
-            // Sheet-level names follow their sheet.
+            // Sheet-level names follow their sheet, by the same permutation.
             for nm in cx.wb.names.iter_mut() {
-                if let Some(sc) = nm.scope.as_mut() {
-                    *sc = match *sc {
-                        x if x == i => at,
-                        x if i < x && x <= at => x - 1,
-                        x if at <= x && x < i => x + 1,
-                        x => x,
-                    };
+                if let Some(sc) = nm.scope.as_mut()
+                    && let Some(nw) = new_index_of_old.get(*sc)
+                {
+                    *sc = *nw;
                 }
             }
         }
         cx.structural = true;
         Ok(Json::Null)
-    })
+    })?;
+    // The per-sheet selections follow their sheets (a copy starts from the default
+    // selection, as an inserted sheet does).
+    {
+        let d = s.doc_mut()?;
+        if copy {
+            for off in 0..k {
+                let pos = (to.min(n0) + off).min(d.sheet_selections.len());
+                d.sheet_selections.insert(pos, crate::Selection::default());
+            }
+        } else if !new_index_of_old.is_empty() && n0 > 0 {
+            if d.sheet_selections.len() < n0 {
+                d.sheet_selections.resize(n0, crate::Selection::default());
+            }
+            let old = std::mem::take(&mut d.sheet_selections);
+            let mut slots = vec![crate::Selection::default(); n0];
+            for (old_i, entry) in old.into_iter().enumerate() {
+                if let Some(slot) = new_index_of_old.get(old_i).and_then(|ni| slots.get_mut(*ni)) {
+                    *slot = entry;
+                }
+            }
+            d.sheet_selections = slots;
+        }
+    }
+    Ok(Json::Null)
 }
 
 fn tab_color(s: &mut Session, p: &Json) -> Result<Json> {
-    let i = target_any_sheet(s, p)?;
+    let targets = target_sheets(s, p, "sheet.tabColor")?;
     let c = super::format::color_param(p.get("color"));
     edit(s, |cx| {
-        cx.sheet_mut(i)?.tab_color = c.filter(|c| *c != cella_model::Color::Auto);
+        for i in &targets {
+            cx.sheet_mut(*i)?.tab_color = c.filter(|c| *c != cella_model::Color::Auto);
+        }
         Ok(Json::Null)
     })
 }
@@ -1663,6 +1742,12 @@ mod multi_sheet_tests {
         s
     }
 
+    fn four() -> Session {
+        let mut s = three();
+        s.execute("home.insertSheet", json!({"name": "Four"})).unwrap();
+        s
+    }
+
     fn names(s: &Session) -> Vec<String> {
         s.doc().map(|d| d.wb.sheets.iter().map(|sh| sh.name.clone()).collect()).unwrap_or_default()
     }
@@ -1702,6 +1787,60 @@ mod multi_sheet_tests {
         let before = names(&s);
         assert!(s.execute("home.deleteSheet", json!({"sheets": ["Two", "Nope"]})).is_err());
         assert_eq!(names(&s), before);
+    }
+
+    #[test]
+    fn moving_several_sheets_moves_the_block_together_in_one_undo_step() {
+        // Scattered targets [0, 2] keep their relative order and land as one block whose
+        // first sheet ends at `to` (1): rest [1, 3] with [0, 2] inserted at 1.
+        let mut s = four();
+        let b = names(&s);
+        assert_eq!(b.len(), 4);
+        s.execute("sheet.move", json!({"sheets": [0, 2], "to": 1})).unwrap();
+        assert_eq!(names(&s), [b[1].clone(), b[0].clone(), b[2].clone(), b[3].clone()]);
+        assert_eq!(s.doc().unwrap().wb.active_sheet, 1, "the block's first sheet is active");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(names(&s), b, "one undo puts the whole block back");
+    }
+
+    #[test]
+    fn copying_several_sheets_inserts_the_copies_as_a_block() {
+        let mut s = four();
+        let b = names(&s);
+        s.execute("sheet.move", json!({"sheets": [0, 1], "to": 4, "copy": true})).unwrap();
+        let after = names(&s);
+        assert_eq!(after.len(), 6);
+        assert_eq!(&after[..4], &b[..], "the originals keep their places");
+        assert_eq!(after[4], format!("{} (2)", b[0]));
+        assert_eq!(after[5], format!("{} (2)", b[1]));
+        assert_eq!(s.doc().unwrap().wb.active_sheet, 4, "the first copy is active");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(names(&s), b, "one undo removes both copies");
+    }
+
+    #[test]
+    fn an_unknown_sheet_in_a_move_list_moves_nothing() {
+        let mut s = three();
+        let before = names(&s);
+        assert!(s.execute("sheet.move", json!({"sheets": [0, "Nope"], "to": 0})).is_err());
+        assert_eq!(names(&s), before);
+    }
+
+    #[test]
+    fn tab_color_applies_to_the_whole_list_and_clears_together() {
+        let mut s = three();
+        s.execute("sheet.tabColor", json!({"sheets": [0, 2], "color": "#FF0000"})).unwrap();
+        let colors: Vec<_> = s.doc().unwrap().wb.sheets.iter().map(|sh| sh.tab_color).collect();
+        assert!(colors[0].is_some() && colors[0] == colors[2], "both listed sheets carry the colour: {colors:?}");
+        assert!(colors[1].is_none(), "the unlisted sheet is untouched");
+        s.execute("sheet.tabColor", json!({"sheets": ["Two", "Three"], "color": "none"})).unwrap();
+        // "Two" is index 1 (never coloured), "Three" is index 2: clearing by name hits it.
+        let colors: Vec<_> = s.doc().unwrap().wb.sheets.iter().map(|sh| sh.tab_color).collect();
+        assert!(colors[2].is_none(), "the named clear took Three's colour off");
+        assert!(colors[0].is_some(), "sheet 0 keeps its colour");
+        s.execute("edit.undo", json!({})).unwrap();
+        let colors: Vec<_> = s.doc().unwrap().wb.sheets.iter().map(|sh| sh.tab_color).collect();
+        assert!(colors[2].is_some(), "one undo brings the cleared colour back");
     }
 
     fn val(s: &Session, cell: &str) -> cella_core::Value {

@@ -434,6 +434,8 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                         if many { format!("{} ({})", lang.tr("Delete"), batch.len()) } else { lang.tr("Delete").to_string() };
                                     let hide_label =
                                         if many { format!("{} ({})", lang.tr("Hide"), batch.len()) } else { lang.tr("Hide").to_string() };
+                                    let duplicate_label =
+                                        if many { format!("{} ({})", lang.tr("Duplicate"), batch.len()) } else { lang.tr("Duplicate").to_string() };
                                     let hidden = app
                                         .session
                                         .active()
@@ -445,7 +447,7 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                         delete_label.as_str(),
                                         lang.tr("Rename"),
                                         lang.tr("Move or Copy…"),
-                                        lang.tr("Duplicate"),
+                                        duplicate_label.as_str(),
                                         lang.tr("Tab Color"),
                                         lang.tr("Hide"),
                                         hide_label.as_str(),
@@ -470,10 +472,17 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                         app.grid.rename_text = name.clone();
                                     }
                                     if row(ui, 3, lang.tr("Move or Copy…"), true).clicked() || hit(3) {
-                                        app.open_dialog("moveSheet", json!({"sheet": i}));
+                                        // The dialog captures the batch now; the group itself is
+                                        // spent — after the move its indices point at other sheets.
+                                        app.open_dialog("moveSheet", json!({"sheets": &batch}));
+                                        app.grid.sheet_group.clear();
                                     }
-                                    if row(ui, 4, lang.tr("Duplicate"), true).clicked() || hit(4) {
-                                        app.run_or_alert("sheet.move", json!({"sheet": i, "to": i + 1, "copy": true}));
+                                    if row(ui, 4, &duplicate_label, true).clicked() || hit(4) {
+                                        // Copies land as one block after the group's last sheet
+                                        // (for one sheet, right after it, as before).
+                                        let to = batch.last().copied().unwrap_or(i) + 1;
+                                        app.run_or_alert("sheet.move", json!({"sheets": &batch, "to": to, "copy": true}));
+                                        app.grid.sheet_group.clear();
                                     }
                                     // A palette, not an action: the one row that opens a submenu, so
                                     // it carries the arrow beside its letter and the keys of its own
@@ -488,7 +497,7 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                         |ui| {
                                             let colors = app.session.active().map(|d| d.wb.theme.colors).unwrap_or_default();
                                             if let Some(c) = crate::widgets::color_palette_fixed(ui, &colors, lang.tr("No Color")) {
-                                                app.run_or_alert("sheet.tabColor", json!({"sheet": i, "color": c}));
+                                                app.run_or_alert("sheet.tabColor", json!({"sheets": &batch, "color": c}));
                                                 ui.close();
                                             }
                                         },

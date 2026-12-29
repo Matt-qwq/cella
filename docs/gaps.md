@@ -3827,3 +3827,17 @@ visible sheet. The tab strip groups with Ctrl+click (add or remove) and Shift+cl
 active sheet), paints a grouped tab with the active tab's surface, and its menu sends the whole list —
 "Delete (2)", "Hide (2)". Still open: Insert, Rename, Move and Tab Colour act on one sheet, and cell
 edits are not mirrored into the group (Excel's separate group mode).
+
+**Landed 12-29 (second slice):** `sheet.move` and `sheet.tabColor` take `sheets` like delete/hide. A move
+takes the targets in workbook order as one block (`to` = the final index of the block's first sheet;
+with `copy`, `to` = the insertion index and the copies land as a block, names uniquified per sheet),
+sheet-scoped defined names and per-sheet selections follow the permutation, and the block becomes
+active — all in one undo step. The tab menu sends the batch for Move or Copy… (the dialog captures it,
+and also defaults to the active group when opened from the ribbon/search), Duplicate (labelled with
+the count, copies after the group's last sheet) and Tab Colour; the ribbon's Hide Sheet sends the
+group too. Insert and Rename stay single-sheet by definition, not by omission: inserting makes one
+new sheet (before the clicked/active tab) and one name cannot name several sheets, so Rename renames
+the clicked tab. Still open: cell edits are not mirrored into the group (Excel's separate group mode,
+its own round), and dragging a grouped tab still moves only that tab (the menu's Move or Copy… moves
+the group). No Excel-side observation was made for the block-move landing index; the semantics above
+are the single-sheet ones generalised, pinned in `multi_sheet_tests`.
