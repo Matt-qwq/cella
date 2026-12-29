@@ -1032,6 +1032,7 @@ fn walk_rows<V: RowVisitor>(
                 if info.size.is_none() {
                     info.size = parked.size;
                 }
+                info.custom |= parked.custom;
                 info.outline = info.outline.max(parked.outline);
                 info.collapsed |= parked.collapsed;
             }
