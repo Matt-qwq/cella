@@ -5427,13 +5427,44 @@ fn run_menu_item(app: &mut SheetApp, ui: &egui::Ui, id: &str) {
 /// selection's width as the count lands the new columns exactly there; the vacated columns and
 /// every formula pointing at them shift right with the old data. A range running off the sheet
 /// is refused by the engine and shown as an alert, never a panic.
+///
+/// With several areas selected, every area gets its own blank run to its right: the right-edge
+/// columns are built in the selection's own coordinates, rightmost first, and handed to the
+/// engine as one comma-separated `cols` list, so the batch is one command (one undo step,
+/// refused whole at the sheet edge) instead of one call per area. A single area keeps the
+/// `count` form it always used.
 fn insert_columns_to_right(app: &mut SheetApp) {
     let params = {
         let Some(d) = app.session.active() else { return };
-        let cur = d.selection.current();
-        let count = cur.end.col.saturating_sub(cur.start.col).saturating_add(1).max(1);
-        let Some(at) = cur.end.col.checked_add(1) else { return };
-        json!({"cols": col_to_letters(at), "count": count})
+        match d.selection.ranges.as_slice() {
+            [cur] => {
+                let count = cur.end.col.saturating_sub(cur.start.col).saturating_add(1).max(1);
+                let Some(at) = cur.end.col.checked_add(1) else { return };
+                json!({"cols": col_to_letters(at), "count": count})
+            }
+            areas if areas.len() > 1 => {
+                let mut rights: Vec<(u32, u32)> = Vec::new();
+                for r in areas {
+                    let Some(at) = r.end.col.checked_add(1) else { return };
+                    let width = r.end.col.saturating_sub(r.start.col).saturating_add(1).max(1);
+                    rights.push((at, width));
+                }
+                rights.sort_unstable_by_key(|b| std::cmp::Reverse(b.0));
+                let cols = rights
+                    .iter()
+                    .map(|&(at, width)| {
+                        if width == 1 {
+                            col_to_letters(at)
+                        } else {
+                            format!("{}:{}", col_to_letters(at), col_to_letters(at.saturating_add(width - 1)))
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                json!({"cols": cols})
+            }
+            _ => return,
+        }
     };
     app.run_or_alert("home.insertColumns", params);
 }
@@ -5488,21 +5519,32 @@ fn cell_menu_delete_item(app: &SheetApp) -> (&'static str, &'static str) {
     }
 }
 
-/// The cell menu's Insert rows: a single whole-column selection offers inserting straight away
-/// on either side (WPS: 在左侧插入列 / 在右侧插入列）, as Ctrl+Shift+= does on the left; a single
-/// whole-row selection inserts above. Several areas or a partial selection keep the dialog
-/// (inserting at several areas at once is not something the engine does). Mirrors
-/// `whole_lines` plus the single-area gate in the ribbon shortcuts.
+/// The cell menu's Insert rows: a whole-column selection offers inserting straight away
+/// on either side (WPS: 在左侧插入列 / 在右侧插入列）, as Ctrl+Shift+= does on the left; a
+/// whole-row selection inserts above. Several areas go direct too, exactly like Delete:
+/// the engine inserts at every selected area at once (`home.insertRows` /
+/// `home.insertColumns` on a selection inserts above/left of each area), and the
+/// right-hand insert builds one run per area. A partial selection keeps the dialog.
+/// Mirrors `whole_lines` in the ribbon shortcuts.
 fn cell_menu_insert_items(app: &SheetApp) -> Vec<(&'static str, &'static str)> {
     if whole_sheet_selected(app) {
         return vec![("Insert", "ui:wholeSheetNoop")];
     }
     let direct = match app.session.active() {
-        Some(d) => match d.selection.ranges.as_slice() {
-            [r] if r.is_full_cols() && !r.is_full_rows() => "home.insertColumns",
-            [r] if r.is_full_rows() && !r.is_full_cols() => "home.insertRows",
-            _ => "",
-        },
+        Some(d) => {
+            let sel = &d.selection;
+            let whole = |rows: bool| {
+                !sel.ranges.is_empty()
+                    && sel.ranges.iter().all(|r| if rows { r.is_full_rows() && !r.is_full_cols() } else { r.is_full_cols() && !r.is_full_rows() })
+            };
+            if whole(false) {
+                "home.insertColumns"
+            } else if whole(true) {
+                "home.insertRows"
+            } else {
+                ""
+            }
+        }
         None => "",
     };
     match direct {

@@ -296,7 +296,8 @@ fn d_in_the_cell_menu_deletes_several_selected_whole_columns_without_a_dialog() 
 }
 
 /// The Insert counterpart: a single whole-column selection inserts straight from the cell
-/// menu, mirroring Ctrl+Shift+=. Several areas keep the dialog, as the shortcut does.
+/// menu, mirroring Ctrl+Shift+=. Several whole-line areas insert at every area, as the
+/// shortcut does.
 #[test]
 fn i_in_the_cell_menu_inserts_selected_whole_columns_without_a_dialog() {
     let mut h = harness();
@@ -330,6 +331,28 @@ fn r_in_the_cell_menu_inserts_columns_to_the_right_of_the_selection() {
     assert_eq!(value(&h, "E1"), Value::Empty, "as many columns as the selection holds");
     assert_eq!(value(&h, "F1"), Value::from(4.0), "the old column D moved right past the new ones");
     assert_eq!(value(&h, "A2"), Value::from(104.0), "the formula followed D1 to F1 instead of reading the blank D1");
+}
+
+/// The multi-area right insert: several whole columns each get their own blank run to the
+/// right, built in the selection's own coordinates and applied right-to-left as one command.
+#[test]
+fn r_in_the_cell_menu_inserts_columns_to_the_right_of_several_areas() {
+    let mut h = harness();
+    let s = &mut h.state_mut().session;
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1, 2, 3, 4, 5]]})).unwrap();
+    s.execute("selection.set", json!({"range": "A:A,C:C"})).unwrap();
+    key(&mut h, Key::F10, Modifiers::SHIFT);
+    h.input_mut().events.push(Event::Text("r".into()));
+    h.run_steps(2);
+    assert!(h.state().grid.context_menu.is_none(), "R ran an item and closed the menu");
+    assert!(h.state().dialog.is_none(), "multi-area right insert opens no dialog");
+    assert_eq!(value(&h, "A1"), Value::from(1.0), "the selected column A stays put");
+    assert_eq!(value(&h, "B1"), Value::Empty, "a blank column was inserted right of A");
+    assert_eq!(value(&h, "C1"), Value::from(2.0), "old B moved right past the new column");
+    assert_eq!(value(&h, "D1"), Value::from(3.0), "the selected column C stays put");
+    assert_eq!(value(&h, "E1"), Value::Empty, "a blank column was inserted right of C");
+    assert_eq!(value(&h, "F1"), Value::from(4.0), "old D moved right past the second new column");
+    assert_eq!(value(&h, "G1"), Value::from(5.0));
 }
 
 /// The column-header menu splits Insert the same way: Left keeps the plain insert at the
@@ -638,12 +661,11 @@ fn d_and_i_in_the_cell_menu_do_nothing_on_the_whole_sheet() {
 /// 2. the reserved letters hold — Delete D, insert-left I, insert-right R, Format Cells F,
 ///    Link L, Hide H, Paste Values V — wherever the row is present;
 /// 3. whole-line selections go direct: Delete for one or several whole rows/columns, Insert
-///    for a single whole row/column — never the `ui:insertCells`/`ui:deleteCells` shift-dialog
-///    rows, and no ellipsis on those labels. The one exception is Insert for several areas in
-///    the cell menu, which keeps `ui:insertCells`: the engine inserts at the current area only
-///    (the single-area gate in `cell_menu_insert_items`), so direct multi-area insert waits on
-///    engine support. An ordinary rectangle (and a mixed selection, which is neither
-///    all-whole-line nor a single area) may keep the dialog rows;
+///    rows and Insert for one or several whole rows/columns alike — never the
+///    `ui:insertCells`/`ui:deleteCells` shift-dialog rows, and no ellipsis on those labels.
+///    The engine inserts at every selected area at once, so multi-area Insert is direct in
+///    the cell menu too, like Delete. An ordinary rectangle (and a mixed selection, which
+///    is neither all-whole-line) may keep the dialog rows;
 /// 4. on the whole sheet the Insert/Delete rows are `ui:wholeSheetNoop` (or absent);
 /// 5. conditional rows (Paste Values, Insert Copied Cells…, Refresh Query) appearing must not
 ///    move any other row's letter: the same selection is taken with and without a clipboard
@@ -811,10 +833,10 @@ fn sweep_check_letters(sel: SweepSelection, menu: &SweepMenu, failures: &mut Vec
     }
 }
 
-/// Assertions 3 (whole-line selections go direct, with the multi-area cell Insert keeping
-/// `ui:insertCells`; ordinary/mixed may keep the dialog) and 4 (whole-sheet Insert/Delete
-/// are the no-op row). Base menus only: the conditional probe's Insert Copied Cells… row is
-/// not part of the Insert/Delete group under test.
+/// Assertions 3 (whole-line selections go direct for Insert and Delete, one area or
+/// several; ordinary/mixed may keep the dialog) and 4 (whole-sheet Insert/Delete are the
+/// no-op row). Base menus only: the conditional probe's Insert Copied Cells… row is not
+/// part of the Insert/Delete group under test.
 fn sweep_check_insert_delete(sel: SweepSelection, menu: &SweepMenu, failures: &mut Vec<String>) {
     for (label, id) in &menu.items {
         if *label == "-" || !(*label).starts_with("Delete") && !(*label).starts_with("Insert") {
@@ -828,28 +850,12 @@ fn sweep_check_insert_delete(sel: SweepSelection, menu: &SweepMenu, failures: &m
                     menu.version
                 ));
             }
-        } else if sel.is_whole_lines() {
-            // Multi-area Insert in the cell menu keeps the shift dialog: the engine inserts at
-            // the current area only (the single-area gate in `cell_menu_insert_items`), so
-            // there is no direct multi-area insert to offer yet. Delete has no such gate and
-            // goes direct for every area, and the header menus act on the clicked line, so
-            // they stay direct too. TODO: expect the direct rows here once the engine can
-            // insert at several areas at once.
-            if sel.areas() > 1 && menu.version == "cell" && (*label).starts_with("Insert") {
-                if *id != "ui:insertCells" {
-                    failures.push(format!(
-                        "[{} | {} | {label} ({id})] multi-area whole-line Insert must keep ui:insertCells until the engine inserts at several areas at once",
-                        sel.label(),
-                        menu.version
-                    ));
-                }
-            } else if matches!(*id, "ui:insertCells" | "ui:deleteCells") || (*label).ends_with('…') {
-                failures.push(format!(
-                    "[{} | {} | {label} ({id})] whole-line selection must offer the direct command, not the shift-dialog row",
-                    sel.label(),
-                    menu.version
-                ));
-            }
+        } else if sel.is_whole_lines() && (matches!(*id, "ui:insertCells" | "ui:deleteCells") || (*label).ends_with('…')) {
+            failures.push(format!(
+                "[{} | {} | {label} ({id})] whole-line selection must offer the direct command, not the shift-dialog row",
+                sel.label(),
+                menu.version
+            ));
         }
     }
 }
