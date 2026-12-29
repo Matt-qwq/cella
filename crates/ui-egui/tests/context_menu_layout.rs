@@ -518,10 +518,10 @@ fn a_narrow_menu_uses_the_clamped_inner_width_and_keeps_the_right_columns() {
         .shapes
         .iter()
         .find_map(|s| match &s.shape {
-            Shape::Text(t) if t.galley.text() == "M" => Some(Rect::from_min_size(t.pos, t.galley.size())),
+            Shape::Text(t) if t.galley.text() == "F" => Some(Rect::from_min_size(t.pos, t.galley.size())),
             _ => None,
         })
-        .expect("the mnemonic column paints M");
+        .expect("the mnemonic column paints F");
     assert!((letter.right() - (cells.right() - MENU_LETTER_RIGHT)).abs() <= 0.5, "the mnemonic letter keeps its right-edge column");
 }
 
@@ -550,15 +550,15 @@ fn an_elided_menu_label_keeps_the_full_text_in_its_tooltip_and_the_shortcut_is_w
     }
     let cells = menu_row_rect(&h, "Format Cells…").expect("the last rows are reachable");
     let m = painted_texts_in(&h, menu);
-    assert!(m.iter().any(|text| text.as_str() == "M"), "the mnemonic letter M is painted: {m:?}");
+    assert!(m.iter().any(|text| text.as_str() == "F"), "the mnemonic letter F is painted: {m:?}");
     let letter = h
         .output()
         .shapes
         .iter()
         .find_map(|s| match &s.shape {
-            Shape::Text(t) if t.galley.text() == "M" => Some(Rect::from_min_size(t.pos, t.galley.size())),
+            Shape::Text(t) if t.galley.text() == "F" => Some(Rect::from_min_size(t.pos, t.galley.size())),
             _ => None,
         })
-        .expect("the mnemonic column paints M");
+        .expect("the mnemonic column paints F");
     assert!((letter.right() - (cells.right() - MENU_LETTER_RIGHT)).abs() <= 0.5, "the mnemonic letter keeps its right-edge column");
 }
