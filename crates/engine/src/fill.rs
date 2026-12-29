@@ -68,6 +68,16 @@ pub fn fill(cx: &mut Ctx, sheet: usize, src: RangeRef, target: RangeRef, mode: F
     } else {
         target.end.col > src.end.col || target.start.col == src.start.col
     };
+    // A vertical fill whose donor row (the source edge the fill copies from) is hidden by a
+    // filter copies nothing at all: the targets already skip filter-hidden rows, and copying
+    // the hidden donor's cells into the visible rows would surface rows nobody can see. A row
+    // hidden by hand still donates, so the test is `is_row_filtered`, not hidden.
+    if vertical {
+        let donor = if forward { src.start.row } else { src.end.row };
+        if sh.is_row_filtered(donor) {
+            return Ok(());
+        }
+    }
     // Every source lane writes one cell per step past the source: bound that product, not the
     // source and target separately (whole rows into whole columns was ~17 billion writes).
     let (lane_count, steps) = if vertical {

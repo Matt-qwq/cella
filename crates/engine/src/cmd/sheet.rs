@@ -634,19 +634,54 @@ fn insert_cells(s: &mut Session, p: &Json) -> Result<Json> {
         if sh.cells.iter_range(doomed).any(|(_, x)| x.formula.is_some() || !x.value.is_empty()) {
             return Err(EngineError::Other("To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet.".into()));
         }
+        // Shifting down moves every stored cell below the selection down by the selection's
+        // physical height. If a filter-hidden row sits at or below the selection (inside
+        // the used range), that move would push a visible cell onto the hidden row and the
+        // hidden row's own cell off its place — there is no segment split that keeps both,
+        // because the donors have to cross the hidden rows. Refuse rather than misalign
+        // silently; inserting whole rows (above) is the way to add cells to a filtered
+        // list. Shifting right never crosses a row, so it is segmented per visible row
+        // below instead.
+        if shift != "right" {
+            let used_end = sh.used_range().map_or(r.end.row, |u| u.end.row);
+            if used_end >= r.start.row && filtered_row_in(sh, r.start.row, used_end) {
+                return Err(EngineError::Other(
+                    "Cannot shift cells down through rows hidden by a filter. Insert the whole rows instead, or clear the filter first.".into(),
+                ));
+            }
+        }
     }
     let right = shift == "right";
     let out = edit(s, |cx| {
-        cx.materialise_bands(sheet);
-        let sh = cx.sheet_mut(sheet)?;
-        if right {
-            sh.cells.shift_cols_in_rows(r.start.row, r.end.row, r.start.col, r.width() as i64);
-        } else {
-            sh.cells.shift_rows_in_cols(r.start.col, r.end.col, r.start.row, r.height() as i64);
-        }
-        shift_cell_features(sh, &e);
         let name = cx.wb.sheet(sheet).map(|s| s.name.clone()).unwrap_or_default();
-        rewrite(&mut cx.wb, &name, &e);
+        cx.materialise_bands(sheet);
+        // Shift right runs per visible row segment: a filter-hidden row keeps its cells
+        // exactly where they are, and each visible row shifts within itself. With no
+        // filtered row in the range this is the single original segment.
+        let segments: Vec<RangeRef> = if right {
+            match cx.wb.sheet(sheet) {
+                Some(sh) => visible_row_segments(sh, r.start.row, r.end.row)
+                    .into_iter()
+                    .map(|(at, count)| RangeRef::new(CellRef::new(at, r.start.col), CellRef::new(at + count - 1, r.end.col)))
+                    .collect(),
+                None => vec![r],
+            }
+        } else {
+            vec![r]
+        };
+        for seg in &segments {
+            let seg_e = Edit::InsertCells { axis: if right { Axis::Cols } else { Axis::Rows }, range: *seg };
+            {
+                let sh = cx.sheet_mut(sheet)?;
+                if right {
+                    sh.cells.shift_cols_in_rows(seg.start.row, seg.end.row, seg.start.col, seg.width() as i64);
+                } else {
+                    sh.cells.shift_rows_in_cols(r.start.col, r.end.col, r.start.row, r.height() as i64);
+                }
+                shift_cell_features(sh, &seg_e);
+            }
+            rewrite(&mut cx.wb, &name, &seg_e);
+        }
         cx.structural = true;
         Ok(Json::Null)
     })?;

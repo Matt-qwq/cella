@@ -3097,8 +3097,25 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
             if rows || cols {
                 let (first, src_first, n) = if rows { (dest.start.row, src.start.row, h) } else { (dest.start.col, src.start.col, w) };
                 let lines = if rows { dest.start.row..=dest.end.row } else { dest.start.col..=dest.end.col };
+                // Whole-column destinations paint every row of the column: the rows a filter
+                // hides are left out of the per-cell pattern (and the pattern aligns by
+                // visible-row index over this list), while a row hidden by hand counts like
+                // a visible one — the `is_row_filtered` rule paste uses.
+                let dest_rows: Vec<u32> = if cols {
+                    match cx.wb.sheet(dest_sheet) {
+                        Some(sh) => (dest.start.row..=dest.end.row).filter(|&row| !sh.is_row_filtered(row)).collect(),
+                        None => (dest.start.row..=dest.end.row).collect(),
+                    }
+                } else {
+                    Vec::new()
+                };
+                let mut vis_idx: u32 = 0;
                 for line in lines {
-                    let sl = src_first + (line - first) % n;
+                    if rows && cx.wb.sheet(dest_sheet).is_some_and(|sh| sh.is_row_filtered(line)) {
+                        continue;
+                    }
+                    let sl = if rows { src_first + vis_idx % n } else { src_first + (line - first) % n };
+                    vis_idx = vis_idx.saturating_add(1);
                     // The source cell for position `k` along the line.
                     let at = |k: u32| if rows { CellRef::new(sl, src.start.col + k % w) } else { CellRef::new(src.start.row + k % h, sl) };
                     let line_style = if src_full {
@@ -3135,7 +3152,15 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
                     let sh = cx.sheet_mut(dest_sheet)?;
                     (if rows { &mut sh.rows } else { &mut sh.cols }).entry(line).or_default().style = line_style;
                     for c in cells {
-                        let st = src_sheet.style_id(at(if rows { c.col } else { c.row }));
+                        let sc = if rows {
+                            at(c.col)
+                        } else {
+                            match dest_rows.binary_search(&c.row) {
+                                Ok(vi) => CellRef::new(src.start.row + (vi as u32) % h, sl),
+                                Err(_) => continue,
+                            }
+                        };
+                        let st = src_sheet.style_id(sc);
                         let st = if same { st } else { cx.wb.styles.intern(wb.styles.get(st).clone()) };
                         cx.sheet_mut(dest_sheet)?.set_style(c, st);
                         cx.touch(dest_sheet, c);
@@ -3144,12 +3169,27 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
                 *cx.sel = crate::Selection::range(dest);
                 return Ok(());
             }
-            for c in dest.iter().take(2_000_000) {
-                let sc = CellRef::new(src.start.row + (c.row - dest.start.row) % h, src.start.col + (c.col - dest.start.col) % w);
-                let st = src_sheet.style_id(sc);
-                let st = if same { st } else { cx.wb.styles.intern(wb.styles.get(st).clone()) };
-                cx.sheet_mut(dest_sheet)?.set_style(c, st);
-                cx.touch(dest_sheet, c);
+            // Rows a filter hides take no format (a row hidden by hand still does): the
+            // pattern walks the visible destination rows in order, so the i-th visible
+            // row takes the i-th pattern row, as paste's `dest_visible_rows` packs.
+            let dest_rows: Vec<u32> = match cx.wb.sheet(dest_sheet) {
+                Some(sh) => (dest.start.row..=dest.end.row).filter(|&row| !sh.is_row_filtered(row)).collect(),
+                None => (dest.start.row..=dest.end.row).collect(),
+            };
+            let mut written: u64 = 0;
+            'paint: for (vi, &dest_row) in dest_rows.iter().enumerate() {
+                for col in dest.start.col..=dest.end.col {
+                    if written >= 2_000_000 {
+                        break 'paint;
+                    }
+                    written += 1;
+                    let c = CellRef::new(dest_row, col);
+                    let sc = CellRef::new(src.start.row + (vi as u32) % h, src.start.col + (col - dest.start.col) % w);
+                    let st = src_sheet.style_id(sc);
+                    let st = if same { st } else { cx.wb.styles.intern(wb.styles.get(st).clone()) };
+                    cx.sheet_mut(dest_sheet)?.set_style(c, st);
+                    cx.touch(dest_sheet, c);
+                }
             }
             *cx.sel = crate::Selection::range(dest);
             Ok(())
