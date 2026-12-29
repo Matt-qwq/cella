@@ -25,6 +25,17 @@ See the [summary](../ROADMAP.md), [gap evidence](gaps.md) and [assessment method
 2. **No opening gain.** The read candidate was withdrawn. In the final comparison, opening the million-row fixture took 0.55% longer by paired median (only 1/5 pairs improved). Results are limited to these two engine fixtures.
 3. **Acceptance.** Saved files were byte-identical at each size. All 24 runs including warm-ups passed verification, and standard full CI passed 12/12 steps.
 
+### December 29 results
+
+**The working-context rounds closed.** Instead of waiting for users to hit silent data damage one command at a time, each editing command is now checked against the contexts it composes with, and the checks stay in the tree.
+
+1. **Filter-hidden rows.** Clear, delete (cells and whole lines), copy/cut/paste, sort (refused at the engine level), fills in all directions, insert-cell shifts and Format Painter skip rows an AutoFilter hides; hand-hidden rows behave normally. Multi-area whole-row/column insertion works in one step.
+2. **Merged cells and protection.** No write path lands in a merge's slave cells, and the central protection check compares styles as well as content, so clear-formats, Format Painter and format pastes respect locked cells (including never-stored ones).
+3. **Tables and rules.** Typing below a totals-less table expands it; whole-table sorts exclude the totals row; conditional-format and validation formulas follow structural edits on both the whole-line and shift-cells paths. Cross-sheet references follow insertions, deletions and renames, and become `#REF!` explicitly when their target is deleted.
+4. **Recalculation consistency.** Cycle detection marks the whole evaluation stack — including across suspensions at the nesting limit — so incremental and full recalculation agree. A 200-seed × 200-step release soak passes with zero invariant failures (the earlier run stopped at 30 seeds because seed 29 failed and broke the loop; that failure is fixed and pinned by a regression test).
+5. **Menus and dialogs.** Insert Columns to the Right, accelerator letters that match WPS/Excel (F/L/H/D/I/R/V), whole-sheet selections no longer open shift dialogs from any entry point, and dialog flows (filter, sort, remove duplicates) are covered by UI scenario tests.
+6. **Acceptance.** New suites: filter 41, merged 20, protected 44, cross-sheet 13, rules 26, tables 10, protection×filter 12, merge×filter 10, daily scenarios 10, UI scenarios 4. Engine library 807/807, calc library 182/182, clippy and fmt clean on both crates. Offline renders of all samples plus a 1,200-row fixture pass.
+
 ### Round three results
 
 **Round three closed — full CI passed and workbook stages were measured.**
