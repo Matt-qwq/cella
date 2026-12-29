@@ -2567,19 +2567,21 @@ fn chain_sheet(rows: u32, col: u32, first: &str, text: impl Fn(u32) -> String) -
 /// behind.
 /// A chain run writes its slots in one loop without marking each cell in flight, so a column
 /// whose formulas are also circular must still find the cycle and report it where the general
-/// path does: this holds the two to the same values cell for cell.
+/// path does: this holds the two to the same values cell for cell. The cycle closes in the
+/// first pass now (every member is marked, not only the cell the loop re-read), so the run
+/// the fast path takes is the one below the cycle, reading the `#CIRC!` it left behind.
 #[test]
 fn a_chain_run_in_a_cycle_calculates_what_the_general_path_does() {
     let build = || {
         let mut wb = Workbook::new();
         {
             let sh = wb.sheet_mut(0).expect("sheet");
-            for r in 0..20u32 {
+            for r in 0..40u32 {
                 sh.cells.set(CellRef::new(r, 0), Cell::value(Value::Number(f64::from(r + 1))));
             }
             // H1 reads the bottom of its own column: every H is in the cycle.
             sh.cells.set(CellRef::new(0, 7), Cell::formula(Formula::new("=H20+A1")));
-            for r in 1..20u32 {
+            for r in 1..40u32 {
                 sh.cells.set(CellRef::new(r, 7), Cell::formula(Formula::new(&format!("=H{}+A{}", r, r + 1))));
             }
         }
@@ -2590,7 +2592,7 @@ fn a_chain_run_in_a_cycle_calculates_what_the_general_path_does() {
         let mut calc = Calc::new();
         calc.chain_fast = fast;
         calc.recalc_all(&mut wb);
-        (grid(&wb, 20, 8), calc.chains)
+        (grid(&wb, 40, 8), calc.chains)
     };
     let (fast, fast_chains) = run(true);
     let (slow, _) = run(false);

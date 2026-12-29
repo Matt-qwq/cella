@@ -440,3 +440,27 @@ fn seed_233_a_self_reading_range_with_an_earlier_error_agrees_with_a_full_recalc
     let sh = wb.sheets.iter().find(|x| x.name == "Grades").expect("the sheet");
     assert_eq!(sh.value(CellRef::parse("J15").expect("cell")), Value::Error(CellError::Circ), "its own cell is in the range");
 }
+
+/// Seed 29 (200x200 soak, shrunk to 8 steps). After the row/column shifts the XLOOKUP that a
+/// `fillDown` copied sits at `G9` reading `H1:H23`; `H15` then reads `G9`, which closes a cycle
+/// through the lookup range. A full recalculation answers `#CIRC!`; the incremental pass left the
+/// number the lookup found before the cycle was entered.
+#[test]
+fn seed_29_an_xlookup_whose_range_reads_it_back_is_circular_on_both_paths() {
+    let mut s = session("grades");
+
+    run(&mut s, "edit.autoFill", json!({"mode": "values", "source": "H6:J13", "target": "H6:K14"}));
+    run(&mut s, "cell.set", json!({"cell": "I6", "input": "=XLOOKUP(C9,J1:J20,J1:J20)"}));
+    run(&mut s, "edit.fillDown", json!({}));
+    run(&mut s, "home.deleteRows", json!({"rows": "1:1"}));
+    run(&mut s, "home.insertRows", json!({"rows": "6:8"}));
+    run(&mut s, "home.deleteColumns", json!({"cols": "D:E"}));
+    run(&mut s, "cell.set", json!({"cell": "H15", "input": "=C20&\"-\"&G9"}));
+    run(&mut s, "range.setValues", json!({"range": "G4", "values": [[83], [null]]}));
+
+    assert_recalc_agrees(&s);
+
+    assert_eq!(formula(&s, "G9").as_deref(), Some("XLOOKUP(C12,H1:H23,H1:H23)"));
+    assert_eq!(value(&s, "G9"), Value::Error(CellError::Circ), "H15 in the lookup range reads G9");
+    assert_eq!(value(&s, "H15"), Value::Error(CellError::Circ), "H15 reads the circular G9");
+}

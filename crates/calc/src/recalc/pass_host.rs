@@ -494,7 +494,8 @@ pub(super) struct PassHost<'a> {
     pub(super) iterate: bool,
     /// Values from the previous iteration; cells not in it read their stored value.
     prev: HashMap<Key, Value>,
-    /// Formulas being evaluated, innermost last (kept only when iterating).
+    /// Formulas being evaluated, innermost last: a circular read closes the loop from the cell
+    /// it re-reads up to the innermost formula, and every member of that slice is circular.
     stack: Vec<Key>,
     /// Formulas found on a circular reference (when iterating).
     pub(super) members: HashSet<Key>,
@@ -1080,8 +1081,26 @@ impl PassHost<'_> {
                 return self.circular_read(k);
             }
             // Once each, though a suspended evaluation meets it again.
+            //
+            // Every formula on the stack from the cell read up is in the same loop — each reads
+            // the next, and the innermost has just read this cell — so the whole slice is
+            // circular, not only the cell that was re-read. Marking only that cell leaves the
+            // loop's other members with whatever they computed before the read came back to
+            // them: a lookup that matches an earlier row returns a number, a count over the
+            // range ignores the error. Which member then showed `#CIRC!` depended on which
+            // formula the pass entered the loop through, and an incremental pass and a full
+            // one enter through different doors (soak seed 29: an `XLOOKUP` over `H1:H23` at
+            // `G9`, `H15` in that range reading `G9`).
             if self.cycle_seen.insert(k) {
                 self.cycles.push(k);
+            }
+            if let Some(i) = self.stack.iter().rposition(|s| *s == k) {
+                let members: Vec<Key> = self.stack.get(i..).unwrap_or_default().to_vec();
+                for m in members {
+                    if self.cycle_seen.insert(m) {
+                        self.cycles.push(m);
+                    }
+                }
             }
             return Value::Error(CellError::Circ);
         }
@@ -1096,9 +1115,7 @@ impl PassHost<'_> {
         self.in_flight += 1;
         self.depth += 1;
         let outer_taint = std::mem::replace(&mut self.taint, false);
-        if self.iterate {
-            self.stack.push(k);
-        }
+        self.stack.push(k);
         let outer_out_of_stack = std::mem::replace(&mut self.out_of_stack, false);
         let v = {
             let mut ev = Evaluator::new(self, k.0, k.1).at_base(base);
@@ -1114,9 +1131,7 @@ impl PassHost<'_> {
             self.depth -= 1;
             self.set_slot(slot, Slot::default());
             self.in_flight = self.in_flight.saturating_sub(1);
-            if self.iterate {
-                self.stack.pop();
-            }
+            self.stack.pop();
             self.taint = outer_taint;
             return Value::Error(CellError::Calc);
         }
@@ -1126,9 +1141,7 @@ impl PassHost<'_> {
             self.set_slot(slot, Slot::default());
             self.in_flight = self.in_flight.saturating_sub(1);
             self.abandoned.push(k);
-            if self.iterate {
-                self.stack.pop();
-            }
+            self.stack.pop();
             self.taint = outer_taint;
             return Value::Error(CellError::Calc);
         }
@@ -1139,8 +1152,8 @@ impl PassHost<'_> {
             None => v,
         };
         self.depth -= 1;
+        self.stack.pop();
         if self.iterate {
-            self.stack.pop();
             if self.taint {
                 self.tainted.insert(k);
             } else {
