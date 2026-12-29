@@ -5447,7 +5447,7 @@ pub fn cell_menu_items(app: &mut SheetApp) -> Vec<(&'static str, &'static str)> 
 
 /// Whether the selection is the whole sheet (every area spans all rows and all columns, as
 /// Ctrl+A twice selects). Inserting or deleting rows or columns there has no meaning, so the
-/// cell menu's Insert/Delete rows and the Ctrl+Shift+= / Ctrl+- shortcuts explain that with a
+/// context menus' Insert/Delete rows and the Ctrl+Shift+= / Ctrl+- shortcuts explain that with a
 /// toast instead of opening the shift dialog. Mirrors `whole_sheet` in the ribbon shortcuts.
 fn whole_sheet_selected(app: &SheetApp) -> bool {
     app.session.active().is_some_and(|d| !d.selection.ranges.is_empty() && d.selection.ranges.iter().all(|r| r.is_full_rows() && r.is_full_cols()))
@@ -5633,12 +5633,15 @@ fn menu_paste_values(app: &mut SheetApp, ui: &egui::Ui) -> bool {
 /// (N→W) and R from Insert Right the moment they show up. They take a leftover letter
 /// afterwards, if one is left in their own label.
 fn menu_letters_with_forced_rows(items: &[(&str, &str)]) -> Vec<Option<char>> {
-    fn forced_letter(id: &str) -> Option<char> {
-        Some(match id {
-            "ui:insertColumnsRight" => 'r',
-            "ui:formatCells" => 'f',
-            "ui:insertLink" => 'l',
-            "home.hideRows" | "home.hideColumns" => 'h',
+    fn forced_letter(label: &str, id: &str) -> Option<char> {
+        Some(match (label, id) {
+            // On the whole sheet the column header's Insert Right row becomes the no-op toast
+            // row; it keeps R by label so I and R both answer (and toast) there, as they
+            // insert everywhere else.
+            (_, "ui:insertColumnsRight") | ("Insert Columns to the Right", _) => 'r',
+            (_, "ui:formatCells") => 'f',
+            (_, "ui:insertLink") => 'l',
+            (_, "home.hideRows" | "home.hideColumns") => 'h',
             _ => return None,
         })
     }
@@ -5648,14 +5651,14 @@ fn menu_letters_with_forced_rows(items: &[(&str, &str)]) -> Vec<Option<char>> {
     fn first_free(label: &str, used: &[char]) -> Option<char> {
         label.chars().filter(char::is_ascii_alphabetic).map(|c| c.to_ascii_lowercase()).find(|c| !used.contains(c))
     }
-    let mut used: Vec<char> = items.iter().filter_map(|(_, id)| forced_letter(id)).collect();
+    let mut used: Vec<char> = items.iter().filter_map(|(label, id)| forced_letter(label, id)).collect();
     let mut letters: Vec<Option<char>> = Vec::with_capacity(items.len());
     for (label, id) in items {
         if conditional_row(id) {
             letters.push(None);
             continue;
         }
-        if let Some(c) = forced_letter(id) {
+        if let Some(c) = forced_letter(label, id) {
             letters.push(Some(c));
             continue;
         }
@@ -6346,6 +6349,18 @@ pub fn header_menu_items(app: &mut SheetApp, rows: bool) -> Vec<(&'static str, &
             ("Group", "data.group"),
         ]
     };
+    // On the whole sheet a header right-click leaves the selection untouched (the clicked
+    // line is already inside it), so the direct Insert/Delete rows would run against every
+    // row/column of the sheet. Mirror the cell menu: those rows become the no-op toast row
+    // (`run_menu_item` already dispatches `ui:wholeSheetNoop` to the toast). Every other row
+    // is unchanged.
+    if whole_sheet_selected(app) {
+        for item in &mut items {
+            if matches!(item.1, "home.insertRows" | "home.deleteRows" | "home.insertColumns" | "home.deleteColumns" | "ui:insertColumnsRight") {
+                item.1 = "ui:wholeSheetNoop";
+            }
+        }
+    }
     if let Some(item) = insert_copied {
         // After the Insert row(s): one for rows, the left/right pair for columns.
         items.insert(if rows { 5 } else { 6 }, item);

@@ -631,3 +631,298 @@ fn d_and_i_in_the_cell_menu_do_nothing_on_the_whole_sheet() {
         assert_eq!(value(&h, "B3"), Value::Number(6.0), "{letter} changed no data");
     }
 }
+
+/// Selection-matrix sweep (data-driven): for every kind of selection, take the cell menu and
+/// both header menus and check the mnemonic contract:
+/// 1. no two rows in a menu share a letter (`None` is allowed);
+/// 2. the reserved letters hold — Delete D, insert-left I, insert-right R, Format Cells F,
+///    Link L, Hide H, Paste Values V — wherever the row is present;
+/// 3. whole-line selections go direct: Delete for one or several whole rows/columns, Insert
+///    for a single whole row/column — never the `ui:insertCells`/`ui:deleteCells` shift-dialog
+///    rows, and no ellipsis on those labels. The one exception is Insert for several areas in
+///    the cell menu, which keeps `ui:insertCells`: the engine inserts at the current area only
+///    (the single-area gate in `cell_menu_insert_items`), so direct multi-area insert waits on
+///    engine support. An ordinary rectangle (and a mixed selection, which is neither
+///    all-whole-line nor a single area) may keep the dialog rows;
+/// 4. on the whole sheet the Insert/Delete rows are `ui:wholeSheetNoop` (or absent);
+/// 5. conditional rows (Paste Values, Insert Copied Cells…, Refresh Query) appearing must not
+///    move any other row's letter: the same selection is taken with and without a clipboard
+///    copy, and the common rows are compared letter by letter.
+///
+/// Failures are collected across the whole matrix and reported together, keyed by
+/// selection + menu version + row id, so one run shows every red cell at once.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SweepSelection {
+    Ordinary,
+    WholeRow,
+    WholeCol,
+    WholeRows,
+    WholeCols,
+    WholeSheet,
+    Mixed,
+}
+
+impl SweepSelection {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Ordinary => "ordinary rectangle",
+            Self::WholeRow => "single whole row",
+            Self::WholeCol => "single whole column",
+            Self::WholeRows => "multi whole rows",
+            Self::WholeCols => "multi whole columns",
+            Self::WholeSheet => "whole sheet",
+            Self::Mixed => "mixed whole row + rectangle",
+        }
+    }
+
+    fn range(self) -> Option<&'static str> {
+        match self {
+            Self::Ordinary => Some("B2:C3"),
+            Self::WholeRow => Some("2:2"),
+            Self::WholeCol => Some("B:B"),
+            Self::WholeRows => Some("1:1,3:3"),
+            Self::WholeCols => Some("A:A,C:C"),
+            Self::WholeSheet => None,
+            Self::Mixed => Some("2:2,B3:C4"),
+        }
+    }
+
+    fn areas(self) -> usize {
+        match self {
+            Self::WholeRows | Self::WholeCols | Self::Mixed => 2,
+            _ => 1,
+        }
+    }
+
+    fn is_whole_lines(self) -> bool {
+        matches!(self, Self::WholeRow | Self::WholeCol | Self::WholeRows | Self::WholeCols)
+    }
+}
+
+struct SweepMenu {
+    version: &'static str,
+    items: Vec<(&'static str, &'static str)>,
+    letters: Vec<Option<char>>,
+}
+
+impl SweepMenu {
+    /// Row identity for the conditional-row comparison. Keyed by (label, id), not id alone:
+    /// the whole-sheet cell menu carries two `ui:wholeSheetNoop` rows (Insert and Delete)
+    /// whose letters differ.
+    fn letter_map(&self) -> std::collections::HashMap<(&'static str, &'static str), Option<char>> {
+        let mut map = std::collections::HashMap::new();
+        for (item, letter) in self.items.iter().zip(&self.letters) {
+            if item.0 != "-" {
+                map.insert(*item, *letter);
+            }
+        }
+        map
+    }
+}
+
+fn sweep_apply(h: &mut Harness, sel: SweepSelection) {
+    match sel.range() {
+        Some(range) => {
+            h.state_mut().session.execute("selection.set", json!({"range": range})).unwrap();
+            h.run_steps(2);
+        }
+        None => select_whole_sheet(h),
+    }
+    let areas = h.state().session.active().unwrap().selection.ranges.len();
+    assert_eq!(areas, sel.areas(), "{} selection {:?} did not land as set", sel.label(), sel.range());
+}
+
+/// A saved query under the menu cell, so the cell menu grows the Refresh Query row — the same
+/// planting `tests/query_menu.rs` uses to draw that row.
+fn sweep_plant_query(h: &mut Harness) {
+    h.state_mut().grid.menu_cell = Some(CellRef { row: 2, col: 2 });
+    let session = &mut h.state_mut().session;
+    let wb = std::sync::Arc::make_mut(&mut session.doc_mut().expect("a document").wb);
+    let sheet = wb.sheets[0].name.clone();
+    wb.sql_queries.push(cella_engine::model::sql::SqlQuery {
+        name: "Rows".into(),
+        sql: "SELECT 1".into(),
+        tables: Vec::new(),
+        sheet,
+        at: "C1".into(),
+        rows: 3,
+        cols: 1,
+    });
+}
+
+/// One probe harness per (selection, conditional?) pair; the three menus are taken from it as
+/// data. With `with_conditional`, a block copy is on the clipboard (Paste Values plus Insert
+/// Copied Cells… in the cell menu, Insert Copied Cells… in the header menus) and a saved
+/// query sits under the menu cell (Refresh Query, cell menu only).
+fn sweep_probe(sel: SweepSelection, with_conditional: bool) -> Vec<SweepMenu> {
+    let mut h = harness();
+    if with_conditional {
+        h.state_mut().run("edit.copy", json!({"range": "A1"})).unwrap();
+        h.run_steps(2);
+    }
+    sweep_apply(&mut h, sel);
+    if with_conditional {
+        sweep_plant_query(&mut h);
+        h.run_steps(2);
+    }
+    let cell_items = grid::cell_menu_items(h.state_mut());
+    let cell_letters = grid::cell_menu_letters(&cell_items);
+    let row_items = grid::header_menu_items(h.state_mut(), true);
+    let row_letters = grid::header_menu_letters(&row_items);
+    let col_items = grid::header_menu_items(h.state_mut(), false);
+    let col_letters = grid::header_menu_letters(&col_items);
+    vec![
+        SweepMenu { version: "cell", items: cell_items, letters: cell_letters },
+        SweepMenu { version: "row header", items: row_items, letters: row_letters },
+        SweepMenu { version: "column header", items: col_items, letters: col_letters },
+    ]
+}
+
+/// Assertions 1 (no shared letter) and 2 (the reserved-letter table).
+fn sweep_check_letters(sel: SweepSelection, menu: &SweepMenu, failures: &mut Vec<String>) {
+    let mut seen: std::collections::HashMap<char, (&str, &str)> = std::collections::HashMap::new();
+    for ((label, id), letter) in menu.items.iter().zip(&menu.letters) {
+        if *label == "-" {
+            continue;
+        }
+        let Some(c) = letter else { continue };
+        if let Some(prev) = seen.insert(*c, (*label, *id)) {
+            failures.push(format!("[{} | {} | {label} ({id})] letter '{c}' is shared with '{}' ({})", sel.label(), menu.version, prev.0, prev.1));
+        }
+    }
+    const FORCED: [(&str, char); 10] = [
+        ("Delete", 'd'),
+        ("Delete…", 'd'),
+        ("Insert", 'i'),
+        ("Insert…", 'i'),
+        ("Insert Columns to the Left", 'i'),
+        ("Insert Columns to the Right", 'r'),
+        ("Format Cells…", 'f'),
+        ("Link…", 'l'),
+        ("Hide", 'h'),
+        ("Paste Values", 'v'),
+    ];
+    for (label, want) in FORCED {
+        if let Some(((row_label, row_id), letter)) = menu.items.iter().zip(&menu.letters).find(|((l, _), _)| *l == label)
+            && *letter != Some(want)
+        {
+            failures.push(format!("[{} | {} | {row_label} ({row_id})] reserved letter '{want}' expected, got {letter:?}", sel.label(), menu.version));
+        }
+    }
+}
+
+/// Assertions 3 (whole-line selections go direct, with the multi-area cell Insert keeping
+/// `ui:insertCells`; ordinary/mixed may keep the dialog) and 4 (whole-sheet Insert/Delete
+/// are the no-op row). Base menus only: the conditional probe's Insert Copied Cells… row is
+/// not part of the Insert/Delete group under test.
+fn sweep_check_insert_delete(sel: SweepSelection, menu: &SweepMenu, failures: &mut Vec<String>) {
+    for (label, id) in &menu.items {
+        if *label == "-" || !(*label).starts_with("Delete") && !(*label).starts_with("Insert") {
+            continue;
+        }
+        if sel == SweepSelection::WholeSheet {
+            if *id != "ui:wholeSheetNoop" {
+                failures.push(format!(
+                    "[{} | {} | {label} ({id})] whole-sheet Insert/Delete must be ui:wholeSheetNoop (or absent)",
+                    sel.label(),
+                    menu.version
+                ));
+            }
+        } else if sel.is_whole_lines() {
+            // Multi-area Insert in the cell menu keeps the shift dialog: the engine inserts at
+            // the current area only (the single-area gate in `cell_menu_insert_items`), so
+            // there is no direct multi-area insert to offer yet. Delete has no such gate and
+            // goes direct for every area, and the header menus act on the clicked line, so
+            // they stay direct too. TODO: expect the direct rows here once the engine can
+            // insert at several areas at once.
+            if sel.areas() > 1 && menu.version == "cell" && (*label).starts_with("Insert") {
+                if *id != "ui:insertCells" {
+                    failures.push(format!(
+                        "[{} | {} | {label} ({id})] multi-area whole-line Insert must keep ui:insertCells until the engine inserts at several areas at once",
+                        sel.label(),
+                        menu.version
+                    ));
+                }
+            } else if matches!(*id, "ui:insertCells" | "ui:deleteCells") || (*label).ends_with('…') {
+                failures.push(format!(
+                    "[{} | {} | {label} ({id})] whole-line selection must offer the direct command, not the shift-dialog row",
+                    sel.label(),
+                    menu.version
+                ));
+            }
+        }
+    }
+}
+
+/// Assertion 5: rows present in both probes keep their letter when the conditional rows appear.
+fn sweep_check_conditional(sel: SweepSelection, base: &SweepMenu, with: &SweepMenu, failures: &mut Vec<String>) {
+    let base_map = base.letter_map();
+    let with_map = with.letter_map();
+    for ((label, id), letter) in &base_map {
+        if let Some(other) = with_map.get(&(*label, *id))
+            && other != letter
+        {
+            failures.push(format!(
+                "[{} | {} | {label} ({id})] conditional rows moved its letter: {letter:?} without, {other:?} with",
+                sel.label(),
+                base.version
+            ));
+        }
+    }
+}
+
+#[test]
+fn selection_matrix_menus_keep_their_letters() {
+    let selections = [
+        SweepSelection::Ordinary,
+        SweepSelection::WholeRow,
+        SweepSelection::WholeCol,
+        SweepSelection::WholeRows,
+        SweepSelection::WholeCols,
+        SweepSelection::WholeSheet,
+        SweepSelection::Mixed,
+    ];
+    let mut failures: Vec<String> = Vec::new();
+    let mut snapshots = 0usize;
+    for sel in selections {
+        let base = sweep_probe(sel, false);
+        for menu in &base {
+            snapshots += 1;
+            sweep_check_letters(sel, menu, &mut failures);
+            sweep_check_insert_delete(sel, menu, &mut failures);
+        }
+        let with = sweep_probe(sel, true);
+        for menu in &with {
+            snapshots += 1;
+            sweep_check_letters(sel, menu, &mut failures);
+        }
+        // The conditional probe only proves anything if the conditional rows actually appear.
+        for needed in ["Paste Values", "Insert Copied Cells…", "Refresh Query"] {
+            if !with[0].items.iter().any(|(label, _)| *label == needed) {
+                failures.push(format!(
+                    "[{} | cell | {needed} (setup)] conditional probe did not produce the row; stability check would be vacuous for it",
+                    sel.label()
+                ));
+            }
+        }
+        for menu in &with[1..] {
+            if !menu.items.iter().any(|(label, _)| *label == "Insert Copied Cells…") {
+                failures.push(format!(
+                    "[{} | {} | Insert Copied Cells… (setup)] conditional probe did not produce the row; stability check would be vacuous for it",
+                    sel.label(),
+                    menu.version
+                ));
+            }
+        }
+        for (b, w) in base.iter().zip(&with) {
+            sweep_check_conditional(sel, b, w, &mut failures);
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "selection-matrix menu sweep: {snapshots} menu snapshots ({} selections x 3 menus x with/without conditional rows), {} failure(s):\n{}",
+        selections.len(),
+        failures.len(),
+        failures.join("\n")
+    );
+}
