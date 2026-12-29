@@ -367,6 +367,52 @@ fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
         }
         let mut shapes = cella_formula::ShapeTable::default();
         let cell = input_to_cell(&input, sheet, at, &mut cx.wb, &mut shapes)?;
+        // Typing a non-blank value into the empty row directly below a table grows the
+        // table by that row (Excel's auto-expansion), inside this same edit, so one undo
+        // step takes back both the range and the typed value; the structured references
+        // over the table then read the new row on the recalculation below.
+        //
+        // Geometry, pinned against how a totals row is stored: `Table.totals_range`
+        // is the range's last row, so with a totals row the row directly below the data
+        // *is* the totals row — typing there overwrites a totals cell and must not
+        // expand — and the row below the totals row is not adjacent to the data area.
+        // Only a table without a totals row expands here (its SUBTOTAL-free data range
+        // ends at `range.end`, so the typed row is exactly the next data row); a totals
+        // table never expands by typing, and its totals formulas are left untouched.
+        // The right-edge analogue (typing into the empty column directly right) is not
+        // done: it is not symmetric, because a new column also needs a `TableColumn`
+        // with a generated or typed header name, not just a wider range.
+        let nonblank = cell.as_ref().is_some_and(|c| !c.value.is_empty() || c.formula.is_some());
+        let grow_row = if nonblank {
+            cx.wb.sheet(sheet).and_then(|sh| {
+                if at.row >= MAX_ROWS || sh.cell(at).is_some_and(|x| !x.value.is_empty() || x.formula.is_some()) {
+                    return None;
+                }
+                sh.tables.iter().position(|t| {
+                    !t.totals_row
+                        && at.row == t.range.end.row.saturating_add(1)
+                        && (t.range.start.col..=t.range.end.col).contains(&at.col)
+                        && !sh.tables.iter().any(|o| {
+                            o.range.intersects(&RangeRef::new(CellRef::new(at.row, t.range.start.col), CellRef::new(at.row, t.range.end.col)))
+                        })
+                })
+            })
+        } else {
+            None
+        };
+        if let Some(ti) = grow_row {
+            let sh = cx.sheet_mut(sheet)?;
+            // A sheet AutoFilter standing exactly over this table's filter range grows
+            // with it, so the typed row is inside the range the filter menus read.
+            let af_grows = sh.autofilter.as_ref().is_some_and(|af| sh.tables.get(ti).is_some_and(|t| af.range == t.filter_range()));
+            if let Some(t) = sh.tables.get_mut(ti) {
+                t.range.end.row = at.row;
+            }
+            if af_grows && let Some(af) = sh.autofilter.as_mut() {
+                af.range.end.row = at.row;
+            }
+            cx.structural = true;
+        }
         let sh = cx.sheet_mut(sheet)?;
         match cell {
             Some(c) => sh.set_cell(at, c),

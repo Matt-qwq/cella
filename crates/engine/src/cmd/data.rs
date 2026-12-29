@@ -662,6 +662,37 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
     } else {
         r
     };
+    // A table's totals row is its range's last row and never sorts: the in-table quick
+    // sort reaches the same shape through `data_range` (which ends at the last data
+    // row, header included, totals excluded). When the body is exactly a table's
+    // data+totals (the header split above has run) or its whole header+data+totals
+    // range, split the totals row off here — before the filter-hidden guard below
+    // reads the body — so the data sorts and the totals stay put, instead of the
+    // totals row being sorted in as a data row. A body that only overlaps a table,
+    // starts or ends mid-table, or covers more than the table is an ordinary-range
+    // sort and keeps every row it named. Row sorts only in the sense that the totals
+    // row is the body's last row; a column sort's body ends at the same row and the
+    // split keeps that row's cells out of every lane the same way.
+    let split_totals = !body.is_single()
+        && s.doc().is_ok_and(|d| {
+            d.wb.sheet(sheet).is_some_and(|sh| {
+                sh.tables.iter().any(|t| {
+                    t.totals_row
+                        && t.range.end.row == body.end.row
+                        && t.range.end.col == body.end.col
+                        && (body.start.col == t.range.start.col || (by_cols && t.range.start.col.checked_add(1) == Some(body.start.col)))
+                        && (body.start.row == t.range.start.row || t.range.start.row.checked_add(t.header_row as u32) == Some(body.start.row))
+                })
+            })
+        });
+    let body = if split_totals {
+        match body.end.row.checked_sub(1) {
+            Some(end) if end >= body.start.row => RangeRef::new(body.start, CellRef::new(end, body.end.col)),
+            _ => body,
+        }
+    } else {
+        body
+    };
     super::check_bulk(body.count())?;
     // A sort moves whole lines, but a row an AutoFilter hides stays hidden in place while its
     // data moves — the hidden state does not travel with the row, so sorting a body that holds
