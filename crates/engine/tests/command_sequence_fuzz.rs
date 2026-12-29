@@ -931,6 +931,8 @@ const CURATED: &[(&str, usize)] = &[
     ("home.deleteCells", 2),
     ("home.hideRows", 1),
     ("home.unhideRows", 1),
+    ("home.hideColumns", 1),
+    ("home.unhideColumns", 1),
     ("home.insertSheet", 2),
     ("home.deleteSheet", 2),
     ("sheet.rename", 2),
@@ -1001,12 +1003,21 @@ fn curated_params(rng: &mut Rng, wb: &Workbook, id: &str) -> Json {
                 json!({"at": cell(rng).a1()})
             }
         }
-        "edit.pasteSpecial" => json!({
-            "what": rng.pick(&["all", "formulas", "values", "formats", "allExceptBorders", "columnWidths", "valuesAndNumberFormats"]),
-            "operation": rng.pick(&["none", "add", "multiply"]),
-            "skipBlanks": rng.chance(30),
-            "transpose": rng.chance(30),
-        }),
+        "edit.pasteSpecial" => {
+            // `paste_special` parses `what`/`operation` (there is no `mode` param): every value its
+            // spec names, half the time anchored at an explicit cell and half at the selection's
+            // start (the tiling path), so neither shape depends on a selection nobody set.
+            let mut p = json!({
+                "what": rng.pick(&["all", "formulas", "values", "formats", "comments", "validation", "allExceptBorders", "columnWidths", "formulasAndNumberFormats", "valuesAndNumberFormats"]),
+                "operation": rng.pick(&["none", "add", "subtract", "multiply", "divide"]),
+                "skipBlanks": rng.chance(30),
+                "transpose": rng.chance(30),
+            });
+            if rng.chance(50) {
+                p["at"] = json!(near_cell(rng).a1());
+            }
+            p
+        }
         "edit.autoFill" => {
             let src = near_range(rng);
             let tgt = RangeRef::new(src.start, CellRef::new(src.end.row + rng.int(0, 6) as u32, src.end.col + rng.int(0, 1) as u32));
@@ -1024,7 +1035,9 @@ fn curated_params(rng: &mut Rng, wb: &Workbook, id: &str) -> Json {
             }
             p
         }
-        "home.insertColumns" | "home.deleteColumns" => json!({"cols": cols_spec(rng)}),
+        "home.insertColumns" | "home.deleteColumns" | "home.hideColumns" | "home.unhideColumns" => {
+            json!({"cols": cols_spec(rng)})
+        }
         "home.insertCells" => json!({"range": near_range(rng).a1(), "shift": rng.pick(&["right", "down", "row", "column"])}),
         "home.deleteCells" => json!({"range": near_range(rng).a1(), "shift": rng.pick(&["left", "up", "row", "column"])}),
         "home.insertSheet" => {
@@ -1074,6 +1087,7 @@ fn curated_params(rng: &mut Rng, wb: &Workbook, id: &str) -> Json {
             "orientation": if rng.chance(15) { "columns" } else { "rows" },
         }),
         "data.filter" => maybe_range(rng),
+        "data.clearFilter" => json!({}),
         "data.filterBy" => {
             let column = letter(rng.int(0, 9) as u32);
             match rng.below(4) {

@@ -313,43 +313,83 @@ pub(super) fn cancel_copy_mode(s: &mut Session) {
 }
 
 fn insert_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
-    let (at, count) = lines(s, p, axis)?;
+    let key = if axis == Axis::Rows { "rows" } else { "cols" };
+    let cmd = if axis == Axis::Rows { "home.insertRows" } else { "home.insertColumns" };
     let limit = if axis == Axis::Rows { MAX_ROWS } else { MAX_COLS };
-    if at.checked_add(count).is_none_or(|end| end > limit) {
-        let cmd = if axis == Axis::Rows { "home.insertRows" } else { "home.insertColumns" };
-        return Err(bad(cmd, "the inserted lines would extend past the end of the worksheet"));
+    // The areas to insert at, `(first line, count)`, last line first so inserting one never
+    // shifts a later one's coordinates — the same reverse order `delete_areas` uses. Three
+    // sources: an explicit `count` keeps the single `lines()` area it always meant; an
+    // explicit comma list (`"B:B,D:D"`, the form the UI's insert-to-the-right builds for
+    // several areas) inserts at every listed span, each span's own width; and with no
+    // explicit lines at all the selection's areas are the targets (Excel: every selected
+    // area gets that many blank lines above/left of it), merged and reversed by
+    // `delete_areas`.
+    let areas: Vec<(u32, u32)> = if u32_param(p, "count").is_some() {
+        vec![lines(s, p, axis)?]
+    } else if let Some(t) = str_param(p, key).or_else(|| str_param(p, "range")) {
+        if t.contains(',') {
+            let mut spans: Vec<(u32, u32)> = t
+                .split(',')
+                .map(|part| {
+                    let r = parse_lines(part).ok_or_else(|| bad(key, format!("not a range: {part}")))?;
+                    let (a, b) = if axis == Axis::Rows { (r.start.row, r.end.row) } else { (r.start.col, r.end.col) };
+                    let (lo, hi) = (a.min(b), a.max(b));
+                    Ok((lo, hi.saturating_sub(lo).saturating_add(1)))
+                })
+                .collect::<Result<_>>()?;
+            spans.sort_unstable_by_key(|y| std::cmp::Reverse(y.0));
+            spans
+        } else {
+            vec![lines(s, p, axis)?]
+        }
+    } else {
+        let areas = delete_areas(s, p, axis)?;
+        if areas.is_empty() { vec![lines(s, p, axis)?] } else { areas }
+    };
+    for &(at, count) in &areas {
+        if at.checked_add(count).is_none_or(|end| end > limit) {
+            return Err(bad(cmd, "the inserted lines would extend past the end of the worksheet"));
+        }
+        check_lines_protection(s, p, axis, at, count, true)?;
     }
-    check_lines_protection(s, p, axis, at, count, true)?;
     let sheet = target_sheet(s, p)?;
-    // Refuse to push data off the sheet.
+    // Refuse to push data off the sheet: the last used line moves by every inserted line at
+    // or above it.
     if let Some(u) = s.doc()?.wb.sheet(sheet).and_then(|sh| sh.used_range()) {
         let last = if axis == Axis::Rows { u.end.row } else { u.end.col };
-        if last >= at && last as u64 + count as u64 >= limit as u64 {
+        let pushed: u64 = areas.iter().filter(|&&(at, _)| at <= last).map(|&(_, count)| count as u64).sum();
+        if pushed > 0 && last as u64 + pushed >= limit as u64 {
             return Err(EngineError::Other("To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet.".into()));
         }
     }
+    // One edit for every area: `commit` clones the workbook and only installs it when the
+    // closure returns Ok, so a failure part-way leaves nothing inserted.
     let out = edit(s, |cx| {
         let name = cx.wb.sheet(sheet).map(|s| s.name.clone()).unwrap_or_default();
         cx.protection_checked = true;
         cx.materialise_bands(sheet);
-        {
-            let sh = cx.sheet_mut(sheet)?;
-            match axis {
-                Axis::Rows => sh.cells.shift_rows(at, count as i64),
-                Axis::Cols => sh.cells.shift_cols(at, count as i64),
-            }
-            shift_sheet_features(sh, axis, at, count, true);
-            // New lines take the format of the line before (Excel's "Format Same As Above").
-            if at > 0 {
-                let prev = if axis == Axis::Rows { sh.rows.get(&(at - 1)).copied() } else { sh.cols.get(&(at - 1)).copied() };
-                if let Some(info) = prev {
-                    let info = cella_model::LineInfo { hidden: false, outline: 0, collapsed: false, ..info };
-                    let map = if axis == Axis::Rows { &mut sh.rows } else { &mut sh.cols };
-                    map.insert_range(at, count, &info);
+        for (at, count) in areas {
+            {
+                let sh = cx.sheet_mut(sheet)?;
+                match axis {
+                    Axis::Rows => sh.cells.shift_rows(at, count as i64),
+                    Axis::Cols => sh.cells.shift_cols(at, count as i64),
+                }
+                shift_sheet_features(sh, axis, at, count, true);
+                // New lines take the format of the line before (Excel's "Format Same As
+                // Above"). Areas run last-first, so the line above each insert still holds
+                // its pre-edit contents when it is read.
+                if at > 0 {
+                    let prev = if axis == Axis::Rows { sh.rows.get(&(at - 1)).copied() } else { sh.cols.get(&(at - 1)).copied() };
+                    if let Some(info) = prev {
+                        let info = cella_model::LineInfo { hidden: false, outline: 0, collapsed: false, ..info };
+                        let map = if axis == Axis::Rows { &mut sh.rows } else { &mut sh.cols };
+                        map.insert_range(at, count, &info);
+                    }
                 }
             }
+            rewrite(&mut cx.wb, &name, &Edit::Insert { axis, at, count });
         }
-        rewrite(&mut cx.wb, &name, &Edit::Insert { axis, at, count });
         cx.structural = true;
         Ok(Json::Null)
     })?;
@@ -1457,5 +1497,62 @@ mod multi_sheet_tests {
         let before = names(&s);
         assert!(s.execute("home.deleteSheet", json!({"sheets": ["Two", "Nope"]})).is_err());
         assert_eq!(names(&s), before);
+    }
+
+    fn val(s: &Session, cell: &str) -> cella_core::Value {
+        s.doc().unwrap().wb.active().unwrap().value(CellRef::parse(cell).unwrap())
+    }
+
+    /// Several whole-row areas selected at once (the ribbon/menu gesture, no explicit
+    /// `rows`): every area gets that many blank rows above it, inserted bottom-up so the
+    /// lower area's rows land where they started from. Row 3 is hidden by hand and moves
+    /// down whole, hidden state included; formulas follow the cells they read.
+    #[test]
+    fn inserting_rows_at_several_selected_areas_shifts_each_area_once() {
+        let mut s = Session::new();
+        s.new_workbook();
+        for (cell, v) in [("A1", 10.0), ("A2", 20.0), ("A3", 30.0), ("A4", 40.0), ("A5", 50.0)] {
+            s.execute("range.setValues", json!({"range": cell, "values": [[v]]})).unwrap();
+        }
+        s.execute("cell.set", json!({"cell": "B3", "input": "=A5+100"})).unwrap();
+        s.execute("selection.set", json!({"range": "3:3"})).unwrap();
+        s.execute("home.hideRows", json!({})).unwrap();
+        s.execute("selection.set", json!({"range": "2:2,4:5"})).unwrap();
+        s.execute("home.insertRows", json!({})).unwrap();
+        assert_eq!(val(&s, "A1"), cella_core::Value::Number(10.0));
+        assert_eq!(val(&s, "A2"), cella_core::Value::Empty, "one blank row over old row 2");
+        assert_eq!(val(&s, "A3"), cella_core::Value::Number(20.0));
+        assert_eq!(val(&s, "A4"), cella_core::Value::Number(30.0), "the hand-hidden row moved down whole");
+        assert_eq!(val(&s, "A5"), cella_core::Value::Empty, "two blank rows over old rows 4-5");
+        assert_eq!(val(&s, "A6"), cella_core::Value::Empty);
+        assert_eq!(val(&s, "A7"), cella_core::Value::Number(40.0));
+        assert_eq!(val(&s, "A8"), cella_core::Value::Number(50.0));
+        assert_eq!(val(&s, "B4"), cella_core::Value::Number(150.0), "the formula followed old A5 to A8");
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert!(!sh.is_row_hidden(2) && sh.is_row_hidden(3), "the hidden row's hidden state moved with it");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(val(&s, "A3"), cella_core::Value::Number(30.0), "one undo step brings every area back");
+        assert_eq!(val(&s, "A5"), cella_core::Value::Number(50.0));
+    }
+
+    /// The column twin: several whole-column areas each get that many blank columns to
+    /// their left, right-to-left, and a formula follows the column it reads.
+    #[test]
+    fn inserting_columns_at_several_selected_areas_shifts_each_area_once() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [[1.0, 2.0, 3.0, 4.0, 5.0]]})).unwrap();
+        s.execute("cell.set", json!({"cell": "A2", "input": "=E1+100"})).unwrap();
+        s.execute("selection.set", json!({"range": "B:B,D:E"})).unwrap();
+        s.execute("home.insertColumns", json!({})).unwrap();
+        assert_eq!(val(&s, "A1"), cella_core::Value::Number(1.0));
+        assert_eq!(val(&s, "B1"), cella_core::Value::Empty, "one blank column left of old B");
+        assert_eq!(val(&s, "C1"), cella_core::Value::Number(2.0));
+        assert_eq!(val(&s, "D1"), cella_core::Value::Number(3.0));
+        assert_eq!(val(&s, "E1"), cella_core::Value::Empty, "two blank columns left of old D:E");
+        assert_eq!(val(&s, "F1"), cella_core::Value::Empty);
+        assert_eq!(val(&s, "G1"), cella_core::Value::Number(4.0));
+        assert_eq!(val(&s, "H1"), cella_core::Value::Number(5.0));
+        assert_eq!(val(&s, "A2"), cella_core::Value::Number(105.0), "the formula followed E1 to H1");
     }
 }

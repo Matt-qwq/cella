@@ -68,15 +68,19 @@ pub fn fill(cx: &mut Ctx, sheet: usize, src: RangeRef, target: RangeRef, mode: F
     } else {
         target.end.col > src.end.col || target.start.col == src.start.col
     };
-    // A vertical fill whose donor row (the source edge the fill copies from) is hidden by a
-    // filter copies nothing at all: the targets already skip filter-hidden rows, and copying
-    // the hidden donor's cells into the visible rows would surface rows nobody can see. A row
-    // hidden by hand still donates, so the test is `is_row_filtered`, not hidden.
-    if vertical {
-        let donor = if forward { src.start.row } else { src.end.row };
-        if sh.is_row_filtered(donor) {
-            return Ok(());
-        }
+    let src_len = if vertical { src.height() } else { src.width() };
+    // The source pattern is made of the rows no filter hides — the same packing paste uses
+    // (`dest_visible_rows`): a filter-hidden row in the middle of a multi-row source never
+    // donates its cells to the visible targets, while a row hidden by hand still does (the
+    // test is `is_row_filtered`, never plain hidden). A source whose rows a filter hides
+    // whole has an empty pattern and fills nothing, which subsumes the old donor-row guard
+    // (a lone filter-hidden donor's pattern is likewise empty). A horizontal fill patterns
+    // along columns, which a filter never hides, so its offsets stay whole; its lanes
+    // already skip a filter-hidden row below.
+    let src_offsets: Vec<u32> =
+        if vertical { (0..src_len).filter(|&i| !sh.is_row_filtered(src.start.row + i)).collect() } else { (0..src_len).collect() };
+    if src_offsets.is_empty() {
+        return Ok(());
     }
     // Every source lane writes one cell per step past the source: bound that product, not the
     // source and target separately (whole rows into whole columns was ~17 billion writes).
@@ -91,7 +95,6 @@ pub fn fill(cx: &mut Ctx, sheet: usize, src: RangeRef, target: RangeRef, mode: F
         return Err(crate::EngineError::Other("The fill is too large.".into()));
     }
     let lanes: Vec<u32> = if vertical { (src.start.col..=src.end.col).collect() } else { (src.start.row..=src.end.row).collect() };
-    let src_len = if vertical { src.height() } else { src.width() };
     let mut writes: Vec<(CellRef, Option<Cell>)> = Vec::new();
     // The targets that share their seed's segments, sparse like `pictures`: a fill of plain
     // values carries no extra entry per cell. Formats fill never appears here (it writes
@@ -100,8 +103,10 @@ pub fn fill(cx: &mut Ctx, sheet: usize, src: RangeRef, target: RangeRef, mode: F
     let mut rich_carries: Vec<(CellRef, std::sync::Arc<[cella_model::RichRun]>)> = Vec::new();
     let mut pictures = Vec::new();
     for lane in lanes {
-        let src_cells: Vec<(CellRef, Option<Cell>)> = (0..src_len)
-            .map(|i| {
+        // The pattern cells: only the visible source rows (`src_offsets`), in source order.
+        let src_cells: Vec<(CellRef, Option<Cell>)> = src_offsets
+            .iter()
+            .map(|&i| {
                 let c = if vertical { CellRef::new(src.start.row + i, lane) } else { CellRef::new(lane, src.start.col + i) };
                 (c, sh.cell(c))
             })

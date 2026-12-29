@@ -3150,6 +3150,11 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
                         );
                     }
                     let sh = cx.sheet_mut(dest_sheet)?;
+                    // A whole column's band covers its filter-hidden rows too — the single
+                    // column entry cannot spare them (Excel whole-column semantics), so the
+                    // band is exempt from the hidden-row rule; the per-cell loop below still
+                    // skips those rows. Whole rows need no exemption: the `continue` above
+                    // never reaches here for a filter-hidden row.
                     (if rows { &mut sh.rows } else { &mut sh.cols }).entry(line).or_default().style = line_style;
                     for c in cells {
                         let sc = if rows {

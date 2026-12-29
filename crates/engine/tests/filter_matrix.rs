@@ -583,6 +583,47 @@ fn matrix_fill_up_from_a_filter_hidden_source_row_fills_nothing() {
     assert_hidden_unchanged(&s, &before, "edit.fillUp from a filter-hidden source row");
 }
 
+/// Multi-row source pattern: the pattern is made of the source rows no filter hides
+/// (the packing paste uses), so the filter-hidden middle row (B3, still holding the
+/// board's 3) never donates to the visible targets, while the hand-hidden B4 still
+/// does. Targets below B2:B4 cycle the visible pattern [200, 400] only.
+#[test]
+fn matrix_autofill_multi_row_source_cycles_visible_rows_only() {
+    let mut s = filtered_board();
+    s.execute("cell.set", json!({"cell": "B2", "input": "200"})).expect("visible seed");
+    s.execute("cell.set", json!({"cell": "B4", "input": "400"})).expect("hand-hidden seed");
+    let before = snapshot_hidden(&s);
+    run(&mut s, "edit.autoFill", json!({"source": "B2:B4", "target": "B2:B12", "mode": "copy"}));
+    assert_eq!(value(&s, "B6"), Value::Number(200.0), "first visible target takes the first visible source row");
+    assert_eq!(value(&s, "B8"), Value::Number(400.0), "the filter-hidden middle row (3) must not leak into the cycle");
+    assert_eq!(value(&s, "B10"), Value::Number(200.0), "the visible pattern repeats");
+    assert_eq!(value(&s, "B12"), Value::Number(400.0), "the hand-hidden source row still cycles");
+    assert_hidden_unchanged(&s, &before, "edit.autoFill multi-row source");
+}
+
+/// A multi-row source whose rows a filter hides whole has an empty visible pattern
+/// and fills nothing (three consecutive hidden rows between two visible ones).
+#[test]
+fn matrix_autofill_all_filter_hidden_multi_row_source_fills_nothing() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [
+            ["状态", "值"], ["成功", 10], ["失败", 20], ["失败", 30], ["失败", 40], ["成功", 50], ["成功", 60], ["成功", 70],
+        ]}),
+    )
+    .expect("board");
+    s.execute("data.filter", json!({"range": "A1:B8"})).expect("filter");
+    s.execute("data.filterBy", json!({"column": "A", "values": ["成功"]})).expect("filter by");
+    let before = snapshot_hidden(&s);
+    run(&mut s, "edit.autoFill", json!({"source": "B3:B5", "target": "B3:B8", "mode": "copy"}));
+    assert_eq!(value(&s, "B6"), Value::Number(50.0), "a visible row keeps its own value when the whole source is filter-hidden");
+    assert_eq!(value(&s, "B7"), Value::Number(60.0), "a visible row keeps its own value when the whole source is filter-hidden");
+    assert_eq!(value(&s, "B8"), Value::Number(70.0), "a visible row keeps its own value when the whole source is filter-hidden");
+    assert_hidden_unchanged(&s, &before, "edit.autoFill all-hidden multi-row source");
+}
+
 #[test]
 fn matrix_fill_right_skips_filter_hidden_rows() {
     let mut s = filtered_board();
@@ -664,4 +705,36 @@ fn matrix_format_painter_skips_filter_hidden_rows() {
     run(&mut s, "edit.formatPainter", json!({"apply": "B2:B13"}));
     assert_eq!(style_of(&s, "B2"), style_of(&s, "F15"), "sanity: a visible row took the picked-up format");
     assert_hidden_unchanged(&s, &before, "edit.formatPainter");
+}
+
+/// Whole-column format painter, cell level: the column band itself takes the
+/// picked-up format — Excel whole-column semantics, since the single column entry
+/// covers every row and cannot spare the hidden ones — but the per-cell styles
+/// stored on filter-hidden rows must not move (the branch packs visible
+/// destination rows and skips the rest cell by cell, the ordinary branch's rule).
+/// So this asserts stored cell-level style ids only, and pins the band change
+/// separately as the exempt part.
+#[test]
+fn matrix_format_painter_whole_column_keeps_hidden_cell_styles() {
+    let mut s = filtered_board();
+    s.execute("home.italic", json!({"range": "F15"})).expect("italic source cell");
+    let cell_style = |s: &Session, cell: &str| {
+        s.doc().expect("document").wb.active().expect("sheet").cells.style(CellRef::parse(cell).expect("cell ref")).map(|st| st.0)
+    };
+    let src_style = cell_style(&s, "F15").expect("the source cell carries a stored style");
+    let hidden_rows = ["B3", "B5", "B7", "B9", "B11", "B13"];
+    let before: Vec<Option<u32>> = hidden_rows.iter().map(|c| cell_style(&s, c)).collect();
+    s.execute("selection.set", json!({"cell": "F15"})).expect("source selection");
+    run(&mut s, "edit.formatPainter", json!({}));
+    run(&mut s, "edit.formatPainter", json!({"apply": "B:B"}));
+    assert_eq!(cell_style(&s, "B2"), Some(src_style), "sanity: a visible row took the picked-up format");
+    for (cell, old) in hidden_rows.iter().zip(&before) {
+        assert_eq!(&cell_style(&s, cell), old, "{cell}: filter-hidden row's stored cell style must not move");
+    }
+    let sh = s.doc().expect("document").wb.active().expect("sheet");
+    assert_eq!(
+        sh.cols.get(&1).and_then(|i| i.style).map(|st| st.0),
+        Some(src_style),
+        "the column band takes the format whole (Excel whole-column semantics; exempt above)"
+    );
 }
