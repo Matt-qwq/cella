@@ -663,6 +663,19 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
         r
     };
     super::check_bulk(body.count())?;
+    // A sort moves whole lines, but a row an AutoFilter hides stays hidden in place while its
+    // data moves — the hidden state does not travel with the row, so sorting a body that holds
+    // a filter-hidden row is refused outright (the filter menus disable their sort buttons the
+    // same way; this is the engine-level twin so the ribbon A→Z buttons and direct
+    // `data.sortAscending` calls cannot bypass it). A row hidden by hand sorts normally: only
+    // `is_row_filtered` rows refuse. The check runs on `body`, so a header row split off above
+    // is not itself a refusal.
+    {
+        let d = s.doc()?;
+        if d.wb.sheet(sheet).is_some_and(|sh| (body.start.row..=body.end.row).any(|r| sh.is_row_filtered(r))) {
+            return Err(EngineError::Other("Clear the filter before sorting.".into()));
+        }
+    }
     edit(s, |cx| {
         cx.materialise_bands(sheet);
         let mut profile = SortProfile::start();

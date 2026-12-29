@@ -20,17 +20,21 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             |s, p| insert_lines(s, p, Axis::Rows)
         ),
-        cmd!("home.insertColumns", "Insert Sheet Columns", ["Home", "Cells", "Insert"], None, "{cols?: \"B:C\"}", has_doc, |s, p| insert_lines(
-            s,
-            p,
-            Axis::Cols
-        )),
+        cmd!(
+            "home.insertColumns",
+            "Insert Sheet Columns",
+            ["Home", "Cells", "Insert"],
+            Some("Ctrl+Shift+="),
+            "{cols?: \"B:C\", count?}",
+            has_doc,
+            |s, p| insert_lines(s, p, Axis::Cols)
+        ),
         cmd!("home.deleteRows", "Delete Sheet Rows", ["Home", "Cells", "Delete"], Some("Cmd+-"), "{rows?}", has_doc, |s, p| delete_lines(
             s,
             p,
             Axis::Rows
         )),
-        cmd!("home.deleteColumns", "Delete Sheet Columns", ["Home", "Cells", "Delete"], None, "{cols?}", has_doc, |s, p| delete_lines(
+        cmd!("home.deleteColumns", "Delete Sheet Columns", ["Home", "Cells", "Delete"], Some("Cmd+-"), "{cols?}", has_doc, |s, p| delete_lines(
             s,
             p,
             Axis::Cols
@@ -409,12 +413,58 @@ fn delete_areas(s: &Session, p: &Json, axis: Axis) -> Result<Vec<(u32, u32)>> {
     Ok(merged.into_iter().rev().map(|(a, b)| (a, b - a + 1)).collect())
 }
 
+/// Visible `(first row, count)` segments inside `lo..=hi`: rows a filter hides are left out,
+/// rows hidden by hand stay in (the `is_row_filtered` rule clear and fill use).
+fn visible_row_segments(sh: &Sheet, lo: u32, hi: u32) -> Vec<(u32, u32)> {
+    super::edit::visible_ranges(sh, &[RangeRef::rows(lo, hi)]).iter().map(|r| (r.start.row, r.height())).collect()
+}
+
+/// Whether any row in `lo..=hi` is hidden by a filter. The scan stays inside the filter
+/// bodies, so a tall span costs the body, not the span.
+fn filtered_row_in(sh: &Sheet, lo: u32, hi: u32) -> bool {
+    sh.filter_row_ranges().iter().any(|&(a, b)| {
+        let (lo, hi) = (a.max(lo), b.min(hi));
+        lo <= hi && (lo..=hi).any(|row| sh.is_row_filtered(row))
+    })
+}
+
 fn delete_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
+    // A delete named by its lines (`rows`, `count`, `range`) is a physical delete of exactly
+    // those lines — the caller named them, hidden or not. A delete taken from the selection
+    // is the ribbon/menu gesture on a filtered list, where the selection rectangle spans
+    // rows nobody can see: only its visible rows are deleted, one visible segment at a time,
+    // so a filter-hidden row is never removed and the rows below it (hidden rows included)
+    // move up whole, contents and hidden state together.
+    let key = if axis == Axis::Rows { "rows" } else { "cols" };
+    let explicit = u32_param(p, "count").is_some() || str_param(p, key).is_some() || str_param(p, "range").is_some();
+    delete_lines_visible(s, p, axis, !explicit)
+}
+
+fn delete_lines_visible(s: &mut Session, p: &Json, axis: Axis, visible_only: bool) -> Result<Json> {
     let areas = delete_areas(s, p, axis)?;
+    let sheet = target_sheet(s, p)?;
+    let areas = if visible_only && axis == Axis::Rows {
+        let mut out: Vec<(u32, u32)> = Vec::new();
+        match s.doc()?.wb.sheet(sheet) {
+            Some(sh) => {
+                // Areas arrive last-first and each area's segments go last-first too, so a
+                // deletion never moves a segment still to be deleted.
+                for &(at, count) in &areas {
+                    let end = at.saturating_add(count - 1).min(MAX_ROWS - 1);
+                    let mut segments = visible_row_segments(sh, at, end);
+                    segments.reverse();
+                    out.extend(segments);
+                }
+                out
+            }
+            None => areas,
+        }
+    } else {
+        areas
+    };
     for &(at, count) in &areas {
         check_lines_protection(s, p, axis, at, count, false)?;
     }
-    let sheet = target_sheet(s, p)?;
     let out = edit(s, |cx| {
         let name = cx.wb.sheet(sheet).map(|s| s.name.clone()).unwrap_or_default();
         cx.protection_checked = true;
@@ -608,7 +658,11 @@ fn delete_cells(s: &mut Session, p: &Json) -> Result<Json> {
     let shift = str_param(p, "shift").unwrap_or("up");
     let r = target_range(s, p)?;
     match shift {
-        "row" | "entireRow" => return delete_lines(s, &json!({"rows": format!("{}:{}", r.start.row + 1, r.end.row + 1)}), Axis::Rows),
+        // The range the user selected in the dialog is a selection, not a physical line
+        // delete: visible segments only, as in `delete_lines` on a selection.
+        "row" | "entireRow" => {
+            return delete_lines_visible(s, &json!({"rows": format!("{}:{}", r.start.row + 1, r.end.row + 1)}), Axis::Rows, true);
+        }
         "column" | "entireColumn" => return delete_lines(s, &json!({"cols": RangeRef::cols(r.start.col, r.end.col).a1()}), Axis::Cols),
         _ => {}
     }
@@ -619,23 +673,56 @@ fn delete_cells(s: &mut Session, p: &Json) -> Result<Json> {
         if cuts_a_merge(sh, &e) {
             return Err(EngineError::Other("Cannot change part of a merged cell.".into()));
         }
+        // Shifting up moves every stored cell below the selection up by the selection's
+        // physical height. If a filter-hidden row sits at or below the selection (inside
+        // the used range), that move would land a visible cell on the hidden row and the
+        // hidden row's own cell on a visible one — there is no segment split that keeps
+        // both, because the donors have to cross the hidden rows. Refuse rather than
+        // misalign silently; deleting whole visible rows (above) is the way to remove
+        // cells from a filtered list. Shifting left never crosses a row, so it is
+        // segmented per visible row below instead.
+        if shift != "left" {
+            let used_end = sh.used_range().map_or(r.end.row, |u| u.end.row);
+            if used_end >= r.start.row && filtered_row_in(sh, r.start.row, used_end) {
+                return Err(EngineError::Other(
+                    "Cannot shift cells up through rows hidden by a filter. Delete the whole visible rows instead, or clear the filter first.".into(),
+                ));
+            }
+        }
     }
     let left = shift == "left";
     let out = edit(s, |cx| {
         let name = cx.wb.sheet(sheet).map(|s| s.name.clone()).unwrap_or_default();
         cx.materialise_bands(sheet);
-        {
-            let sh = cx.sheet_mut(sheet)?;
-            sh.take_cells(r);
-            if left {
-                sh.cells.shift_cols_in_rows(r.start.row, r.end.row, r.end.col + 1, -(r.width() as i64));
-            } else {
-                sh.cells.shift_rows_in_cols(r.start.col, r.end.col, r.end.row + 1, -(r.height() as i64));
+        // Shift left runs per visible row segment: a filter-hidden row keeps its cells
+        // exactly where they are, and each visible row shifts within itself. With no
+        // filtered row in the range this is the single original segment.
+        let segments: Vec<RangeRef> = if left {
+            match cx.wb.sheet(sheet) {
+                Some(sh) => visible_row_segments(sh, r.start.row, r.end.row)
+                    .into_iter()
+                    .map(|(at, count)| RangeRef::new(CellRef::new(at, r.start.col), CellRef::new(at + count - 1, r.end.col)))
+                    .collect(),
+                None => vec![r],
             }
-            shift_cell_features(sh, &e);
+        } else {
+            vec![r]
+        };
+        for seg in &segments {
+            let seg_e = Edit::DeleteCells { axis: if left { Axis::Cols } else { Axis::Rows }, range: *seg };
+            {
+                let sh = cx.sheet_mut(sheet)?;
+                sh.take_cells(*seg);
+                if left {
+                    sh.cells.shift_cols_in_rows(seg.start.row, seg.end.row, seg.end.col + 1, -(seg.width() as i64));
+                } else {
+                    sh.cells.shift_rows_in_cols(r.start.col, r.end.col, r.end.row + 1, -(r.height() as i64));
+                }
+                shift_cell_features(sh, &seg_e);
+            }
+            // References into the deleted cells become #REF!; the rest move.
+            rewrite(&mut cx.wb, &name, &seg_e);
         }
-        // References into the deleted cells become #REF!; the rest move.
-        rewrite(&mut cx.wb, &name, &e);
         cx.structural = true;
         Ok(Json::Null)
     })?;

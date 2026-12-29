@@ -107,9 +107,16 @@ pub fn fill(cx: &mut Ctx, sheet: usize, src: RangeRef, target: RangeRef, mode: F
             // test is `is_row_filtered`, not hidden.
             rows.into_iter().filter(|&r| !sh.is_row_filtered(r)).map(|r| CellRef::new(r, lane)).collect()
         } else {
-            let cols: Vec<u32> =
-                if forward { (src.end.col + 1..=target.end.col).collect() } else { (target.start.col..src.start.col).rev().collect() };
-            cols.into_iter().map(|c| CellRef::new(lane, c)).collect()
+            // The horizontal twin of the vertical rule above: the lane is a row, so a row an
+            // AutoFilter hides gets no targets at all (its whole lane is skipped). A row hidden
+            // by hand still fills, so the test is `is_row_filtered`, not hidden.
+            if sh.is_row_filtered(lane) {
+                Vec::new()
+            } else {
+                let cols: Vec<u32> =
+                    if forward { (src.end.col + 1..=target.end.col).collect() } else { (target.start.col..src.start.col).rev().collect() };
+                cols.into_iter().map(|c| CellRef::new(lane, c)).collect()
+            }
         };
         let fmt = |c: &(CellRef, Option<Cell>)| cx.wb.styles.get(c.1.as_ref().map(|c| c.style).unwrap_or_default()).num_fmt.as_str();
         let pattern = if mode.extends_series() || mode == FillMode::Alternate {
@@ -458,12 +465,18 @@ pub fn series(cx: &mut Ctx, sheet: usize, r: RangeRef, rows: bool, kind: &str, s
     let len = if rows { r.width() } else { r.height() };
     let mut writes = Vec::new();
     for lane in lanes {
+        // A horizontal series (one lane per row) skips a row an AutoFilter hides whole; the
+        // vertical case skips per target row inside the loop below. Hand-hidden rows still fill.
+        if rows && sh.is_row_filtered(lane) {
+            continue;
+        }
         let first_cell = if rows { CellRef::new(lane, r.start.col) } else { CellRef::new(r.start.row, lane) };
         let Some(start) = sh.value(first_cell).as_f64() else { continue };
         let style = sh.style_id(first_cell);
         let mut v = start;
         // Steps count written cells only: a vertical series skips rows an AutoFilter hides
-        // (the same rule as `fill`), and a skipped row does not consume a step.
+        // (the same rule as `fill`), and a skipped row does not consume a step. A skipped
+        // horizontal lane never reaches this loop, so its steps are simply absent.
         let mut step_no: i64 = 0;
         for i in 1..len {
             if !rows && sh.is_row_filtered(r.start.row + i) {
@@ -556,6 +569,11 @@ pub fn flash_fill(cx: &mut Ctx, sheet: usize, at: CellRef) -> Result<usize> {
     let style = sh.style_id(CellRef::new(top, at.col));
     let mut writes = Vec::new();
     for (r, src) in todo {
+        // Rows an AutoFilter hides are not filled, the same rule as `fill` (the program is
+        // learned from every example row, visible or not; only the writes skip hidden rows).
+        if sh.is_row_filtered(r) {
+            continue;
+        }
         if let Some(out) = program.apply(&src) {
             writes.push((CellRef::new(r, at.col), out));
             n += 1;

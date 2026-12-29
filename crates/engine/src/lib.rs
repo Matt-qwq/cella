@@ -131,6 +131,12 @@ pub struct Clipboard {
     /// The range as copied, before whole rows/columns were trimmed to the used range
     /// (Insert Copied Cells inserts whole lines for a row or column copy).
     pub selected: RangeRef,
+    /// The source rows packed into the clipboard when the copied range held rows a filter
+    /// hides: offsets from `range.start.row`, in order, of the rows that were packed.
+    /// Empty when every row of `range` was packed (the ordinary case, and a multi-area
+    /// copy, whose workbook snapshot already holds the areas slid together). Offsets —
+    /// not absolute rows — so Insert Copied Cells shifting `range` keeps them valid.
+    pub packed_rows: Vec<u32>,
     pub cut: bool,
     /// Document uid of the source (a cut only moves within the same workbook).
     pub doc_uid: u64,

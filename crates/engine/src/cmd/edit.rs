@@ -951,6 +951,53 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
 
 // ---------------------------------------------------------------- clipboard
 
+/// The source rows a clipboard block reads, in paste order: the packed visible rows when
+/// the copied range held filter-hidden rows (`Clipboard::packed_rows`), else every row of
+/// the range in order.
+fn clipboard_src_rows(clip: &Clipboard) -> Vec<u32> {
+    if clip.packed_rows.is_empty() {
+        (0..clip.range.height()).map(|i| clip.range.start.row.saturating_add(i)).collect()
+    } else {
+        clip.packed_rows.iter().map(|o| clip.range.start.row.saturating_add(*o)).collect()
+    }
+}
+
+/// The packed row offsets of `range` on `sh`: `Some(offsets)` (possibly empty, when every
+/// row is filter-hidden) if the range holds a row a filter hides, `None` when it holds
+/// none and the whole range packs as-is. Rows hidden by hand are packed like visible rows
+/// — the test is `is_row_filtered`, never plain hidden (`visible_ranges`).
+fn packed_row_offsets(sh: &Sheet, range: RangeRef) -> Option<Vec<u32>> {
+    if sh.filter_row_ranges().is_empty() {
+        return None;
+    }
+    let vis = visible_ranges(sh, &[range]);
+    if vis.len() == 1 && vis[0] == range {
+        return None;
+    }
+    let mut offsets: Vec<u32> = Vec::new();
+    for r in vis {
+        for row in r.start.row..=r.end.row {
+            offsets.push(row - range.start.row);
+        }
+    }
+    Some(offsets)
+}
+
+/// The `count` destination rows a paste starting at `at_row` lands on, top to bottom:
+/// successive rows no filter hides. A row hidden by hand counts like a visible row. The
+/// list stops at the grid edge, so a paste that runs off the bottom comes back short.
+fn dest_visible_rows(sh: Option<&Sheet>, at_row: u32, count: u32) -> Vec<u32> {
+    let mut out: Vec<u32> = Vec::with_capacity((count as usize).min(1 << 20));
+    let mut row = at_row;
+    while out.len() < count as usize && row < MAX_ROWS {
+        if sh.is_none_or(|sh| !sh.is_row_filtered(row)) {
+            out.push(row);
+        }
+        row += 1;
+    }
+    out
+}
+
 fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
     copy_impl_with(s, p, cut, true)
 }
@@ -988,6 +1035,21 @@ fn copy_impl_with(s: &mut Session, p: &Json, cut: bool, with_text: bool) -> Resu
     } else {
         (d.wb.clone(), trim(ranges.first().copied().unwrap_or_default()), Vec::new())
     };
+    // A single-area copy packs only the rows no filter hides — the same rows the copied
+    // text leaves out, except that a hand-hidden row is packed here: the internal
+    // clipboard carries cells, and a hand-hidden row's cells are ordinary cells. A
+    // multi-area copy packs physically in `slide_together` instead.
+    let packed_rows: Vec<u32> = if ranges.len() == 1 {
+        match d.wb.sheet(sheet).and_then(|src| packed_row_offsets(src, range)) {
+            None => Vec::new(),
+            Some(rows) if rows.is_empty() => {
+                return Err(EngineError::Other("The copied area only contains rows hidden by a filter.".into()));
+            }
+            Some(rows) => rows,
+        }
+    } else {
+        Vec::new()
+    };
     let t_probe = probe.then(std::time::Instant::now);
     let text = if with_text { crate::display::range_text(&wb, sheet, range) } else { String::new() };
     if let (Some(t_probe), Some(t_copy_start)) = (t_probe, t_copy_start) {
@@ -997,7 +1059,7 @@ fn copy_impl_with(s: &mut Session, p: &Json, cut: bool, with_text: bool) -> Resu
     // The HTML rendering is for the host clipboard (UI); it can reach 4 MB, so agents and
     // scripts get it only when they ask for it.
     let html = if p.get("html").and_then(Json::as_bool) == Some(true) { crate::io::range_html(&wb, sheet, range, &text) } else { None };
-    let clip = Clipboard { wb, sheet, range, cut, doc_uid: d.uid, text: text.clone(), areas, selected };
+    let clip = Clipboard { wb, sheet, range, selected, packed_rows, cut, doc_uid: d.uid, text: text.clone(), areas };
     s.clipboard = Some(clip);
     let mut result = json!({"range": range.a1(), "text": text});
     if let Some(html) = html {
@@ -1027,11 +1089,20 @@ fn slide_together(wb: &cella_model::Workbook, sheet: usize, areas: &[RangeRef]) 
         return None;
     }
     let anchor = sorted.first()?.start;
+    // Rows a filter hides are not packed (a hand-hidden row is): across areas share one
+    // row span, so they share its visible rows; stacked areas pack each area's visible
+    // rows in turn. The block is only as tall as the rows actually packed.
+    let src0 = wb.sheet(sheet)?;
+    let visible_in = |span: &RangeRef| -> Vec<u32> { (span.start.row..=span.end.row).filter(|&r| !src0.is_row_filtered(r)).collect() };
+    let common_visible: Vec<u32> = if across { visible_in(&first) } else { Vec::new() };
     let (h, w) = if across {
-        (first.height(), sorted.iter().map(RangeRef::width).fold(0u32, u32::saturating_add))
+        (common_visible.len() as u32, sorted.iter().map(RangeRef::width).fold(0u32, u32::saturating_add))
     } else {
-        (sorted.iter().map(RangeRef::height).fold(0u32, u32::saturating_add), first.width())
+        (sorted.iter().map(|a| visible_in(a).len() as u32).fold(0u32, u32::saturating_add), first.width())
     };
+    if h == 0 || w == 0 {
+        return None;
+    }
     let block = RangeRef::new(anchor, anchor.offset(i64::from(h) - 1, i64::from(w) - 1)?);
     let src = wb.sheet(sheet)?;
     let mut out = wb.clone();
@@ -1048,14 +1119,19 @@ fn slide_together(wb: &cella_model::Workbook, sheet: usize, areas: &[RangeRef]) 
     }
     let mut next = if across { anchor.col } else { anchor.row };
     for a in &sorted {
-        let (dr, dc) = if across { (0, i64::from(next) - i64::from(a.start.col)) } else { (i64::from(next) - i64::from(a.start.row), 0) };
+        // This area's packed rows, and where its first packed row lands in the block.
+        let vis: Vec<u32> = if across { common_visible.clone() } else { visible_in(a) };
+        let area_row0 = if across { anchor.row } else { next };
+        let dc = if across { i64::from(next) - i64::from(a.start.col) } else { 0 };
+        let packed_row = |row: u32| -> Option<u32> { vis.binary_search(&row).ok().map(|idx| area_row0.saturating_add(idx as u32)) };
         let cells = src
             .cells
             .iter_range(*a)
             .map(|(c, _)| c)
             .chain(src.spill_ranges.values().filter(|r| r.intersects(a)).flat_map(|r| r.iter()).filter(|c| a.contains(*c)));
         for c in cells {
-            let Some(to) = c.offset(dr, dc) else { continue };
+            let (Some(dst_row), Some(to_col)) = (packed_row(c.row), c.offset(0, dc)) else { continue };
+            let to = CellRef::new(dst_row, to_col.col);
             let style = src.cell(c).map(|x| x.style).unwrap_or_default();
             dst.set_cell(to, Cell { value: src.value(c), formula: None, style });
             if let Some(runs) = src.rich_texts.get(&c) {
@@ -1066,12 +1142,21 @@ fn slide_together(wb: &cella_model::Workbook, sheet: usize, areas: &[RangeRef]) 
             }
         }
         for (c, comment) in src.comments.iter().filter(|(c, _)| a.contains(**c)) {
-            if let Some(to) = c.offset(dr, dc) {
+            if let (Some(dst_row), Some(to_col)) = (packed_row(c.row), c.offset(0, dc)) {
+                let to = CellRef::new(dst_row, to_col.col);
                 dst.comments.insert(to, comment.clone());
             }
         }
         for m in src.merges.iter().filter(|m| a.contains_range(m)) {
-            if let (Some(s), Some(e)) = (m.start.offset(dr, dc), m.end.offset(dr, dc)) {
+            // A merge packed over filter-hidden rows shrinks to its visible rows.
+            let start_idx = vis.partition_point(|&r| r < m.start.row);
+            let end_past = vis.partition_point(|&r| r <= m.end.row);
+            if start_idx < vis.len()
+                && end_past > start_idx
+                && let (Some(cs), Some(ce)) = (m.start.offset(0, dc), m.end.offset(0, dc))
+            {
+                let s = CellRef::new(area_row0.saturating_add(start_idx as u32), cs.col);
+                let e = CellRef::new(area_row0.saturating_add((end_past - 1) as u32), ce.col);
                 dst.merges.push(RangeRef::new(s, e));
             }
         }
@@ -1082,10 +1167,12 @@ fn slide_together(wb: &cella_model::Workbook, sheet: usize, areas: &[RangeRef]) 
             }
         } else {
             for (r, info) in src.rows.range(a.start.row..=a.end.row) {
-                dst.rows.insert(next.saturating_add(r.saturating_sub(a.start.row)), *info);
+                if let Some(dst_row) = packed_row(r) {
+                    dst.rows.insert(dst_row, *info);
+                }
             }
         }
-        next = next.saturating_add(if across { a.width() } else { a.height() });
+        next = next.saturating_add(if across { a.width() } else { vis.len() as u32 });
     }
     Some((out, block))
 }
@@ -1139,10 +1226,15 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
     // The HTML flavour, when the host passed it: the number behind each cell's shown text. Read
     // only as far as the text's own shape, so spans in the markup can't expand without bound.
     let html = str_param(p, "html").map(|html| crate::clip_html::table_cells(html, h, w)).unwrap_or_default();
+    // The text rows land on successive destination rows no filter hides (a hand-hidden
+    // row counts like a visible one): the i-th text row goes to the i-th visible row.
+    let dest_rows = dest_visible_rows(s.doc()?.wb.sheet(sheet), at.row, u32::try_from(h).unwrap_or(u32::MAX));
     edit(s, |cx| {
         for (ri, row) in rows.iter().enumerate() {
+            let Some(&dest_row) = dest_rows.get(ri) else { continue };
             for (ci, v) in row.iter().enumerate() {
-                let Some(c) = at.offset(ri as i64, ci as i64) else { continue };
+                let Some(col_ref) = at.offset(0, ci as i64) else { continue };
+                let c = CellRef::new(dest_row, col_ref.col);
                 let mut cell = input_to_cell(v, sheet, c, &mut cx.wb, &mut shapes).unwrap_or_else(|_| Some(Cell::value(Value::text(v.as_str()))));
                 if let Some(cl) = cell.as_mut() {
                     numeric_from_html(cl, v, html.get(ri).and_then(|r| r.get(ci)), &mut cx.wb);
@@ -1158,7 +1250,8 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
             }
         }
         if h > 0 && w > 0 {
-            let end = at.offset_clamped(h as i64 - 1, w as i64 - 1);
+            let end_row = dest_rows.last().copied().unwrap_or(at.row);
+            let end = CellRef::new(end_row, at.offset_clamped(0, w as i64 - 1).col);
             *cx.sel = crate::Selection { active: at, anchor: at, ranges: vec![RangeRef::new(at, end)] };
         }
         Ok(())
@@ -1281,7 +1374,18 @@ fn range_move(s: &mut Session, p: &Json) -> Result<Json> {
         let now = |at: Option<std::time::Instant>| at.map(|t| t.elapsed().as_secs_f64());
         let t_copy = now(started).unwrap_or_default();
         let src = s.clipboard.as_ref().map(|c| c.range).unwrap_or_default();
-        let dest = to.offset(i64::from(src.height()) - 1, i64::from(src.width()) - 1).map(|end| RangeRef::new(to, end));
+        // A filtered source moves packed, so the footprint is as tall as its packed rows;
+        // at a filtered destination it stretches over the rows the paste skips, and the
+        // overwrite check covers that whole mapped footprint.
+        let packed_h =
+            s.clipboard.as_ref().map_or(src.height(), |c| if c.packed_rows.is_empty() { src.height() } else { c.packed_rows.len() as u32 });
+        let dest = to.offset(0, i64::from(src.width()) - 1).and_then(|end_col| {
+            let rows = dest_visible_rows(s.doc().ok()?.wb.sheet(sheet), to.row, packed_h);
+            match (rows.first(), rows.last()) {
+                (Some(f), Some(l)) => Some(RangeRef::new(CellRef::new(*f, to.col), CellRef::new(*l, end_col.col))),
+                _ => None,
+            }
+        });
         if bool_param(p, "overwrite") != Some(true)
             && let Some(dest) = dest
             && let Some(sh) = s.doc()?.wb.sheet(sheet)
@@ -1339,16 +1443,34 @@ fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
     let sel = s.doc()?.selection.current();
     let at = cell_param_on(s, p, "at", dest_sheet)?.unwrap_or(sel.start);
     let src = clip.range;
-    let (h, w) = if transpose { (src.width(), src.height()) } else { (src.height(), src.width()) };
+    // The source rows this paste reads, packed: only the rows no filter hid at copy time
+    // (a hand-hidden row was packed like a visible one). `src_h` replaces the range
+    // height everywhere below — tiling, offsets, the read loop.
+    let src_rows = clipboard_src_rows(&clip);
+    let src_h = src_rows.len() as u32;
+    let (h, w) = if transpose { (src.width(), src_h) } else { (src_h, src.width()) };
+    if h == 0 || w == 0 {
+        return Err(EngineError::Other("The copied area is empty.".into()));
+    }
     // Tile the copy over a larger destination that is a multiple of its size.
-    let tile = sel.height() % h == 0
-        && sel.width() % w == 0
-        && !sel.is_single()
+    // At a filtered destination the multiple is counted in visible rows: the selection's
+    // visible height (hand-hidden rows count) tile by tile.
+    let tile_basic = !sel.is_single()
         && cell_param_on(s, p, "at", dest_sheet)?.is_none()
         && !sel.is_full_cols()
         && !sel.is_full_rows()
-        && sel.count() <= 4_000_000;
-    let (tiles_r, tiles_c) = if tile { (sel.height() / h, sel.width() / w) } else { (1, 1) };
+        && sel.count() <= 4_000_000
+        && sel.width() % w == 0;
+    let visible_sel_h: u64 = if tile_basic {
+        match s.doc()?.wb.sheet(dest_sheet) {
+            Some(sh) => visible_ranges(sh, &[sel]).iter().map(|r| u64::from(r.height())).sum(),
+            None => u64::from(sel.height()),
+        }
+    } else {
+        0
+    };
+    let tile = tile_basic && visible_sel_h > 0 && visible_sel_h.is_multiple_of(u64::from(h));
+    let (tiles_r, tiles_c) = if tile { ((visible_sel_h / u64::from(h)) as u32, sel.width() / w) } else { (1, 1) };
     let same_doc = s.doc()?.uid == clip.doc_uid;
     let cut_move = clip.cut && same_doc && what == What::All;
     let src_wb = clip.wb.clone();
@@ -1357,6 +1479,72 @@ fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
     // A sheet with no spill has no cell whose displayed value could differ from the value the cell
     // stores, so a paste need not read the same band twice for every cell.
     let src_has_spills = !src_sheet.spill_ranges.is_empty();
+    // Destination rows, in order: every pasted row lands on the next row no filter hides,
+    // across tiles as one sequence, so a filtered destination row is never written and
+    // never consumes a source row. Hand-hidden destination rows are written like visible
+    // ones.
+    let total_dest_rows = tiles_r.saturating_mul(h);
+    let dest_rows = dest_visible_rows(s.doc()?.wb.sheet(dest_sheet), at.row, total_dest_rows);
+    let dest_has_gaps = dest_rows.iter().enumerate().any(|(i, row)| u64::from(*row) != u64::from(at.row) + i as u64);
+    let source_packed = src_h != src.height();
+    // References to a moved block are rewritten by rectangle below. That rewrite cannot
+    // express a block scattered over filter-hidden destination rows (or transposed out of
+    // packed rows), so when the workbook holds formulas (or names) that rewrite would
+    // have to touch, refuse out loud instead of pointing them at the wrong cells.
+    let rewrite_risk = s.doc()?.wb.sheets.iter().any(|sh| sh.cells.has_formulas()) || !s.doc()?.wb.names.is_empty();
+    if cut_move && rewrite_risk && dest_has_gaps {
+        return Err(EngineError::Other(
+            "This cut would land on rows hidden by a filter, and the workbook's formulas would follow it to the wrong place; nothing was moved."
+                .into(),
+        ));
+    }
+    if cut_move && rewrite_risk && transpose && (source_packed || dest_has_gaps) {
+        return Err(EngineError::Other(
+            "This cut would be pasted transposed over rows hidden by a filter, and the workbook's formulas would follow it to the wrong place; nothing was moved."
+                .into(),
+        ));
+    }
+    if cut_move && dest_rows.len() < total_dest_rows as usize {
+        return Err(EngineError::Other("The cut area doesn't fit at this position; nothing was moved.".into()));
+    }
+    // The reference rewrite below moves one visible band at a time; a destination
+    // overlapping the source would let a later band's rewrite re-read cells an earlier
+    // band already rewrote. Refuse that overlap out loud when formulas are at stake.
+    if cut_move
+        && rewrite_risk
+        && source_packed
+        && !transpose
+        && let (Some(first), Some(last)) = (dest_rows.first(), dest_rows.last())
+    {
+        let end_col = at.col.saturating_add(tiles_c.saturating_mul(w).saturating_sub(1));
+        let footprint = RangeRef::new(CellRef::new(*first, at.col), CellRef::new(*last, end_col));
+        if footprint.intersects(&src) {
+            return Err(EngineError::Other(
+                "This cut overlaps its source over rows hidden by a filter, and the workbook's formulas would follow it to the wrong place; nothing was moved."
+                    .into(),
+            ));
+        }
+    }
+    // A cut reads the live source, so the rows it will take must still be the packed rows
+    // the clipboard was built from; if the filter (or the sheet) moved in between, taking
+    // the live bands against the snapshot's rows would drop cells silently — refuse.
+    if cut_move && let Some(sh) = s.doc()?.wb.sheet(clip.sheet) {
+        let live_rows: Vec<u32> = visible_ranges(sh, &[src]).iter().flat_map(|r| r.start.row..=r.end.row).collect();
+        if live_rows != src_rows {
+            return Err(EngineError::Other("The rows this cut would take have changed since the cut was made; nothing was moved.".into()));
+        }
+    }
+    // A merge wholly inside a cut range but crossing a filter-hidden row cannot be taken
+    // with the visible rows alone; refuse rather than strip it from the rows left behind.
+    if cut_move
+        && !transpose
+        && let Some(sh) = s.doc()?.wb.sheet(clip.sheet)
+    {
+        let vis = visible_ranges(sh, &[src]);
+        if sh.merges.iter().any(|m| src.contains_range(m) && !vis.iter().any(|r| r.contains_range(m))) {
+            return Err(EngineError::Other("A merged area in this cut crosses rows hidden by a filter; nothing was moved.".into()));
+        }
+    }
     if cut_move && at.offset((tiles_r * h).saturating_sub(1) as i64, (tiles_c * w).saturating_sub(1) as i64).is_none() {
         // Check the whole footprint before the source is emptied, so a move that overflows the grid loses nothing.
         return Err(EngineError::Other("The cut area doesn't fit at this position; nothing was moved.".into()));
@@ -1383,14 +1571,21 @@ fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         let mut moved_ext = std::collections::BTreeMap::new();
         if cut_move {
             // Remove the source first (contents and formats), and fix references to it.
+            // Only the packed rows are taken: the visible bands of the range. A row a
+            // filter hides keeps its cells, notes and links where they are.
+            let vis_ranges: Vec<RangeRef> = cx.wb.sheet(clip.sheet).map_or_else(|| vec![src], |sh| visible_ranges(sh, &[src]));
+            let in_vis = |c: CellRef| vis_ranges.iter().any(|r| r.contains(c));
             let source = cx.sheet_mut(clip.sheet)?;
-            moved_pictures = source.cell_pictures.iter().filter(|(c, _)| src.contains(**c)).map(|(c, p)| (*c, p.clone())).collect();
+            moved_pictures = source.cell_pictures.iter().filter(|(c, _)| in_vis(**c)).map(|(c, p)| (*c, p.clone())).collect();
             // Captured before `take_cells` drops the source entries: a move carries the
             // segments it took, from the same live sheet the cells themselves come from.
-            moved_rich = source.rich_texts.iter().filter(|(c, _)| src.contains(**c)).map(|(c, r)| (*c, r.clone())).collect();
-            moved_ext = source.external_caches.iter().filter(|(c, _)| src.contains(**c)).map(|(c, v)| (*c, v.clone())).collect();
+            moved_rich = source.rich_texts.iter().filter(|(c, _)| in_vis(**c)).map(|(c, r)| (*c, r.clone())).collect();
+            moved_ext = source.external_caches.iter().filter(|(c, _)| in_vis(**c)).map(|(c, v)| (*c, v.clone())).collect();
             let cut_started = probe.then(std::time::Instant::now);
-            let taken = source.take_cells(src);
+            let mut taken: Vec<(CellRef, Cell)> = Vec::new();
+            for band in &vis_ranges {
+                taken.extend(source.take_cells(*band));
+            }
             if let Some(started) = cut_started {
                 let ms = started.elapsed().as_secs_f64() * 1000.0;
                 eprintln!("cut: take {ms:.0} ms, {} cells", taken.len());
@@ -1399,9 +1594,9 @@ fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             // with the block: the destination is written from the clipboard snapshot taken
             // before the cut, so removing them here loses nothing and leaves the old place
             // clean instead of leaving one merged block and one note behind.
-            source.comments.retain(|c, _| !src.contains(*c));
-            source.hyperlinks.retain(|c, _| !src.contains(*c));
-            source.merges.retain(|m| !src.contains_range(m));
+            source.comments.retain(|c, _| !in_vis(*c));
+            source.hyperlinks.retain(|c, _| !in_vis(*c));
+            source.merges.retain(|m| !vis_ranges.iter().any(|r| r.contains_range(m)));
             for (c, _) in &taken {
                 cx.touch(clip.sheet, *c);
             }
@@ -1434,7 +1629,7 @@ fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             for tc in 0..tiles_c {
                 // The paste reads the source row by row, so the cursor starts over for each tile.
                 let mut cursor = 0usize;
-                for r in 0..src.height() {
+                for r in 0..src_h {
                     if let Some(prof) = profile.as_mut() {
                         prof.row_started();
                     }
@@ -1443,9 +1638,18 @@ fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                     // the build. Checked once a row: the row's own writes only land at the flush.
                     let dest_pictures = cx.wb.sheet(dest_sheet).is_some_and(|sh| !sh.cell_pictures.is_empty());
                     for c in 0..src.width() {
-                        let sc = CellRef::new(src.start.row + r, src.start.col + c);
+                        let src_row = src_rows.get(r as usize).copied().unwrap_or(src.start.row.saturating_add(r));
+                        let sc = CellRef::new(src_row, src.start.col + c);
                         let (dr, dc) = if transpose { (c, r) } else { (r, c) };
-                        let Some(dest) = at.offset((tr * h + dr) as i64, (tc * w + dc) as i64) else { continue };
+                        // The destination row is the next visible one in the mapped
+                        // sequence (across tiles); the column stays physical.
+                        let pos_row = tr.saturating_mul(h).saturating_add(dr);
+                        let (Some(&dest_row), Some(col_ref)) =
+                            (dest_rows.get(pos_row as usize), at.offset(0, i64::from(tc.saturating_mul(w).saturating_add(dc))))
+                        else {
+                            continue;
+                        };
+                        let dest = CellRef::new(dest_row, col_ref.col);
                         let src_cell = if cut_move {
                             while moved_cells.get(cursor).is_some_and(|(at, _)| *at < sc) {
                                 cursor += 1;
@@ -1728,7 +1932,7 @@ fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                     // pass, where a cell at a time inserts into the middle of the band's stripes and
                     // shifts the rows after it.
                     if batch && !buf.is_empty() {
-                        let row = at.row + (tr * h) + r;
+                        let row = dest_rows.get(tr.saturating_mul(h).saturating_add(r) as usize).copied().unwrap_or(at.row);
                         let sh = cx.sheet_mut(dest_sheet)?;
                         if !sh.cell_pictures.is_empty() {
                             for (col, _) in &buf {
@@ -1745,17 +1949,27 @@ fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         if let Some(prof) = profile {
-            let rows = (tiles_r as usize).saturating_mul(tiles_c as usize).saturating_mul(src.height() as usize);
+            let rows = (tiles_r as usize).saturating_mul(tiles_c as usize).saturating_mul(src_h as usize);
             prof.print(rows, rows.saturating_mul(src.width() as usize));
         }
         // Merged areas inside the copied block travel with it.
         if matches!(what, What::All | What::Formats) && !transpose {
             let merges: Vec<RangeRef> = src_sheet.merges.iter().filter(|m| src.contains_range(m)).copied().collect();
             for m in merges {
-                let dr = at.row as i64 - src.start.row as i64;
-                let dc = at.col as i64 - src.start.col as i64;
-                if let (Some(a), Some(b)) = (m.start.offset(dr, dc), m.end.offset(dr, dc)) {
-                    let nm = RangeRef::new(a, b);
+                // Map the merge's rows through the packed source rows to the mapped
+                // destination rows: a merge over filter-hidden source rows shrinks to
+                // its visible rows, and over a filtered destination it lands on the
+                // visible rows its cells landed on.
+                let start_idx = src_rows.partition_point(|&row| row < m.start.row);
+                let end_past = src_rows.partition_point(|&row| row <= m.end.row);
+                if start_idx < src_rows.len() && end_past > start_idx {
+                    let (Some(&ds), Some(&de)) = (dest_rows.get(start_idx), dest_rows.get(end_past - 1)) else { continue };
+                    let (Some(cs), Some(ce)) =
+                        (at.offset(0, i64::from(m.start.col - src.start.col)), at.offset(0, i64::from(m.end.col - src.start.col)))
+                    else {
+                        continue;
+                    };
+                    let nm = RangeRef::new(CellRef::new(ds, cs.col), CellRef::new(de, ce.col));
                     let sh = cx.sheet_mut(dest_sheet)?;
                     sh.merges.retain(|x| !x.intersects(&nm));
                     sh.merges.push(nm);
@@ -1765,18 +1979,40 @@ fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         if cut_move {
             // References elsewhere to the moved block now point to its new place.
             let dest_name = cx.wb.sheet(dest_sheet).map(|s| s.name.clone()).unwrap_or_default();
-            let e = if dest_sheet == clip.sheet {
-                cella_formula::adjust::Edit::Move { from: src, to_row: at.row, to_col: at.col }
-            } else {
-                cella_formula::adjust::Edit::MoveToSheet { from: src, to_sheet: dest_name, to_row: at.row, to_col: at.col }
-            };
-            rewrite_all_formulas(&mut cx.wb, &src_sheet_name, &e);
+            // With nothing to rewrite (no formula anywhere and no defined name) the
+            // rectangle rewrite would be a no-op walk; skip it. Otherwise an un-packed
+            // source moves as one rectangle, as before, and a packed source moves one
+            // visible band at a time, each band to the destination rows its cells
+            // landed on (the pre-flight above refused the cases this cannot express:
+            // a gapped destination, a transpose, or an overlap with the source).
+            let rewrite_risk = cx.wb.sheets.iter().any(|s| s.cells.has_formulas()) || !cx.wb.names.is_empty();
+            if rewrite_risk && (transpose || !source_packed) {
+                let e = if dest_sheet == clip.sheet {
+                    cella_formula::adjust::Edit::Move { from: src, to_row: at.row, to_col: at.col }
+                } else {
+                    cella_formula::adjust::Edit::MoveToSheet { from: src, to_sheet: dest_name, to_row: at.row, to_col: at.col }
+                };
+                rewrite_all_formulas(&mut cx.wb, &src_sheet_name, &e);
+            } else if rewrite_risk {
+                let vis_ranges: Vec<RangeRef> = cx.wb.sheet(clip.sheet).map_or_else(|| vec![src], |sh| visible_ranges(sh, &[src]));
+                for band in vis_ranges {
+                    let idx = src_rows.partition_point(|&row| row < band.start.row);
+                    let Some(&to_row) = dest_rows.get(idx) else { continue };
+                    let e = if dest_sheet == clip.sheet {
+                        cella_formula::adjust::Edit::Move { from: band, to_row, to_col: at.col }
+                    } else {
+                        cella_formula::adjust::Edit::MoveToSheet { from: band, to_sheet: dest_name.clone(), to_row, to_col: at.col }
+                    };
+                    rewrite_all_formulas(&mut cx.wb, &src_sheet_name, &e);
+                }
+            }
             // A workbook that holds no formula has nothing to re-evaluate and no spill to lay out
             // again, and the changed list was skipped above (a move says so in one flag instead):
             // asking for a full recalculation would rebuild an empty graph over eight million cells.
             cx.structural = cx.wb.sheets.iter().any(|s| s.cells.has_formulas());
         }
-        let end = at.offset_clamped((tiles_r * h) as i64 - 1, (tiles_c * w) as i64 - 1);
+        let end_row = dest_rows.last().copied().unwrap_or(at.row);
+        let end = CellRef::new(end_row, at.offset_clamped(0, i64::from(tiles_c.saturating_mul(w)) - 1).col);
         *cx.sel = crate::Selection { active: at, anchor: at, ranges: vec![RangeRef::new(at, end)] };
         Ok(())
     })?;
@@ -2122,9 +2358,67 @@ fn cell_before_inserts(c: CellRef, at: &[u32]) -> CellRef {
 
 // ---------------------------------------------------------------- clear
 
+/// The parts of `ranges` that no filter hides, as sub-rectangles in the original columns.
+///
+/// A clear over a filtered range touches visible cells only (Excel/WPS), the same rule as a
+/// vertical fill (`fill.rs`): a row hidden by a filter keeps its contents, formats, comments
+/// and merges, while a row hidden by hand is cleared like a visible row — so the test is
+/// `is_row_filtered`, never plain hidden. Only rows inside a filter body can be filter-hidden,
+/// so the scan stays inside `filter_row_ranges` instead of walking a whole-column selection.
+pub(super) fn visible_ranges(sh: &Sheet, ranges: &[RangeRef]) -> Vec<RangeRef> {
+    let bodies = sh.filter_row_ranges();
+    if bodies.is_empty() {
+        return ranges.to_vec();
+    }
+    let mut out: Vec<RangeRef> = Vec::new();
+    for r in ranges {
+        let mut hidden: Vec<u32> = Vec::new();
+        for &(a, b) in &bodies {
+            let (lo, hi) = (a.max(r.start.row), b.min(r.end.row));
+            if lo > hi {
+                continue;
+            }
+            for row in lo..=hi {
+                if sh.is_row_filtered(row) {
+                    hidden.push(row);
+                }
+            }
+        }
+        if hidden.is_empty() {
+            out.push(*r);
+            continue;
+        }
+        // The sheet AutoFilter and a table filter can cover the same rows.
+        hidden.sort_unstable();
+        hidden.dedup();
+        let mut cur = r.start.row;
+        for f in hidden {
+            if f > cur {
+                out.push(RangeRef::new(CellRef::new(cur, r.start.col), CellRef::new(f - 1, r.end.col)));
+            }
+            cur = f.saturating_add(1);
+            if cur > r.end.row {
+                break;
+            }
+        }
+        if cur <= r.end.row {
+            out.push(RangeRef::new(CellRef::new(cur, r.start.col), r.end));
+        }
+    }
+    out
+}
+
 fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let ranges = target_ranges(s, p)?;
+    // Rows a filter hides are not part of the clear at all: every pass below (style bands,
+    // comments/hyperlinks/merges, the whole-area fast paths and the per-cell scan) then runs
+    // on visible sub-rectangles only, so nothing downstream needs to re-check. Undo/redo
+    // restore the pre-clear workbook, so they need no separate handling.
+    let ranges = match s.doc() {
+        Ok(d) => d.wb.sheet(sheet).map_or_else(|| ranges.clone(), |sh| visible_ranges(sh, &ranges)),
+        Err(_) => ranges.clone(),
+    };
     // Delete on checkboxes works in two passes (as in Excel): checked boxes are unchecked first,
     // and only when every box in the selection is unchecked are the boxes removed. A workbook
     // with no checkbox style anywhere has no box to find, and this scan is every stored cell of
