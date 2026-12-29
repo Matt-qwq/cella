@@ -27,6 +27,12 @@
 //! (the range's last row), so typing there overwrites a totals cell and never
 //! expands, and typing below the totals row is not next to the data area either;
 //! `typing_below_totals_…` pins that refusal on purpose.
+//!
+//! Typing into the empty column directly right of a table grows it by that column in
+//! the same edit — the typed header text names it when the header row itself was
+//! typed, otherwise the shared header rule generates `ColumnN`, written back into
+//! the header cell. The totals row, a non-text header typing, and a strip that
+//! already holds values beside the table are the pinned refusals.
 
 use cella_engine::Session;
 use cella_engine::core::{CellRef, Value};
@@ -180,6 +186,122 @@ fn typing_around_a_totals_row_does_not_expand_the_table() {
     num(&s, "C5", 60.0);
     num(&s, "B5", 10.0);
     num(&s, "E1", 60.0);
+    assert_control(&s, "G1", "G2");
+}
+
+// ------------------------------------------------------------------ typing right of the table expands
+
+#[test]
+fn typing_the_header_right_of_a_table_adds_that_column() {
+    // The right-edge analogue of typing below the tail: typing a header name into the
+    // empty column directly right of the header row claims that column for the table
+    // in the same edit, under the typed name, so the values typed under it afterwards
+    // are table data a structured reference can sum by name.
+    let mut s = fixture(false);
+    run(&mut s, "cell.set", json!({"cell": "D1", "input": "Region"}));
+
+    assert_eq!(table_range(&s), "A1:D4", "the typed header claims the column right of the table");
+    assert_eq!(column_names(&s), ["Item", "Qty", "Amount", "Region"]);
+    assert_eq!(value(&s, "D1"), Value::text("Region"));
+
+    run(&mut s, "cell.set", json!({"cell": "D2", "input": "7"}));
+    run(&mut s, "cell.set", json!({"cell": "H1", "input": "=SUM(Sales[Region])"}));
+    num(&s, "D2", 7.0);
+    num(&s, "H1", 7.0);
+    assert_control(&s, "G1", "G2");
+}
+
+#[test]
+fn typing_a_data_value_right_of_a_table_adds_a_generated_column_and_undoes_in_one_step() {
+    // Typing a data value straight into the column right of the table (no header typed
+    // first) also expands it, as in Excel: the new column takes the generated name the
+    // shared header rule gives a blank header at that position (Column4 here), written
+    // back into the header cell, and one undo step takes back the range, the column,
+    // the generated header and the typed value together.
+    let mut s = fixture(false);
+    run(&mut s, "cell.set", json!({"cell": "D2", "input": "7"}));
+
+    assert_eq!(table_range(&s), "A1:D4");
+    assert_eq!(column_names(&s), ["Item", "Qty", "Amount", "Column4"]);
+    assert_eq!(value(&s, "D1"), Value::text("Column4"), "the generated name is written into the header cell");
+    num(&s, "D2", 7.0);
+    run(&mut s, "cell.set", json!({"cell": "H1", "input": "=SUM(Sales[Column4])"}));
+    num(&s, "H1", 7.0);
+
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(table_range(&s), "A1:C4", "one undo step for the expansion itself");
+    assert_eq!(column_names(&s), ["Item", "Qty", "Amount"]);
+    assert_eq!(value(&s, "D1"), Value::Empty, "the generated header goes with it");
+    assert_eq!(value(&s, "D2"), Value::Empty, "…and the typed value");
+    num(&s, "E1", 60.0);
+    assert_control(&s, "G1", "G2");
+}
+
+#[test]
+fn typing_a_duplicate_header_right_of_a_table_takes_the_suffix() {
+    // A typed header that repeats a column name takes the shared rule's suffix (Qty2),
+    // and the header cell is renamed to match, so names stay unique and the cell and
+    // the column never disagree.
+    let mut s = fixture(false);
+    run(&mut s, "cell.set", json!({"cell": "D1", "input": "Qty"}));
+
+    assert_eq!(table_range(&s), "A1:D4");
+    assert_eq!(column_names(&s), ["Item", "Qty", "Amount", "Qty2"]);
+    assert_eq!(value(&s, "D1"), Value::text("Qty2"));
+    assert_control(&s, "G1", "G2");
+}
+
+#[test]
+fn typing_right_of_a_totals_table_adds_the_column_and_leaves_the_totals_alone() {
+    // A data-row value right of a totals table still expands it (unlike typing below,
+    // where the totals row blocks the geometry): the new column carries no totals
+    // function, its totals-row cell stays empty, and the existing SUBTOTALs keep
+    // their values because their columns did not move.
+    let mut s = fixture(true);
+    run(&mut s, "cell.set", json!({"cell": "D2", "input": "7"}));
+
+    assert_eq!(table_range(&s), "A1:D5");
+    assert_eq!(column_names(&s), ["Item", "Qty", "Amount", "Column4"]);
+    assert_eq!(value(&s, "D1"), Value::text("Column4"));
+    assert_eq!(value(&s, "D5"), Value::Empty, "the new column claims no totals formula");
+    num(&s, "B5", 10.0);
+    num(&s, "C5", 60.0);
+    num(&s, "E1", 60.0);
+    assert_control(&s, "G1", "G2");
+}
+
+#[test]
+fn typing_right_of_a_table_claims_no_column_it_cannot_take_wholly() {
+    // Refusals, each pinned: a number typed into the header-row slot cannot name a
+    // column, so nothing expands and the number sits outside the table; a column whose
+    // strip already holds values beside the table is not claimed around them; and the
+    // slot right of the totals row is a totals-row cell, not a new data column.
+    let mut s = fixture(false);
+    run(&mut s, "cell.set", json!({"cell": "D1", "input": "5"}));
+    assert_eq!(table_range(&s), "A1:C4", "a numeric header typing expands nothing");
+    assert_eq!(column_names(&s), ["Item", "Qty", "Amount"]);
+    num(&s, "D1", 5.0);
+    assert_control(&s, "G1", "G2");
+
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [["Item", "Qty", "Amount", ""], ["a", 2, 10, 5], ["b", 3, 20, ""], ["c", 5, 30, ""]]}),
+    )
+    .expect("fixture values");
+    s.execute("insert.table", json!({"range": "A1:C4", "header": true, "name": "Sales"})).expect("insert table");
+    run(&mut s, "cell.set", json!({"cell": "D3", "input": "7"}));
+    assert_eq!(table_range(&s), "A1:C4", "D2 already holds a value beside the table, so the column is not claimed");
+    num(&s, "D3", 7.0);
+    num(&s, "D2", 5.0);
+
+    let mut s = fixture(true);
+    run(&mut s, "cell.set", json!({"cell": "D5", "input": "99"}));
+    assert_eq!(table_range(&s), "A1:C5", "right of the totals row is not a data column");
+    num(&s, "D5", 99.0);
+    num(&s, "C5", 60.0);
     assert_control(&s, "G1", "G2");
 }
 

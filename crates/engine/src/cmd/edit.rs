@@ -379,10 +379,24 @@ fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
         // Only a table without a totals row expands here (its SUBTOTAL-free data range
         // ends at `range.end`, so the typed row is exactly the next data row); a totals
         // table never expands by typing, and its totals formulas are left untouched.
-        // The right-edge analogue (typing into the empty column directly right) is not
-        // done: it is not symmetric, because a new column also needs a `TableColumn`
-        // with a generated or typed header name, not just a wider range.
+        // The right-edge analogue grows the table by the empty column directly right
+        // when the typed cell lies within the table's rows, in the same edit. It is not
+        // row expansion's mirror image, because a new column also needs a `TableColumn`
+        // and, for a header-row table, a header cell: the name comes from the shared
+        // header rule (`tables::header_names`) over the existing names plus the typed
+        // text when the header row itself was typed, else a generated `ColumnN`; the
+        // structural edit then lets the header reconciler write that name back into
+        // the header cell and rename a duplicate the typed way. The refusals are pinned
+        // where they are checked below: a totals-row slot is not a data column, a
+        // non-text typing in the header row cannot name a column, and a column strip
+        // that already holds values (or a merged slave) beside the table is never
+        // claimed around them.
         let nonblank = cell.as_ref().is_some_and(|c| !c.value.is_empty() || c.formula.is_some());
+        // The typed constant text, when the typing is one: the only thing that can name
+        // a new column from the header row. A number, bool or formula typed there
+        // expands nothing (its text rendering must not silently become a header).
+        let typed_text = cell.as_ref().filter(|c| c.formula.is_none()).and_then(|c| c.value.as_text().map(|t| t.to_string()));
+        let header_text_ok = typed_text.is_some();
         let grow_row = if nonblank {
             cx.wb.sheet(sheet).and_then(|sh| {
                 if at.row >= MAX_ROWS || sh.cell(at).is_some_and(|x| !x.value.is_empty() || x.formula.is_some()) {
@@ -400,6 +414,29 @@ fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
         } else {
             None
         };
+        let grow_col = if nonblank {
+            cx.wb.sheet(sheet).and_then(|sh| {
+                if sh.cell(at).is_some_and(|x| !x.value.is_empty() || x.formula.is_some()) {
+                    return None;
+                }
+                sh.tables.iter().position(|t| {
+                    at.col == t.range.end.col.saturating_add(1)
+                        && (t.range.start.row..=t.range.end.row).contains(&at.row)
+                        && !(t.totals_row && at.row == t.range.end.row)
+                        && !(t.header_row && at.row == t.range.start.row && !header_text_ok)
+                        && !sh.tables.iter().any(|o| {
+                            o.range.intersects(&RangeRef::new(CellRef::new(t.range.start.row, at.col), CellRef::new(t.range.end.row, at.col)))
+                        })
+                        && (t.range.start.row..=t.range.end.row).all(|r| {
+                            let c = CellRef::new(r, at.col);
+                            c == at
+                                || (sh.cell(c).is_none_or(|x| x.value.is_empty() && x.formula.is_none()) && !hits_merged_slave(sh, RangeRef::cell(c)))
+                        })
+                })
+            })
+        } else {
+            None
+        };
         if let Some(ti) = grow_row {
             let sh = cx.sheet_mut(sheet)?;
             // A sheet AutoFilter standing exactly over this table's filter range grows
@@ -410,6 +447,40 @@ fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
             }
             if af_grows && let Some(af) = sh.autofilter.as_mut() {
                 af.range.end.row = at.row;
+            }
+            cx.structural = true;
+        }
+        if let Some(ti) = grow_col {
+            let sh = cx.sheet_mut(sheet)?;
+            // A sheet AutoFilter standing exactly over this table's filter range grows
+            // with it, as below. The name is minted before the range widens, by the
+            // shared header rule over the existing names plus the typed header text
+            // (when the header row itself was typed); the structural flag then runs
+            // the header reconciler, which writes the same name into the header cell.
+            let af_grows = sh.autofilter.as_ref().is_some_and(|af| sh.tables.get(ti).is_some_and(|t| af.range == t.filter_range()));
+            let new_name = sh
+                .tables
+                .get(ti)
+                .map(|t| {
+                    let candidate = if t.header_row && at.row == t.range.start.row { typed_text.clone() } else { None };
+                    let mut texts: Vec<Option<String>> = t.columns.iter().map(|c| Some(c.name.clone())).collect();
+                    texts.push(candidate);
+                    crate::tables::header_names(&texts).last().cloned().unwrap_or_default()
+                })
+                .unwrap_or_default();
+            if let Some(t) = sh.tables.get_mut(ti) {
+                t.range.end.col = at.col;
+                t.columns.push(cella_model::TableColumn {
+                    name: new_name,
+                    totals: Default::default(),
+                    totals_label: None,
+                    formula: None,
+                    unique_name: None,
+                    xml: None,
+                });
+            }
+            if af_grows && let Some(af) = sh.autofilter.as_mut() {
+                af.range.end.col = at.col;
             }
             cx.structural = true;
         }
