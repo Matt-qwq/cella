@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use cella_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef};
 use cella_formula::adjust::{Axis, Edit};
-use cella_model::{Anchor, AnchorMode, Formula, Sheet, Visibility};
+use cella_model::{Anchor, AnchorMode, CfRule, Formula, Sheet, Visibility};
 use serde_json::{Value as Json, json};
 
 use super::*;
@@ -169,8 +169,19 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
         }
     }
     sh.merges = sh.merges.iter().filter_map(|m| map_range(*m)).filter(|m| !m.is_single()).collect();
+    // Rule formulas are written for the first cell of their sqref (conditional formats are
+    // evaluated from there, validations likewise), so they move with that anchor while the
+    // sqref itself moves: a relative part by the anchor's movement, an absolute part by the
+    // edit itself. See `adjust_rule_text`.
+    let host = sh.name.clone();
     for cf in sh.cond_formats.iter_mut() {
+        let old_start = cf.ranges.first().map(|r| r.start);
         cf.ranges = cf.ranges.iter().filter_map(|r| map_range(*r)).collect();
+        let new_start = cf.ranges.first().map(|r| r.start);
+        if let (Some(old), Some(new)) = (old_start, new_start) {
+            let delta = anchor_delta(old, new, axis);
+            adjust_cf_formula(&mut cf.rule, &host, &e, axis, delta);
+        }
     }
     for er in sh.edit_ranges.iter_mut() {
         er.ranges = er.ranges.iter().filter_map(|r| map_range(*r)).collect();
@@ -178,7 +189,13 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
     sh.edit_ranges.retain(|er| !er.ranges.is_empty());
     sh.cond_formats.retain(|cf| !cf.ranges.is_empty());
     for dv in sh.validations.iter_mut() {
+        let old_start = dv.ranges.first().map(|r| r.start);
         dv.ranges = dv.ranges.iter().filter_map(|r| map_range(*r)).collect();
+        let new_start = dv.ranges.first().map(|r| r.start);
+        if let (Some(old), Some(new)) = (old_start, new_start) {
+            let delta = anchor_delta(old, new, axis);
+            adjust_dv_formula(dv, &host, &e, axis, delta);
+        }
     }
     sh.validations.retain(|dv| !dv.ranges.is_empty());
     for t in sh.tables.iter_mut() {
@@ -249,6 +266,172 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
     // hand-hidden row — not what the model holds, so the file would not reopen identical.
     let ranges = sh.filter_row_ranges();
     sh.filter_hidden.retain(|row| ranges.iter().any(|(a, b)| row >= *a && row <= *b));
+}
+
+/// How far a rule's anchor (the first cell of its sqref) moved on `axis`.
+fn anchor_delta(old: CellRef, new: CellRef, axis: Axis) -> i64 {
+    match axis {
+        Axis::Rows => i64::from(new.row) - i64::from(old.row),
+        Axis::Cols => i64::from(new.col) - i64::from(old.col),
+    }
+}
+
+/// The formula-bearing fields of a conditional-format rule, rewritten for `e` (see
+/// [`adjust_rule_text`]): the expression formula and the CellIs thresholds, which are
+/// likewise written for the sqref's first cell.
+fn adjust_cf_formula(rule: &mut CfRule, host: &str, e: &Edit, axis: Axis, delta: i64) {
+    match rule {
+        CfRule::Expression { formula, .. } => {
+            let fixed = adjust_rule_text(formula, host, e, axis, delta);
+            *formula = fixed;
+        }
+        CfRule::CellIs { a, b, .. } => {
+            let fixed = adjust_rule_text(a, host, e, axis, delta);
+            *a = fixed;
+            let fixed_b = b.as_deref().map(|v| adjust_rule_text(v, host, e, axis, delta));
+            *b = fixed_b;
+        }
+        _ => {}
+    }
+}
+
+/// A validation's `f1`/`f2`, rewritten for `e` (see [`adjust_rule_text`]): a custom formula,
+/// a list source range or a bound that names cells, written for the sqref's first cell.
+/// Constants and literal lists are left exactly as they are by `adjust_rule_text`.
+fn adjust_dv_formula(dv: &mut cella_model::Validation, host: &str, e: &Edit, axis: Axis, delta: i64) {
+    let fixed = adjust_rule_text(&dv.f1, host, e, axis, delta);
+    dv.f1 = fixed;
+    let fixed_f2 = dv.f2.as_deref().map(|v| adjust_rule_text(v, host, e, axis, delta));
+    dv.f2 = fixed_f2;
+}
+
+/// Rewrites one rule formula for a structural edit `e` on sheet `host`, whose sqref anchor
+/// moved by `delta` on `axis`. A rule formula is written for its anchor cell: at every other
+/// cell of the sqref its relative parts shift by that cell's offset from the anchor, so a
+/// relative part moves by the anchor's movement and an absolute part by the edit itself (the
+/// movement [`cella_formula::adjust::adjust`] gives a cell formula) — deleting the anchor's
+/// own line therefore re-bases the relative parts on the line that takes its place instead of
+/// turning them `#REF!`, while an absolute part on a deleted line still goes `#REF!` with the
+/// cell. Text that does not parse, and formulas the edit leaves alone (constants, literal
+/// lists), keep their exact text.
+fn adjust_rule_text(text: &str, host: &str, e: &Edit, axis: Axis, delta: i64) -> String {
+    let (prefix, body) = match text.strip_prefix('=') {
+        Some(rest) => ("=", rest),
+        None => ("", text),
+    };
+    let Ok(expr) = cella_formula::parse(body) else {
+        return text.to_string();
+    };
+    let before = cella_formula::print(&expr);
+    let adjusted = expr.map(&mut |x| match x {
+        cella_formula::Expr::Ref(r) if rule_ref_on_sheet(&r, host) => match adjust_rule_ref(&r, host, e, axis, delta) {
+            Some(kind) => cella_formula::Expr::Ref(cella_formula::Reference { sheet: r.sheet, kind }),
+            None => cella_formula::Expr::Error(cella_core::CellError::Ref),
+        },
+        other => other,
+    });
+    let after = cella_formula::print(&adjusted);
+    if after == before { text.to_string() } else { format!("{prefix}{after}") }
+}
+
+/// Whether `r`, in a formula living on sheet `host`, points into `host` itself.
+fn rule_ref_on_sheet(r: &cella_formula::Reference, host: &str) -> bool {
+    match &r.sheet {
+        cella_formula::SheetSel::Current => true,
+        cella_formula::SheetSel::Named(name) => name.eq_ignore_ascii_case(host),
+        _ => false,
+    }
+}
+
+/// One reference of a rule formula after `e`: absolute parts take the structural movement
+/// `adjust` gives them, relative parts the anchor's movement `delta` (via `shift_relative`).
+/// `None` when the part the edit decides leaves the sheet.
+fn adjust_rule_ref(r: &cella_formula::Reference, host: &str, e: &Edit, axis: Axis, delta: i64) -> Option<cella_formula::RefKind> {
+    use cella_formula::RefKind;
+    let structural = match cella_formula::adjust::adjust(cella_formula::Expr::Ref(r.clone()), host, host, e) {
+        cella_formula::Expr::Ref(s) => Some(s.kind),
+        _ => None,
+    };
+    let (dr, dc) = match axis {
+        Axis::Rows => (delta, 0),
+        Axis::Cols => (0, delta),
+    };
+    let shifted = match cella_formula::adjust::shift_relative(cella_formula::Expr::Ref(r.clone()), dr, dc) {
+        cella_formula::Expr::Ref(s) => Some(s.kind),
+        _ => None,
+    };
+    // The part on the edited axis: absolute from the structural movement, relative from the anchor's.
+    let part = |abs: bool, structural_v: Option<i32>, shifted_v: Option<i32>| if abs { structural_v } else { shifted_v };
+    let cell_kind = |kind: &Option<RefKind>| match kind {
+        Some(RefKind::Cell(a)) => Some(*a),
+        _ => None,
+    };
+    let range_kind = |kind: &Option<RefKind>| match kind {
+        Some(RefKind::Range(a, b)) => Some((*a, *b)),
+        _ => None,
+    };
+    let lines_kind = |kind: &Option<RefKind>, rows: bool| match kind {
+        Some(RefKind::Rows(a, _, b, _)) if rows => Some((*a, *b)),
+        Some(RefKind::Cols(a, _, b, _)) if !rows => Some((*a, *b)),
+        _ => None,
+    };
+    match &r.kind {
+        RefKind::Cell(a) => {
+            let v = part(axis_abs(a, axis), cell_kind(&structural).map(|s| axis_val(&s, axis)), cell_kind(&shifted).map(|s| axis_val(&s, axis)))?;
+            Some(RefKind::Cell(set_axis_val(*a, axis, v)))
+        }
+        RefKind::Range(a, b) => {
+            let s_range = range_kind(&structural);
+            let sh_range = range_kind(&shifted);
+            let va = part(axis_abs(a, axis), s_range.map(|(s, _)| axis_val(&s, axis)), sh_range.map(|(s, _)| axis_val(&s, axis)))?;
+            let vb = part(axis_abs(b, axis), s_range.map(|(_, s)| axis_val(&s, axis)), sh_range.map(|(_, s)| axis_val(&s, axis)))?;
+            Some(RefKind::Range(set_axis_val(*a, axis, va), set_axis_val(*b, axis, vb)))
+        }
+        RefKind::Rows(r0, a0, r1, a1) if axis == Axis::Rows => {
+            let s_lines = lines_kind(&structural, true);
+            let sh_lines = lines_kind(&shifted, true);
+            Some(RefKind::Rows(
+                part(*a0, s_lines.map(|(v, _)| v), sh_lines.map(|(v, _)| v))?,
+                *a0,
+                part(*a1, s_lines.map(|(_, v)| v), sh_lines.map(|(_, v)| v))?,
+                *a1,
+            ))
+        }
+        RefKind::Cols(c0, a0, c1, a1) if axis == Axis::Cols => {
+            let s_lines = lines_kind(&structural, false);
+            let sh_lines = lines_kind(&shifted, false);
+            Some(RefKind::Cols(
+                part(*a0, s_lines.map(|(v, _)| v), sh_lines.map(|(v, _)| v))?,
+                *a0,
+                part(*a1, s_lines.map(|(_, v)| v), sh_lines.map(|(_, v)| v))?,
+                *a1,
+            ))
+        }
+        RefKind::Rows(..) | RefKind::Cols(..) => Some(r.kind.clone()),
+    }
+}
+
+/// The coordinate and `$` flag of one reference end on `axis`.
+fn axis_val(a: &cella_formula::Anchor, axis: Axis) -> i32 {
+    match axis {
+        Axis::Rows => a.row,
+        Axis::Cols => a.col,
+    }
+}
+
+fn axis_abs(a: &cella_formula::Anchor, axis: Axis) -> bool {
+    match axis {
+        Axis::Rows => a.row_abs,
+        Axis::Cols => a.col_abs,
+    }
+}
+
+fn set_axis_val(mut a: cella_formula::Anchor, axis: Axis, v: i32) -> cella_formula::Anchor {
+    match axis {
+        Axis::Rows => a.row = v,
+        Axis::Cols => a.col = v,
+    }
+    a
 }
 
 /// Rewrites every formula reference (and chart series) for a structural edit on `target`.
@@ -1339,8 +1522,24 @@ fn cuts_a_merge(sh: &Sheet, e: &Edit) -> bool {
 pub(super) fn shift_cell_features(sh: &mut Sheet, e: &Edit) {
     let map_cell = |c: CellRef| map_range(RangeRef::cell(c), e).map(|r| r.start);
     sh.merges = sh.merges.iter().filter_map(|m| map_range(*m, e)).filter(|m| !m.is_single()).collect();
+    // Same rule formulas as `shift_sheet_features`: they are written for the sqref's first
+    // cell, so they follow that anchor as far as this edit maps it. Only an Insert/Delete
+    // Cells edit has a single-axis anchor movement; another edit reaching here (the Move of
+    // `sheet.moveColumns`, whose surrounding whole-column insert/delete steps already adjust
+    // rule formulas) has none, and its formulas are left alone.
+    let axis = match e {
+        Edit::InsertCells { axis, .. } | Edit::DeleteCells { axis, .. } => Some(*axis),
+        _ => None,
+    };
+    let host = sh.name.clone();
     for cf in sh.cond_formats.iter_mut() {
+        let old_start = cf.ranges.first().map(|r| r.start);
         cf.ranges = cf.ranges.iter().filter_map(|r| map_range(*r, e)).collect();
+        let new_start = cf.ranges.first().map(|r| r.start);
+        if let (Some(axis), Some(old), Some(new)) = (axis, old_start, new_start) {
+            let delta = anchor_delta(old, new, axis);
+            adjust_cf_formula(&mut cf.rule, &host, e, axis, delta);
+        }
     }
     for er in sh.edit_ranges.iter_mut() {
         er.ranges = er.ranges.iter().filter_map(|r| map_range(*r, e)).collect();
@@ -1348,7 +1547,13 @@ pub(super) fn shift_cell_features(sh: &mut Sheet, e: &Edit) {
     sh.edit_ranges.retain(|er| !er.ranges.is_empty());
     sh.cond_formats.retain(|cf| !cf.ranges.is_empty());
     for dv in sh.validations.iter_mut() {
+        let old_start = dv.ranges.first().map(|r| r.start);
         dv.ranges = dv.ranges.iter().filter_map(|r| map_range(*r, e)).collect();
+        let new_start = dv.ranges.first().map(|r| r.start);
+        if let (Some(axis), Some(old), Some(new)) = (axis, old_start, new_start) {
+            let delta = anchor_delta(old, new, axis);
+            adjust_dv_formula(dv, &host, e, axis, delta);
+        }
     }
     sh.validations.retain(|dv| !dv.ranges.is_empty());
     for t in sh.tables.iter_mut() {
