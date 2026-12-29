@@ -138,6 +138,15 @@ fn visible_checks(checks: &[(String, bool, u32)], words: &[String], blanks: &str
     checks.iter().map(|(v, on, n)| (v.clone(), *on && value_matches(v, words, blanks), *n)).collect()
 }
 
+/// (visible, total) body rows of `range`, header excluded. Visible means not hidden on the
+/// sheet — filter-hidden or hand-hidden alike, the same rows this menu's Analyse and Export
+/// already skip — so a row hidden by hand is not counted as shown either.
+fn visible_row_counts(sh: &Sheet, range: &RangeRef) -> (u32, u32) {
+    let total = range.end.row.saturating_sub(range.start.row);
+    let shown = (range.start.row + 1..=range.end.row).filter(|r| !sh.is_row_hidden(*r)).count();
+    (shown.min(u32::MAX as usize) as u32, total)
+}
+
 fn value_sort_key(v: &Value) -> (u8, i64, String) {
     match v {
         Value::Number(n) => (0, (n * 1e6) as i64, String::new()),
@@ -577,6 +586,23 @@ pub(super) fn show(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: b
     let sort_blocked = hidden_in_body || table_overlap;
     let header_cell = CellRef::new(af_range.start.row, col);
     let header_text = cella_engine::display::cell_text(&wb, sh, header_cell);
+    // The visible share of the body, stated while any criterion is applied (this column's
+    // or another column's). An installed-but-unconditioned filter and a table's virtual
+    // range state nothing. Built once per revision and cached like the value list.
+    let row_counts: Option<(u32, u32)> = if has_any {
+        let counts_key = egui::Id::unique(("filter_row_counts", si, col, revision_pair));
+        let counts: Option<(u32, u32)> = ui.ctx().data_mut(|d| d.get_temp(counts_key));
+        Some(match counts {
+            Some(v) => v,
+            None => {
+                let v = visible_row_counts(sh, &af_range);
+                ui.ctx().data_mut(|d| d.insert_temp(counts_key, v));
+                v
+            }
+        })
+    } else {
+        None
+    };
     let numeric = {
         let mut numeric = false;
         for r in af_range.start.row + 1..=af_range.end.row.min(af_range.start.row + 32) {
@@ -661,8 +687,9 @@ pub(super) fn show(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: b
     }
     let tab_extra = tab_rows.len().saturating_sub(1) as f32 * 26.0;
     // Fixed top chrome: one tab row plus the header, sort row (and its blocked reason),
-    // separator and the gap below them; each additional wrapped tab row adds 26 px.
-    let top_reserve = 120.0 + tab_extra + if sort_blocked { 20.0 } else { 0.0 };
+    // separator and the gap below them; each additional wrapped tab row adds 26 px, and
+    // the row-count line (when a criterion is applied) adds its own 20 px.
+    let top_reserve = 120.0 + if row_counts.is_some() { 20.0 } else { 0.0 } + tab_extra + if sort_blocked { 20.0 } else { 0.0 };
     // Fixed footer: separator, pad, action row, optional stats row and bottom pad.
     let footer_reserve = 80.0;
     // Below this much body room the top chrome joins the body's scroll area; only the
@@ -721,6 +748,19 @@ pub(super) fn show(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: b
                     });
                     if clear_all_now && run_menu_command(app, "data.clearFilter", json!({})) {
                         close = true;
+                    }
+
+                    // ── How many rows the applied criteria leave visible ─────────────────
+                    if let Some((shown, total)) = row_counts {
+                        pad(ui, 2.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(12.0);
+                            let text = crate::widgets::tr(ui, "Showing {shown} of {total} rows")
+                                .replace("{shown}", &shown.to_string())
+                                .replace("{total}", &total.to_string());
+                            let resp = ui.label(egui::RichText::new(text.clone()).font(crate::theme::ui_font(11.5)).color(t.text_dim));
+                            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text.clone()));
+                        });
                     }
 
                     // ── Sort row ────────────────────────────────────────────────────────────

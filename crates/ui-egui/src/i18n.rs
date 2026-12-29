@@ -280,6 +280,7 @@ mod tests {
             "Clear Column",
             "Column filtered",
             "Column unfiltered",
+            "Showing {shown} of {total} rows",
             "A→Z",
             "Z→A",
             "Sort by Fill Colour",

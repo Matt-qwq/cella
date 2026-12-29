@@ -724,6 +724,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Clear Column" => "清除本列",
         "Column filtered" => "本列已筛选",
         "Column unfiltered" => "本列未筛选",
+        "Showing {shown} of {total} rows" => "显示 {shown} / 共 {total} 行",
         "A→Z" => "升序",
         "Z→A" => "降序",
         "Sort by Fill Colour" => "按填充色排序",

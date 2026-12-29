@@ -85,3 +85,18 @@ fn enter_with_nothing_checked_keeps_the_menu_open() {
     assert!(h.state().grid.filter_menu.is_some(), "the menu stays open");
     assert_eq!(active(&h), "A1");
 }
+
+#[test]
+fn a_filtered_menu_states_how_many_of_the_rows_match() {
+    // The open ui-parity limit "no filtered-row count is shown": once a criterion hides
+    // rows, reopening the menu states the visible share of the body (1 of 3 here).
+    let mut h = filter_menu_open();
+    assert!(h.query_by_label("Showing 3 of 3 rows").is_none(), "no criterion yet: no count line");
+    h.input_mut().events.push(Event::Text("an".into()));
+    h.run_steps(2);
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert_eq!(hidden(&h), [true, false, true], "only Banana matches");
+    key(&mut h, Key::ArrowDown, Modifiers::ALT);
+    assert!(h.state().grid.filter_menu.is_some(), "Alt+Down reopens the menu");
+    assert!(h.query_by_label("Showing 1 of 3 rows").is_some(), "the count line names the visible share");
+}
