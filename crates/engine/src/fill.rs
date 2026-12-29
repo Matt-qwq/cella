@@ -57,6 +57,13 @@ pub fn holds_source_in_corner(src: RangeRef, target: RangeRef) -> bool {
         && (target.start.col == src.start.col || target.end.col == src.end.col)
 }
 
+/// Whether any of `targets` is a non-anchor cell of a merged area on `sh`: the slave cells
+/// hold no value by construction, and a fill writing one corrodes that invariant. The whole
+/// fill refuses rather than write around it.
+fn targets_hit_merged_slave(sh: &cella_model::Sheet, targets: impl Iterator<Item = CellRef>) -> bool {
+    targets.into_iter().any(|c| sh.merges.iter().any(|m| c != m.start && m.contains(c)))
+}
+
 /// Fills `target` (which contains `src` at one edge) from the pattern in `src`.
 pub fn fill(cx: &mut Ctx, sheet: usize, src: RangeRef, target: RangeRef, mode: FillMode) -> Result<()> {
     let custom = cx.wb.custom_lists.clone();
@@ -200,6 +207,9 @@ pub fn fill(cx: &mut Ctx, sheet: usize, src: RangeRef, target: RangeRef, mode: F
             }
             writes.push((*t, if cell.is_blank() { None } else { Some(cell) }));
         }
+    }
+    if targets_hit_merged_slave(sh, writes.iter().map(|(c, _)| *c)) {
+        return Err(crate::EngineError::Other("Cannot change part of a merged cell.".into()));
     }
     let sh = cx.sheet_mut(sheet)?;
     // Whether the fill touched a formula at either end: a value dragged over a cell that held a
@@ -535,6 +545,9 @@ pub fn series(cx: &mut Ctx, sheet: usize, r: RangeRef, rows: bool, kind: &str, s
             writes.push((c, Cell { value: Value::number(round15(v)), formula: None, style }));
         }
     }
+    if targets_hit_merged_slave(sh, writes.iter().map(|(c, _)| *c)) {
+        return Err(crate::EngineError::Other("Cannot change part of a merged cell.".into()));
+    }
     let sh = cx.sheet_mut(sheet)?;
     for (c, cell) in &writes {
         sh.set_cell(*c, cell.clone());
@@ -593,6 +606,9 @@ pub fn flash_fill(cx: &mut Ctx, sheet: usize, at: CellRef) -> Result<usize> {
             writes.push((CellRef::new(r, at.col), out));
             n += 1;
         }
+    }
+    if targets_hit_merged_slave(sh, writes.iter().map(|(c, _)| *c)) {
+        return Err(crate::EngineError::Other("Cannot change part of a merged cell.".into()));
     }
     let sh = cx.sheet_mut(sheet)?;
     for (c, out) in &writes {

@@ -247,6 +247,35 @@ pub(crate) fn check_arg_counts(expr: &cella_formula::Expr) -> Result<()> {
     }
 }
 
+/// Whether `range` touches a non-anchor cell of a merged area on `sh`: the anchor is the only
+/// cell of a merge that may hold a value, so a write landing on any other cell of the merge
+/// would break that. (An intersection that is exactly the anchor is fine.)
+fn hits_merged_slave(sh: &Sheet, range: RangeRef) -> bool {
+    sh.merges.iter().any(|m| match m.intersection(&range) {
+        Some(r) => !(r.is_single() && r.start == m.start),
+        None => false,
+    })
+}
+
+/// The refusal for a style-changing write onto a locked cell while the sheet's `format_cells`
+/// tick is off, or `None` when the write may proceed. The commit guard (`check_protection`)
+/// only sees cells stored before the edit, so style-only writers (format painter,
+/// paste-special formats) pre-check never-stored blanks themselves: a locked blank whose
+/// effective style would change refuses whole here instead of slipping past the guard.
+/// `style_changes` is the caller's content comparison of old vs new style.
+fn locked_style_refusal(sh: &Sheet, wb: &Workbook, unlocked: &[(String, String)], c: CellRef, style_changes: bool) -> Option<String> {
+    if !style_changes || !sh.is_protected() {
+        return None;
+    }
+    if sh.protection.as_ref().is_some_and(|pr| pr.format_cells) {
+        return None;
+    }
+    if !wb.styles.get(sh.style_id(c)).protection.locked {
+        return None;
+    }
+    locked_cell_error(sh, c, unlocked)
+}
+
 fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let at = match cell_param_on(s, p, "cell", sheet)? {
@@ -286,6 +315,23 @@ fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
                     cella_calc::eval::MAX_CELLS
                 )));
             }
+            // An array entry writes only its anchor cell and clears cells holding a value or
+            // formula (the loop below). A merge slave holds neither by construction — merges
+            // live in `Sheet.merges`, arrays in the anchor cell's `Formula.array`, and the two
+            // never share storage — so a slave inside the range is never written: the merge
+            // merely blocks the array (#SPILL! at the anchor, the range still owned, its cells
+            // protected later by the array check, not this one). Refuse only actual slave
+            // writes: the anchor cell itself a slave, or a slave holding something the clear
+            // loop would take.
+            if let Some(sh) = cx.wb.sheet(sheet)
+                && (hits_merged_slave(sh, RangeRef::cell(range.start))
+                    || sh.merges.iter().any(|m| match m.intersection(&range) {
+                        Some(r) => r.iter().any(|c| c != m.start && sh.cells.get(c).is_some_and(|x| !x.value.is_empty() || x.formula.is_some())),
+                        None => false,
+                    }))
+            {
+                return Err(EngineError::Other("Cannot change part of a merged cell.".into()));
+            }
             let mut shapes = cella_formula::ShapeTable::default();
             let mut cell = input_to_cell(&input, sheet, range.start, &mut cx.wb, &mut shapes)?.unwrap_or_default();
             if let Some(f) = cell.formula.as_mut() {
@@ -311,6 +357,13 @@ fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
                 cx.touch(sheet, c);
             }
             return Ok(Json::Null);
+        }
+        // The slave cell of a merge holds no value by construction; writing the target there
+        // would put one there. The anchor (the merge's top-left) writes as usual.
+        if let Some(sh) = cx.wb.sheet(sheet)
+            && hits_merged_slave(sh, RangeRef::cell(at))
+        {
+            return Err(EngineError::Other("Cannot change part of a merged cell.".into()));
         }
         let mut shapes = cella_formula::ShapeTable::default();
         let cell = input_to_cell(&input, sheet, at, &mut cx.wb, &mut shapes)?;
@@ -426,6 +479,21 @@ fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let cells: u64 = rows.iter().map(|row| row.as_array().map_or(1, |a| a.len()) as u64).sum();
     super::check_bulk(cells)?;
+    // A bulk write lands on every cell of its block, slave cells included: refuse the whole
+    // import rather than write a value into a merge's non-anchor cell.
+    if let Some(sh) = s.doc()?.wb.sheet(sheet)
+        && !sh.merges.is_empty()
+    {
+        for (ri, row) in rows.iter().enumerate() {
+            let ncols = row.as_array().map_or(1, |a| a.len());
+            for ci in 0..ncols {
+                let Some(at) = start.offset(ri as i64, ci as i64) else { continue };
+                if hits_merged_slave(sh, RangeRef::cell(at)) {
+                    return Err(EngineError::Other("Cannot change part of a merged cell.".into()));
+                }
+            }
+        }
+    }
     // A data import writes what the source holds: "2024-03-04" stays that text instead of
     // becoming a serial number, and "=A1" stays that text instead of becoming a formula.
     let raw = bool_param(p, "raw").unwrap_or(false);
@@ -548,6 +616,13 @@ fn range_fill(s: &mut Session, p: &Json) -> Result<Json> {
         // its shape and prints its own text from it.
         let mut by_style: std::collections::HashMap<StyleId, Option<Cell>> = std::collections::HashMap::new();
         let mut shapes = cella_formula::ShapeTable::default();
+        // Filling a range writes every cell of it, slave cells included: refuse whole rather
+        // than write into a merge's non-anchor cell.
+        if let Some(sh) = cx.wb.sheet(sheet)
+            && ranges.iter().any(|r| hits_merged_slave(sh, *r))
+        {
+            return Err(EngineError::Other("Cannot change part of a merged cell.".into()));
+        }
         for r in &ranges {
             if r.count() > 2_000_000 {
                 return Err(bad("range.fill", "range too large"));
@@ -1229,6 +1304,39 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
     // The text rows land on successive destination rows no filter hides (a hand-hidden
     // row counts like a visible one): the i-th text row goes to the i-th visible row.
     let dest_rows = dest_visible_rows(s.doc()?.wb.sheet(sheet), at.row, u32::try_from(h).unwrap_or(u32::MAX));
+    // The cells this text lands on, through the visible-row mapping: a slave cell of a merge
+    // the block covers whole is cleared instead of written; a slave the block only partly
+    // covers refuses the paste outright, before anything is written.
+    let mut covered_slaves: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
+    if let Some(sh) = s.doc()?.wb.sheet(sheet)
+        && !sh.merges.is_empty()
+    {
+        let mut dest_set: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
+        for (ri, row) in rows.iter().enumerate() {
+            let Some(&drow) = dest_rows.get(ri) else { continue };
+            for ci in 0..row.len() {
+                if let Some(col_ref) = at.offset(0, ci as i64) {
+                    dest_set.insert((drow, col_ref.col));
+                }
+            }
+        }
+        let end_row = dest_rows.last().copied().unwrap_or(at.row);
+        let end_col = if w > 0 { at.offset_clamped(0, w as i64 - 1).col } else { at.col };
+        let footprint = RangeRef::new(CellRef::new(at.row, at.col), CellRef::new(end_row, end_col));
+        for m in &sh.merges {
+            if !m.intersects(&footprint) {
+                continue;
+            }
+            let slaves_in: Vec<CellRef> = m.iter().filter(|&c| c != m.start && dest_set.contains(&(c.row, c.col))).collect();
+            if slaves_in.is_empty() {
+                continue;
+            }
+            if !m.iter().all(|c| dest_set.contains(&(c.row, c.col))) {
+                return Err(EngineError::Other("Cannot change part of a merged cell.".into()));
+            }
+            covered_slaves.extend(slaves_in.iter().map(|c| (c.row, c.col)));
+        }
+    }
     edit(s, |cx| {
         for (ri, row) in rows.iter().enumerate() {
             let Some(&dest_row) = dest_rows.get(ri) else { continue };
@@ -1238,6 +1346,9 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
                 let mut cell = input_to_cell(v, sheet, c, &mut cx.wb, &mut shapes).unwrap_or_else(|_| Some(Cell::value(Value::text(v.as_str()))));
                 if let Some(cl) = cell.as_mut() {
                     numeric_from_html(cl, v, html.get(ri).and_then(|r| r.get(ci)), &mut cx.wb);
+                }
+                if covered_slaves.contains(&(c.row, c.col)) {
+                    cell = None;
                 }
                 let sh = cx.sheet_mut(sheet)?;
                 match cell {
@@ -1549,6 +1660,96 @@ fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         // Check the whole footprint before the source is emptied, so a move that overflows the grid loses nothing.
         return Err(EngineError::Other("The cut area doesn't fit at this position; nothing was moved.".into()));
     }
+    // The mapped destination block, slave cells included: a paste that writes cell contents
+    // refuses whole when the block touches a merge's non-anchor cell without covering the
+    // merge whole; a block covering a merge whole writes its anchor and clears the slaves,
+    // which keeps the non-anchor-empty invariant. Checked here, on the mapped destination
+    // rows, before the edit takes anything (a cut's source included).
+    let writes_cells = !matches!(what, What::Comments | What::Validation | What::ColumnWidths);
+    let mut covered_slaves: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
+    if writes_cells
+        && let Some(sh) = s.doc()?.wb.sheet(dest_sheet)
+        && !sh.merges.is_empty()
+    {
+        let end_col = at.offset_clamped(0, i64::from(tiles_c.saturating_mul(w)) - 1).col;
+        let end_row = dest_rows.last().copied().unwrap_or(at.row);
+        let footprint = RangeRef::new(CellRef::new(at.row, at.col), CellRef::new(end_row, end_col));
+        let mut dest_set: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
+        for pos in 0..total_dest_rows {
+            let Some(&drow) = dest_rows.get(pos as usize) else { continue };
+            for dc in 0..tiles_c.saturating_mul(w) {
+                if let Some(col_ref) = at.offset(0, i64::from(dc)) {
+                    dest_set.insert((drow, col_ref.col));
+                }
+            }
+        }
+        for m in &sh.merges {
+            if !m.intersects(&footprint) {
+                continue;
+            }
+            let slaves_in: Vec<CellRef> = m.iter().filter(|&c| c != m.start && dest_set.contains(&(c.row, c.col))).collect();
+            if slaves_in.is_empty() {
+                continue;
+            }
+            if !m.iter().all(|c| dest_set.contains(&(c.row, c.col))) {
+                return Err(EngineError::Other("Cannot change part of a merged cell.".into()));
+            }
+            covered_slaves.extend(slaves_in.iter().map(|c| (c.row, c.col)));
+        }
+    }
+    // A style-writing paste (all, formats, the number-format variants) onto a never-stored
+    // locked blank slips past the commit guard (it only sees cells stored before the edit)
+    // whenever the pasted content matches what is there — a blank onto a blank: refuse whole
+    // here, on the mapped destination cells, when the style the loop below would land
+    // changes a locked cell's style with the tick off. Modes that keep the destination's
+    // style (values, formulas, link) never change a style and are not pre-checked.
+    if !link && matches!(what, What::All | What::AllExceptBorders | What::Formats | What::FormulasAndNumberFormats | What::ValuesAndNumberFormats) {
+        let d = s.doc()?;
+        if let Some(sh) = d.wb.sheet(dest_sheet)
+            && sh.is_protected()
+        {
+            for tr in 0..tiles_r {
+                for tc in 0..tiles_c {
+                    for r in 0..src_h {
+                        for ci in 0..src.width() {
+                            let (dr, dc) = if transpose { (ci, r) } else { (r, ci) };
+                            let pos_row = tr.saturating_mul(h).saturating_add(dr);
+                            let Some(&dest_row) = dest_rows.get(pos_row as usize) else { continue };
+                            let Some(col_ref) = at.offset(0, i64::from(tc.saturating_mul(w).saturating_add(dc))) else { continue };
+                            let dest = CellRef::new(dest_row, col_ref.col);
+                            let src_row = src_rows.get(r as usize).copied().unwrap_or(src.start.row.saturating_add(r));
+                            let sc = CellRef::new(src_row, src.start.col + ci);
+                            let src_style = src_wb.styles.get(src_sheet.style_id(sc));
+                            let dest_style = d.wb.styles.get(sh.style_id(dest));
+                            // The style the loop below would land, per mode: the source style
+                            // for all/formats; it with the destination cell's borders kept for
+                            // allExceptBorders; the destination cell's own style (as the loop
+                            // reads it: stored cell or default, never the band) with only the
+                            // number format taken for the *NumberFormats modes.
+                            let changes = match what {
+                                What::All | What::Formats => src_style != dest_style,
+                                What::AllExceptBorders => {
+                                    let loop_old = d.wb.styles.get(sh.cell(dest).map_or(StyleId::default(), |c| c.style));
+                                    let mut kept = src_style.clone();
+                                    kept.borders = loop_old.borders;
+                                    kept != *dest_style
+                                }
+                                What::FormulasAndNumberFormats | What::ValuesAndNumberFormats => {
+                                    let mut landed = d.wb.styles.get(sh.cell(dest).map_or(StyleId::default(), |c| c.style)).clone();
+                                    landed.num_fmt = src_style.num_fmt.clone();
+                                    landed != *dest_style
+                                }
+                                _ => false,
+                            };
+                            if let Some(m) = locked_style_refusal(sh, &d.wb, &d.unlocked_ranges, dest, changes) {
+                                return Err(EngineError::Other(m));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     edit(s, |cx| {
         // A cut takes cells out of a sheet and puts them somewhere else: a band over either place
         // would be left behind, so both are expanded first (gaps §32, slice 4).
@@ -1827,6 +2028,15 @@ fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                                 }
                             }
                         }
+                        // A slave of a merge this block covers whole takes no pasted value: the
+                        // anchor carries it and the slave is cleared (a formats paste still
+                        // styles it, its value untouched by construction).
+                        let dest_is_covered_slave = covered_slaves.contains(&(dest.row, dest.col));
+                        if dest_is_covered_slave && what != What::Formats {
+                            new.value = Value::Empty;
+                            new.formula = None;
+                            new_picture = None;
+                        }
                         // The runs this cell ends with, decided from `new` before it is written
                         // (the batched write would leave the row's old entries in place, and the
                         // direct one removes them): Formats and the cell-untouched modes keep the
@@ -1857,7 +2067,7 @@ fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                             None
                         };
                         // The copied cell's validation rule replaces whatever rule the destination had.
-                        if carry_rules && !link && matches!(what, What::All | What::AllExceptBorders | What::Validation) {
+                        if carry_rules && !dest_is_covered_slave && !link && matches!(what, What::All | What::AllExceptBorders | What::Validation) {
                             let rule = src_sheet.validations.iter().find(|dv| dv.ranges.iter().any(|r| r.contains(sc))).cloned();
                             let sh = cx.sheet_mut(dest_sheet)?;
                             super::data::remove_validation_cells(&mut sh.validations, &[RangeRef::new(dest, dest)]);
@@ -3083,6 +3293,38 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
         let Some((wb, sheet, src, sticky)) = s.format_painter.clone() else { return Err(EngineError::Other("Pick up a format first.".into())) };
         let dest_sheet = s.doc()?.wb.active_sheet;
         let same = std::sync::Arc::ptr_eq(&wb, &s.doc()?.wb) || s.doc()?.wb.styles == wb.styles;
+        // A style-only write to a never-stored locked blank slips past the commit guard (it
+        // only sees cells stored before the edit): refuse here, before anything is painted,
+        // when the picked-up format would change a locked cell's style with the tick off.
+        // Whole-row/column destinations take the band path inside the edit and are not
+        // pre-checked (whole-line Excel semantics).
+        let (ph, pw) = (src.height(), src.width());
+        let dest_range = if dest.is_single() { RangeRef::new(dest.start, dest.start.offset_clamped(ph as i64 - 1, pw as i64 - 1)) } else { dest };
+        let band_dest = (dest_range.is_full_rows() && !dest_range.is_full_cols()) || (dest_range.is_full_cols() && !dest_range.is_full_rows());
+        if !band_dest {
+            let d = s.doc()?;
+            if let Some(sh) = d.wb.sheet(dest_sheet)
+                && sh.is_protected()
+                && let Some(src_sheet) = wb.sheet(sheet)
+            {
+                let dest_rows: Vec<u32> = (dest_range.start.row..=dest_range.end.row).filter(|&row| !sh.is_row_filtered(row)).collect();
+                let mut checked: u64 = 0;
+                'check: for (vi, &dest_row) in dest_rows.iter().enumerate() {
+                    for col in dest_range.start.col..=dest_range.end.col {
+                        if checked >= 2_000_000 {
+                            break 'check;
+                        }
+                        checked += 1;
+                        let c = CellRef::new(dest_row, col);
+                        let sc = CellRef::new(src.start.row + (vi as u32) % ph, src.start.col + (col - dest_range.start.col) % pw);
+                        let changes = wb.styles.get(src_sheet.style_id(sc)) != d.wb.styles.get(sh.style_id(c));
+                        if let Some(m) = locked_style_refusal(sh, &d.wb, &d.unlocked_ranges, c, changes) {
+                            return Err(EngineError::Other(m));
+                        }
+                    }
+                }
+            }
+        }
         edit(s, |cx| {
             let Some(src_sheet) = wb.sheet(sheet) else { return Ok(()) };
             let (h, w) = (src.height(), src.width());

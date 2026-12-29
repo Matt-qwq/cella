@@ -764,7 +764,11 @@ pub(crate) const PROTECTED: &str = "The cell or chart you're trying to change is
 
 /// Refuses an edit that changed what a locked cell on a protected sheet holds (its value or
 /// formula), whichever command made it. Sheets are matched by name, so moving, renaming or
-/// deleting a sheet isn't an edit of its cells.
+/// deleting a sheet isn't an edit of its cells. A style-only change to a locked cell refuses
+/// too while the sheet's `format_cells` tick box is off — the tick is the sheet's word on
+/// styles, the cell's lock its word on contents — and is allowed when the tick is on. The
+/// style comparison lives here rather than in `same_content`, whose content-only meaning the
+/// array check relies on.
 fn check_protection(old: &Workbook, new: &Workbook, unlocked: &[(String, String)]) -> Result<()> {
     for sh in &old.sheets {
         if !sh.is_protected() {
@@ -774,9 +778,19 @@ fn check_protection(old: &Workbook, new: &Workbook, unlocked: &[(String, String)
         if std::sync::Arc::ptr_eq(sh, after) || !after.is_protected() {
             continue;
         }
+        let format_allowed = sh.protection.as_ref().is_some_and(|pr| pr.format_cells);
         for c in sh.cells.diff(&after.cells) {
-            if !same_content(sh.cell(c), after.cell(c))
-                && old.styles.get(sh.style_id(c)).protection.locked
+            let before_style = sh.style_id(c);
+            // Only a cell that held its own stored cell before counts: a never-stored blank
+            // (its style inherited from a band, its row/column or the default) that a shift
+            // lands a moved blank on is machinery, not a formatting write — insert-cells
+            // materialises band blanks and shifts them past the band's edge onto
+            // default-styled blanks, and refusing that would refuse an unlocked-only insert.
+            // Every content cell and every directly formatted blank is stored, so formatting
+            // writes to those refuse whole here.
+            let style_changed = !format_allowed && sh.cell(c).is_some() && before_style != after.style_id(c);
+            if (!same_content(sh.cell(c), after.cell(c)) || style_changed)
+                && old.styles.get(before_style).protection.locked
                 && let Some(m) = locked_cell_error(sh, c, unlocked)
             {
                 return Err(EngineError::Other(m));
