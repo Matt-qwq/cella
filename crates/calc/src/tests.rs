@@ -2171,7 +2171,9 @@ fn long_circular_chain_is_circular() {
 }
 
 /// A loop closing back into the middle of a chain deeper than the on-demand nesting limit is found
-/// where calculating it in one go finds it: at the formula read while it was being calculated.
+/// where calculating it in one go finds it: every member from the formula read while it was being
+/// calculated (`A30`) to the one that read it back (`A300`) is listed circular, across every
+/// suspension the chain went through. `A1`..`A29` only read the loop, so they are not members.
 #[test]
 fn deep_loop_is_found_where_it_closes() {
     let mut t = T::new();
@@ -2185,9 +2187,47 @@ fn deep_loop_is_found_where_it_closes() {
         sh.cells.set(c("B1"), Cell::formula(Formula::new("=IFERROR(A1,-1)")));
     }
     t.calc.recalc_all(&mut t.wb);
-    assert_eq!(t.calc.circular, vec![(0, c("A30"))]);
+    let expected: Vec<(usize, CellRef)> = (30..=300).map(|r| (0, c(&format!("A{r}")))).collect();
+    assert_eq!(t.calc.circular, expected);
     assert_eq!(t.get("A1"), Value::Error(CellError::Circ));
     assert_eq!(t.num("B1"), -1.0);
+}
+
+/// A loop that closes across a suspension: the chain is deeper than the nesting limit, so the
+/// first segment is abandoned and `A100` reads the suspended `A1` back from the top-level frame.
+/// Every member of the loop is circular — including `A50`, whose `IFERROR` would otherwise swallow
+/// the `#CIRC!` and leave the segment above it with numbers. The ordinary (unsuspended) path marks
+/// the whole stack slice, so the suspended one must mark the suspended frames too.
+#[test]
+fn a_loop_closing_across_a_suspension_marks_every_member_circular() {
+    const N: u32 = 100;
+    let mut t = T::new();
+    {
+        let sh = t.wb.sheet_mut(0).unwrap();
+        for r in 1..N {
+            let f = if r == 50 { "=IFERROR(A51,7)".to_string() } else { format!("=A{}+1", r + 1) };
+            sh.cells.set(c(&format!("A{r}")), Cell::formula(Formula::new(&f)));
+        }
+        sh.cells.set(c(&format!("A{N}")), Cell::value(Value::Number(1.0)));
+    }
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.num("A1"), 99.0, "the acyclic chain settles before the loop is closed");
+    // Close the loop with an incremental edit, entering the pass at A1.
+    t.set(&format!("A{N}"), "=A1+1");
+    assert_eq!(t.get("A50"), Value::Error(CellError::Circ), "the error-swallowing member above the suspension");
+    for r in 1..=N {
+        assert_eq!(t.get(&format!("A{r}")), Value::Error(CellError::Circ), "incremental A{r}");
+    }
+    assert_eq!(t.calc.circular.len(), N as usize, "every loop member is listed circular");
+    // A full recalculation from a fresh graph answers the same for every member.
+    let mut fresh_wb = t.wb.clone();
+    let mut fresh_calc = Calc::new();
+    fresh_calc.recalc_all(&mut fresh_wb);
+    let sh = fresh_wb.sheet(0).unwrap();
+    for r in 1..=N {
+        assert_eq!(sh.value(c(&format!("A{r}"))), Value::Error(CellError::Circ), "full A{r}");
+        assert_eq!(sh.value(c(&format!("A{r}"))), t.get(&format!("A{r}")), "incremental agrees with full at A{r}");
+    }
 }
 
 #[test]

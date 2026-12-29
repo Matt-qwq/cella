@@ -484,6 +484,13 @@ pub(super) struct PassHost<'a> {
     /// are calculated along with the suspended one, rather than one per restart (a wide range
     /// read at the limit would restart the abandoned evaluations once per cell in it).
     pub(super) also: Vec<Key>,
+    /// Abandoned frames of the active suspensions, outermost first: the suspended segments
+    /// concatenated in the order they were abandoned. `waiting` holds the same formulas
+    /// unordered; this order is what a circular read needs — the loop closes from the cell it
+    /// re-reads through every suspended frame below it to the frame calculated in its place.
+    /// `calculate_at` appends a segment when it is abandoned and truncates it when the segment
+    /// is released (segments release innermost first, so a release is always the tail).
+    suspended: Vec<Key>,
     /// Suspensions so far (tests check that a wide read at the limit needs one, not one per cell).
     #[cfg(test)]
     pub(super) suspensions: usize,
@@ -616,6 +623,7 @@ impl<'a> PassHost<'a> {
             waiting: HashSet::default(),
             abandoned: Vec::new(),
             also: Vec::new(),
+            suspended: Vec::new(),
             #[cfg(test)]
             suspensions: 0,
             cycle_seen: HashSet::default(),
@@ -1001,6 +1009,9 @@ impl PassHost<'_> {
                         self.suspensions += 1;
                     }
                     let abandoned = std::mem::take(&mut self.abandoned);
+                    // Innermost first as abandoned; stored here outermost first, after the
+                    // segments already suspended, which are its callers in the same order.
+                    self.suspended.extend(abandoned.iter().rev().copied());
                     self.waiting.extend(abandoned.iter().copied());
                     match work.last_mut() {
                         Some(entry) => entry.1 = abandoned,
@@ -1028,14 +1039,20 @@ impl PassHost<'_> {
                     work.pop();
                     match work.last_mut() {
                         Some(entry) => {
+                            let released = entry.1.len();
                             for a in entry.1.drain(..) {
                                 self.waiting.remove(&a);
                             }
+                            let keep = self.suspended.len().saturating_sub(released);
+                            self.suspended.truncate(keep);
                         }
                         None => {
+                            let released = held.len();
                             for a in held.drain(..) {
                                 self.waiting.remove(&a);
                             }
+                            let keep = self.suspended.len().saturating_sub(released);
+                            self.suspended.truncate(keep);
                         }
                     }
                     top = work.last().map_or(k, |entry| entry.0);
@@ -1090,16 +1107,13 @@ impl PassHost<'_> {
             // range ignores the error. Which member then showed `#CIRC!` depended on which
             // formula the pass entered the loop through, and an incremental pass and a full
             // one enter through different doors (soak seed 29: an `XLOOKUP` over `H1:H23` at
-            // `G9`, `H15` in that range reading `G9`).
-            if self.cycle_seen.insert(k) {
-                self.cycles.push(k);
-            }
-            if let Some(i) = self.stack.iter().rposition(|s| *s == k) {
-                let members: Vec<Key> = self.stack.get(i..).unwrap_or_default().to_vec();
-                for m in members {
-                    if self.cycle_seen.insert(m) {
-                        self.cycles.push(m);
-                    }
+            // `G9`, `H15` in that range reading `G9`). When the read meets a suspended formula,
+            // the stack holds none of the abandoned frames, so the slice alone would mark only
+            // the cell read; `loop_members` continues it through the suspended frames below
+            // that cell and the stack that reads it back.
+            for m in self.loop_members(k) {
+                if self.cycle_seen.insert(m) {
+                    self.cycles.push(m);
                 }
             }
             return Value::Error(CellError::Circ);
@@ -1272,17 +1286,28 @@ impl PassHost<'_> {
         if matches!(v, Value::Empty | Value::Error(CellError::Circ)) { Value::Number(0.0) } else { v }
     }
 
+    /// Every formula on the loop a circular read of `k` closes: from `k` up the evaluation stack
+    /// to the innermost formula, which has just read `k`. When `k` is not on the stack it is a
+    /// suspended (abandoned) formula read from the frame calculated in its place: the loop then
+    /// runs from `k` through the suspended frames below it (the tail of `suspended`) and on
+    /// through the whole stack that reads it back. `k` alone when neither holds it.
+    fn loop_members(&self, k: Key) -> Vec<Key> {
+        if let Some(i) = self.stack.iter().rposition(|s| *s == k) {
+            return self.stack.get(i..).unwrap_or_default().to_vec();
+        }
+        if let Some(i) = self.suspended.iter().position(|s| *s == k) {
+            let mut members: Vec<Key> = self.suspended.get(i..).unwrap_or_default().to_vec();
+            members.extend(self.stack.iter().copied());
+            return members;
+        }
+        vec![k]
+    }
+
     /// Reading `k` while it is being evaluated, with iterative calculation on: its previous value.
     /// The formulas around the loop are the ones whose changes decide when iteration stops.
     fn circular_read(&mut self, k: Key) -> Value {
         self.taint = true;
-        match self.stack.iter().rposition(|s| *s == k) {
-            Some(i) => self.members.extend(self.stack.get(i..).unwrap_or_default().iter().copied()),
-            // Too deep to follow: the formula itself is watched.
-            None => {
-                self.members.insert(k);
-            }
-        }
+        self.members.extend(self.loop_members(k).iter().copied());
         self.previous(k)
     }
 
