@@ -266,3 +266,54 @@ fn right_click_on_the_handle_opens_the_context_menu() {
     assert!(h.state().grid.context_menu.is_some());
     assert!(h.state().grid.fill_menu.is_none());
 }
+
+#[test]
+fn the_fill_options_button_converts_a_drag_fill_in_one_undo_step() {
+    // WPS/Excel: after a drag fill a small button floats at the filled range's corner;
+    // choosing another mode there converts the fill just made — one undo afterwards is
+    // back before the fill, not at the first fill.
+    let mut h = harness(one_two);
+    drag_handle(&mut h, "B2", "B5", PointerButton::Primary);
+    assert_eq!(values(&h, &["B3", "B4", "B5"]), [n(3.0), n(4.0), n(5.0)], "the drag filled a series");
+    let fo = h.state().grid.fill_options.expect("the fill-options button is showing");
+    assert_eq!(fo.mode, "series");
+    assert_eq!(fo.target.a1(), "B1:B5");
+
+    let button = {
+        let app = h.state();
+        let sheet = app.session.active().unwrap().wb.active().unwrap();
+        let geo = Geo::new(sheet, app.grid.rect.unwrap(), app.view().scroll);
+        cella_ui_egui::grid::fill_options_button_rect(&geo, sheet, fo.target).center()
+    };
+    press(&mut h, button, PointerButton::Primary);
+    release(&mut h, button, PointerButton::Primary);
+    h.run_steps(3);
+    assert!(h.state().grid.fill_menu.is_some(), "the button opened the fill menu");
+    assert_eq!(h.state().grid.fill_from_button, Some("series"));
+
+    h.get_by_label("Copy Cells").click();
+    h.run_steps(3);
+    assert_eq!(values(&h, &["B3", "B4", "B5"]), [n(1.0), n(2.0), n(1.0)], "converted to a copy fill");
+    assert!(h.state().grid.fill_options.is_none(), "the button is spent");
+
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(2);
+    assert_eq!(
+        values(&h, &["B3", "B4", "B5"]),
+        [Value::Empty, Value::Empty, Value::Empty],
+        "one undo is back before the fill, not at the series fill"
+    );
+}
+
+#[test]
+fn the_next_press_spends_the_fill_options_button() {
+    let mut h = harness(one_two);
+    drag_handle(&mut h, "B2", "B5", PointerButton::Primary);
+    assert!(h.state().grid.fill_options.is_some());
+    let d3 = center(&h, "D3");
+    press(&mut h, d3, PointerButton::Primary);
+    release(&mut h, d3, PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.state().grid.fill_options.is_none(), "clicking elsewhere spends the button");
+    assert!(h.state().grid.fill_menu.is_none(), "and opens no menu");
+}

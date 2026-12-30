@@ -164,6 +164,18 @@ pub fn flash_kind(rect: Rect, viewport: Rect) -> FlashKind {
     if rect.width() > viewport.width() * 0.8 || rect.height() > viewport.height() * 0.8 { FlashKind::Marker } else { FlashKind::Range }
 }
 
+/// The floating fill-options button after a drag fill (WPS and Excel both put one at the
+/// filled range's corner): the source and dragged range, the mode the fill applied, and
+/// the document revision it was shown for — a later edit spends it.
+#[derive(Clone, Copy)]
+pub struct FillOptions {
+    pub src: RangeRef,
+    pub target: RangeRef,
+    pub mode: &'static str,
+    pub doc: u64,
+    pub revision: u64,
+}
+
 #[derive(Default)]
 pub struct GridState {
     pub drag: Drag,
@@ -193,6 +205,11 @@ pub struct GridState {
     pub context_menu_frame: u64,
     /// After a right-drag of the fill handle: the source, the dragged range and where to open the menu.
     pub fill_menu: Option<(RangeRef, RangeRef, Pos2)>,
+    /// After a drag fill: the fill-options button floating at the filled range's corner.
+    pub fill_options: Option<FillOptions>,
+    /// The mode the drag fill applied while the fill-options button's menu is open, so a
+    /// choice there converts the fill (undo once, fill again) instead of filling twice.
+    pub fill_from_button: Option<&'static str>,
     /// The right-clicked chart, picture, shape or slicer: where to open its menu, its kind and id.
     pub object_menu: Option<(Pos2, &'static str, u32)>,
     /// The last click on a cell and when it happened (wall clock), for double-click-to-edit.
@@ -2768,6 +2785,17 @@ pub(crate) fn paint_selection(
         let x = geo.x(sh, *before);
         p.line_segment([pos2(x, geo.rect.top()), pos2(x, geo.rect.bottom())], Stroke::new(3.0, t.accent.gamma_multiply(preview)));
     }
+    // The fill-options button at the filled range's corner (WPS/Excel): shown only while
+    // the selection is still that range at the revision the fill produced.
+    if let Some(fo) = app.grid.fill_options
+        && fill_options_shown(app, sel, fo)
+        && range_in_pane(RangeRef::cell(fo.target.end), rows, cols)
+    {
+        let rect = fill_options_button_rect(geo, sh, fo.target);
+        p.rect_filled(rect, 5.0, t.menu_bg);
+        p.rect_stroke(rect.shrink(0.5), 5.0, Stroke::new(1.0, t.text_dim), StrokeKind::Inside);
+        icons::paint(p, rect.shrink(3.0), Icon::More, t.text);
+    }
     // What the last undo, redo or paste touched, for a fifth of a second. One rectangle when it
     // fits on screen, a marker at its corner when it does not: a million-row range has no visible
     // border, and tinting the whole viewport would say "something happened somewhere".
@@ -3748,7 +3776,10 @@ fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Response, geo: &
         let last = if src.end.row < cap { sh.last_contiguous_nonempty(neighbour, src.end.row + 1, cap) } else { src.end.row };
         if last > src.end.row {
             let target = RangeRef::new(src.start, CellRef::new(last, src.end.col));
-            let _ = app.run("edit.autoFill", json!({"source": src.a1(), "target": target.a1()}));
+            if app.run("edit.autoFill", json!({"source": src.a1(), "target": target.a1()})).is_ok() {
+                let (doc, revision) = app.session.active().map(|d| (d.uid, d.revision)).unwrap_or((0, 0));
+                app.grid.fill_options = Some(FillOptions { src, target, mode: "series", doc, revision });
+            }
         }
         app.grid.drag = Drag::None;
         app.grid.drag_select = false;
@@ -3883,6 +3914,20 @@ fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Response, geo: &
         if app.editor.is_some() && !app.commit_edit(0, 0, false, false) {
             return;
         }
+        // The fill-options button floating at the filled range's corner: a press on it
+        // opens the fill menu (flagged, so a choice converts the fill just made) instead
+        // of starting a cell drag. Any other press spends the button.
+        if let Some(fo) = app.grid.fill_options
+            && fill_options_shown(app, &sel, fo)
+            && fill_options_button_rect(geo, sh, fo.target).contains(p)
+        {
+            let at = geo.mirror_pos(fill_options_button_rect(geo, sh, fo.target).left_bottom() + vec2(0.0, 4.0));
+            app.grid.fill_menu = Some((fo.src, fo.target, at));
+            app.grid.fill_from_button = Some(fo.mode);
+            app.grid.fill_options = None;
+            return;
+        }
+        app.grid.fill_options = None;
         if on_handle(p) {
             app.grid.drag = Drag::Fill { target: None, menu: resp.drag_started_by(egui::PointerButton::Secondary) };
             app.grid.drag_at = crate::now_ms();
@@ -4190,8 +4235,12 @@ fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Response, geo: &
                     if target != src {
                         // Ctrl (Cmd on macOS) swaps copying and extending, as in Excel.
                         let mode = fill_drag_mode(mods.command);
-                        if let Err(e) = app.run("edit.autoFill", json!({"source": src.a1(), "target": target.a1(), "mode": mode})) {
-                            app.message = Some(("Cella".into(), crate::clean_error(&e)));
+                        match app.run("edit.autoFill", json!({"source": src.a1(), "target": target.a1(), "mode": mode})) {
+                            Ok(_) => {
+                                let (doc, revision) = app.session.active().map(|d| (d.uid, d.revision)).unwrap_or((0, 0));
+                                app.grid.fill_options = Some(FillOptions { src, target, mode, doc, revision });
+                            }
+                            Err(e) => app.message = Some(("Cella".into(), crate::clean_error(&e))),
                         }
                     }
                 }
@@ -4402,6 +4451,26 @@ fn edge_auto_scroll(cells: Rect, p: Pos2, drag: &Drag) -> egui::Vec2 {
 /// The mode a left-button fill release sends: the Ctrl/Cmd swap is the same input the hint names.
 fn fill_drag_mode(command: bool) -> &'static str {
     if command { "alternate" } else { "series" }
+}
+
+/// The fill-options button's rect: a 22 px box straddling the filled range's bottom-right
+/// corner (mostly outside it, as WPS and Excel draw theirs), in the geo's own coordinates.
+pub fn fill_options_button_rect(geo: &Geo, sh: &Sheet, target: RangeRef) -> Rect {
+    let corner = geo.range_rect(sh, target).right_bottom();
+    Rect::from_center_size(corner + vec2(5.0, 5.0), vec2(22.0, 22.0))
+}
+
+/// Whether the fill-options button still belongs to what is on screen: the document is the
+/// one it was shown for at the same revision, and the selection is still the filled range.
+/// Anything else (an edit, a new selection) spends it without a frame in between.
+fn fill_options_shown(app: &SheetApp, sel: &cella_engine::Selection, fo: FillOptions) -> bool {
+    sel.current() == fo.target && app.session.active().is_some_and(|d| d.uid == fo.doc && d.revision == fo.revision)
+}
+
+/// The drag's applied mode and the menu's word for it are the same fill when the menu calls
+/// extending a series "extend" and the drag calls it "series".
+fn same_fill_mode(a: &str, b: &str) -> bool {
+    a == b || matches!((a, b), ("series", "extend") | ("extend", "series"))
 }
 
 /// The cells a fill from `src` into `target` actually writes: the target beyond the source, not the
@@ -6020,14 +6089,31 @@ fn fill_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool) {
                     let _ = app.session.run("selection.set", json!({"range": target.union(&src).a1(), "active": src.start.a1()}));
                     let direction = if target.width() != src.width() { "rows" } else { "columns" };
                     app.open_dialog("series", json!({"direction": direction}));
+                } else if let Some(applied) = app.grid.fill_from_button {
+                    // Opened from the fill-options button: choosing converts the fill just
+                    // made — undo it once, then fill again in the chosen mode, so one undo
+                    // afterwards is back before the fill, as WPS/Excel keep it. The mode
+                    // already applied is a no-op choice.
+                    if !same_fill_mode(applied, mode) {
+                        let _ = app.run("edit.undo", json!({}));
+                        if let Err(e) = app.run("edit.autoFill", json!({"source": src.a1(), "target": target.a1(), "mode": mode})) {
+                            app.message = Some(("Cella".into(), crate::clean_error(&e)));
+                        }
+                    }
                 } else if let Err(e) = app.run("edit.autoFill", json!({"source": src.a1(), "target": target.a1(), "mode": mode})) {
                     app.message = Some(("Cella".into(), crate::clean_error(&e)));
+                } else {
+                    // A right-drag fill offers the button too: the mode just chosen can be
+                    // changed again from the filled range's corner.
+                    let (doc, revision) = app.session.active().map(|d| (d.uid, d.revision)).unwrap_or((0, 0));
+                    app.grid.fill_options = Some(FillOptions { src, target, mode, doc, revision });
                 }
             }
         });
     });
     if close || popup_dismissed(&response.response, was_open) {
         app.grid.fill_menu = None;
+        app.grid.fill_from_button = None;
     }
 }
 
