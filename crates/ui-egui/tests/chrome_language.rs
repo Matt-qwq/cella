@@ -61,12 +61,18 @@ fn open_filter_menu(h: &mut Harness) {
 fn the_cell_context_menu_speaks_chinese() {
     let mut h = build(Language::Zh);
     open_cell_menu(&mut h);
-    for label in ["剪切", "复制", "粘贴", "选择性粘贴…", "清除内容", "按所选单元格的值筛选", "设置单元格格式…", "链接…"]
+    for label in ["剪切", "复制", "粘贴", "选择性粘贴…", "删除", "插入", "清除内容", "筛选", "排序", "设置单元格格式…", "链接…"]
     {
         assert!(has_label(&h, label), "the cell menu should show {label}");
     }
     assert!(!has_label(&h, "Cut"), "no English is left in the cell menu");
     assert!(!has_label(&h, "Clear Contents"), "no English is left in the cell menu");
+    // The filter-by-value row lives in the Filter submenu now: the group letter (L, from
+    // the English label by design) opens it in any interface language.
+    h.input_mut().events.push(egui::Event::Text("l".into()));
+    h.run_steps(2);
+    assert!(has_label(&h, "按所选单元格的值筛选"), "the Filter submenu speaks Chinese too");
+    assert!(!has_label(&h, "Filter by Selected Cell's Value"), "no English is left in the submenu");
 }
 
 #[test]

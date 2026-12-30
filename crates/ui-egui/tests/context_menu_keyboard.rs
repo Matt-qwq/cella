@@ -44,6 +44,12 @@ fn key_with_text(h: &mut Harness, k: Key, m: Modifiers, text: &str) {
     h.run_steps(2);
 }
 
+/// Type one menu letter and let the menu react to it.
+fn type_letter(h: &mut Harness, c: char) {
+    h.input_mut().events.push(Event::Text(c.to_string()));
+    h.run_steps(2);
+}
+
 fn cell_center(h: &Harness, cell: &str) -> Pos2 {
     let app = h.state();
     let sh = app.session.active().unwrap().wb.active().unwrap();
@@ -120,13 +126,14 @@ fn arrows_move_the_highlight_not_the_selection() {
     assert_eq!(h.state().grid.menu_nav.map(|n| n.selected), Some(1));
     key(&mut h, Key::ArrowUp, Modifiers::NONE);
     assert_eq!(h.state().grid.menu_nav.map(|n| n.selected), Some(0));
-    // Up from the first item wraps to the last, as in Excel.
+    // Up from the first item wraps to the last, as in Excel. The grouped menu's last
+    // top-level row is Define Name… at entry index 18 (separators included).
     key(&mut h, Key::ArrowUp, Modifiers::NONE);
-    assert_eq!(h.state().grid.menu_nav.map(|n| n.selected), Some(23), "the last item (Link…) is item 23");
+    assert_eq!(h.state().grid.menu_nav.map(|n| n.selected), Some(18), "the last item (Define Name…) is entry 18");
     key(&mut h, Key::Home, Modifiers::NONE);
     assert_eq!(h.state().grid.menu_nav.map(|n| n.selected), Some(0));
     key(&mut h, Key::End, Modifiers::NONE);
-    assert_eq!(h.state().grid.menu_nav.map(|n| n.selected), Some(23));
+    assert_eq!(h.state().grid.menu_nav.map(|n| n.selected), Some(18));
     assert_eq!(active(&h), "B3", "the arrows never reach the grid while a menu is open");
     assert!(h.state().editor.is_none());
 }
@@ -135,10 +142,14 @@ fn arrows_move_the_highlight_not_the_selection() {
 fn enter_runs_the_highlighted_item() {
     let mut h = harness();
     key(&mut h, Key::F10, Modifiers::SHIFT);
-    // Actionable rows: Cut, Copy, Paste, Paste Special…, Insert…, Delete…, Clear Contents.
+    // Actionable rows: Cut, Copy, Paste, Paste Special…, Delete, Insert, Clear Contents
+    // (the group row) — seven ArrowDowns land on the Clear group.
     for _ in 0..7 {
         key(&mut h, Key::ArrowDown, Modifiers::NONE);
     }
+    // Enter on a group row opens its submenu; Enter again runs its first item.
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert!(h.state().grid.context_menu.is_some(), "Enter opened the Clear submenu instead of running");
     key(&mut h, Key::Enter, Modifiers::NONE);
     assert_eq!(value(&h, "B3"), Value::Empty, "Enter ran Clear Contents");
     assert!(h.state().grid.context_menu.is_none(), "the menu closes after the command");
@@ -153,6 +164,9 @@ fn space_activates_and_does_not_start_editing() {
         key(&mut h, Key::ArrowDown, Modifiers::NONE);
     }
     // The OS sends the space as text as well as the key: neither may reach the grid.
+    // Space on the Clear group opens its submenu; Space again runs Clear Contents.
+    key_with_text(&mut h, Key::Space, Modifiers::NONE, " ");
+    assert!(h.state().grid.context_menu.is_some(), "Space opened the Clear submenu");
     key_with_text(&mut h, Key::Space, Modifiers::NONE, " ");
     assert_eq!(value(&h, "B3"), Value::Empty, "Space ran Clear Contents");
     assert!(h.state().editor.is_none(), "Space did not start an edit behind the menu");
@@ -222,6 +236,7 @@ fn a_keyboard_activated_menu_item_runs_once() {
         key(&mut h, Key::ArrowDown, Modifiers::NONE);
     }
     key(&mut h, Key::Enter, Modifiers::NONE);
+    key(&mut h, Key::Enter, Modifiers::NONE);
     h.run_steps(2);
     assert_eq!(value(&h, "B3"), Value::Empty);
     let clears = h.state().session.journal.iter().filter(|(id, _)| id == "edit.clearContents").count();
@@ -236,11 +251,17 @@ fn a_keyboard_activated_menu_item_runs_once() {
 fn a_letter_runs_its_menu_item() {
     let mut h = harness();
     key(&mut h, Key::F10, Modifiers::SHIFT);
-    h.input_mut().events.push(Event::Text("d".into()));
-    h.run_steps(2);
-    assert!(h.state().grid.context_menu.is_none(), "the letter ran an item and closed the menu");
+    // D is the Delete group's letter: it opens the submenu (WPS grouping), it does not run.
+    type_letter(&mut h, 'd');
+    assert!(h.state().grid.context_menu.is_some(), "D opened the Delete submenu");
+    assert_eq!(h.state().grid.menu_submenu, Some(5), "the open group is Delete");
+    assert!(h.state().dialog.is_none(), "nothing ran yet");
     assert!(h.state().editor.is_none(), "the grid never started editing with the letter");
-    assert!(h.state().dialog.is_some(), "D is Delete…, which asks how to shift the cells");
+    // The submenu row's own letter (D again) runs Delete…, which asks how to shift the cells.
+    type_letter(&mut h, 'd');
+    assert!(h.state().grid.context_menu.is_none(), "the second letter ran an item and closed the menu");
+    assert!(h.state().editor.is_none(), "the grid never started editing with the letter");
+    assert!(h.state().dialog.is_some(), "D then D is Delete…, which asks how to shift the cells");
 }
 
 #[test]
@@ -254,16 +275,16 @@ fn a_letter_in_the_column_header_menu_deletes_the_column() {
     assert_eq!(value(&h, "A1"), Value::from(2.0), "the column to the right moved left");
 }
 
-/// WPS/Excel: with whole columns selected, the cell menu's Delete (D) removes the columns
-/// straight away. Cella used to open the Delete Cells dialog here even though the same
+/// WPS/Excel: with whole columns selected, the cell menu's Delete (D, then D in its submenu)
+/// removes the columns straight away. Cella used to open the Delete Cells dialog here even though the same
 /// selection deletes directly from the column-header menu and from Ctrl+-.
 #[test]
 fn d_in_the_cell_menu_deletes_selected_whole_columns_without_a_dialog() {
     let mut h = harness();
     h.state_mut().session.execute("selection.set", json!({"range": "A:B"})).unwrap();
     key(&mut h, Key::F10, Modifiers::SHIFT);
-    h.input_mut().events.push(Event::Text("d".into()));
-    h.run_steps(2);
+    type_letter(&mut h, 'd');
+    type_letter(&mut h, 'd');
     assert!(h.state().dialog.is_none(), "whole columns delete straight from the cell menu, no dialog");
     assert_eq!(value(&h, "A1"), Value::Empty, "both selected columns are gone");
 }
@@ -273,8 +294,8 @@ fn d_in_the_cell_menu_deletes_selected_whole_rows_without_a_dialog() {
     let mut h = harness();
     h.state_mut().session.execute("selection.set", json!({"range": "1:2"})).unwrap();
     key(&mut h, Key::F10, Modifiers::SHIFT);
-    h.input_mut().events.push(Event::Text("d".into()));
-    h.run_steps(2);
+    type_letter(&mut h, 'd');
+    type_letter(&mut h, 'd');
     assert!(h.state().dialog.is_none(), "whole rows delete straight from the cell menu, no dialog");
     assert_eq!(value(&h, "A1"), Value::from(5.0), "the row below the selection moved up");
 }
@@ -288,8 +309,8 @@ fn d_in_the_cell_menu_deletes_several_selected_whole_columns_without_a_dialog() 
     s.execute("range.setValues", json!({"range": "A1", "values": [[1, 2, 3]]})).unwrap();
     s.execute("selection.set", json!({"range": "A:A,C:C"})).unwrap();
     key(&mut h, Key::F10, Modifiers::SHIFT);
-    h.input_mut().events.push(Event::Text("d".into()));
-    h.run_steps(2);
+    type_letter(&mut h, 'd');
+    type_letter(&mut h, 'd');
     assert!(h.state().dialog.is_none(), "several whole columns delete straight from the cell menu, no dialog");
     assert_eq!(value(&h, "A1"), Value::from(2.0), "the unselected column B moved left");
     assert_eq!(value(&h, "B1"), Value::Empty, "both selected columns are gone");
@@ -303,14 +324,14 @@ fn i_in_the_cell_menu_inserts_selected_whole_columns_without_a_dialog() {
     let mut h = harness();
     h.state_mut().session.execute("selection.set", json!({"range": "A:B"})).unwrap();
     key(&mut h, Key::F10, Modifiers::SHIFT);
-    h.input_mut().events.push(Event::Text("i".into()));
-    h.run_steps(2);
+    type_letter(&mut h, 'i');
+    type_letter(&mut h, 'i');
     assert!(h.state().dialog.is_none(), "whole columns insert straight from the cell menu, no dialog");
     assert_eq!(value(&h, "A1"), Value::Empty, "two blank columns were inserted at A");
     assert_eq!(value(&h, "C1"), Value::from(1.0), "the old column A moved right");
 }
 
-/// The right-hand counterpart (WPS: 在右侧插入列， R): with B:C selected, R inserts two columns
+/// The right-hand counterpart (WPS: 在右侧插入列， R): with B:C selected, I then R inserts two columns
 /// immediately to the right of the selection — B and C stay put, the count matches the selection,
 /// no dialog opens, and a formula pointing at the shifted column follows it to its new home.
 #[test]
@@ -321,8 +342,8 @@ fn r_in_the_cell_menu_inserts_columns_to_the_right_of_the_selection() {
     s.execute("cell.set", json!({"cell": "A2", "input": "=D1+100"})).unwrap();
     s.execute("selection.set", json!({"range": "B:C"})).unwrap();
     key(&mut h, Key::F10, Modifiers::SHIFT);
-    h.input_mut().events.push(Event::Text("r".into()));
-    h.run_steps(2);
+    type_letter(&mut h, 'i');
+    type_letter(&mut h, 'r');
     assert!(h.state().grid.context_menu.is_none(), "R ran an item and closed the menu");
     assert!(h.state().dialog.is_none(), "inserting right from the cell menu opens no dialog");
     assert_eq!(value(&h, "B1"), Value::from(2.0), "the selected columns stay put");
@@ -342,8 +363,8 @@ fn r_in_the_cell_menu_inserts_columns_to_the_right_of_several_areas() {
     s.execute("range.setValues", json!({"range": "A1", "values": [[1, 2, 3, 4, 5]]})).unwrap();
     s.execute("selection.set", json!({"range": "A:A,C:C"})).unwrap();
     key(&mut h, Key::F10, Modifiers::SHIFT);
-    h.input_mut().events.push(Event::Text("r".into()));
-    h.run_steps(2);
+    type_letter(&mut h, 'i');
+    type_letter(&mut h, 'r');
     assert!(h.state().grid.context_menu.is_none(), "R ran an item and closed the menu");
     assert!(h.state().dialog.is_none(), "multi-area right insert opens no dialog");
     assert_eq!(value(&h, "A1"), Value::from(1.0), "the selected column A stays put");
@@ -381,20 +402,60 @@ fn r_in_the_column_header_menu_inserts_a_column_to_the_right() {
 /// it joins the list — there is nothing to enumerate by hand.
 #[test]
 fn every_menu_row_answers_to_its_own_letter() {
-    for (name, rows) in [("cell", None), ("row header", Some(true)), ("column header", Some(false))] {
+    // The cell menu, grouped: a plain row's letter runs it; a group row's letter opens its
+    // submenu, and the first submenu row's own letter then runs that row.
+    {
+        let entries = {
+            let mut probe = harness();
+            grid::cell_menu_entries(probe.state_mut())
+        };
+        let letters = grid::cell_menu_letters(&entries);
+        let mut seen = std::collections::HashMap::new();
+        for (i, letter) in letters.iter().enumerate() {
+            if entries[i].label() == "-" {
+                continue;
+            }
+            let Some(c) = letter else { continue };
+            if let Some(prev) = seen.insert(*c, i) {
+                panic!("cell menu: '{}' and '{}' both answer to {c}", entries[prev].label(), entries[i].label());
+            }
+        }
+        for (i, entry) in entries.iter().enumerate() {
+            let Some(c) = letters[i] else { continue };
+            let mut h = harness();
+            key(&mut h, Key::F10, Modifiers::SHIFT);
+            type_letter(&mut h, c);
+            match entry {
+                grid::CellMenuEntry::Group(label, _, items) => {
+                    assert!(
+                        h.state().grid.context_menu.is_some() && h.state().grid.menu_submenu == Some(i),
+                        "cell menu: group '{label}' ({c}) opens its submenu"
+                    );
+                    // Submenu letters are unique within the group, so the deepest menu takes
+                    // the next letter even where a top-level row shares it (Clear/Cut on C).
+                    let sub = grid::cell_menu_group_letters(items);
+                    let mut seen_sub = std::collections::HashSet::new();
+                    for l in sub.iter().flatten() {
+                        assert!(seen_sub.insert(*l), "cell menu: '{label}' submenu shares letter {l}");
+                    }
+                    let first = sub.iter().find_map(|l| *l).expect("a submenu row holds a letter");
+                    type_letter(&mut h, first);
+                    assert!(h.state().grid.context_menu.is_none(), "cell menu: '{label}' submenu letter {first} did not run");
+                }
+                grid::CellMenuEntry::Item(_, _) => {
+                    assert!(h.state().grid.context_menu.is_none(), "cell menu: '{}' ({c}) did not run", entry.label());
+                }
+            }
+        }
+    }
+    for (name, rows) in [("row header", true), ("column header", false)] {
         let items = {
             let mut probe = harness();
-            match rows {
-                None => cella_ui_egui::grid::cell_menu_items(probe.state_mut()),
-                Some(r) => cella_ui_egui::grid::header_menu_items(probe.state_mut(), r),
-            }
+            grid::header_menu_items(probe.state_mut(), rows)
         };
         // The letters the menus themselves assign (which force R for Insert Right, as WPS does),
         // not the plain label pool: the sweep must type what the menu actually answers to.
-        let letters = match rows {
-            None => grid::cell_menu_letters(&items),
-            Some(_) => grid::header_menu_letters(&items),
-        };
+        let letters = grid::header_menu_letters(&items);
         // One letter per item, and no two items share one: a duplicate would make a key ambiguous.
         let mut seen = std::collections::HashMap::new();
         for (i, letter) in letters.iter().enumerate() {
@@ -410,18 +471,14 @@ fn every_menu_row_answers_to_its_own_letter() {
         for (i, letter) in letters.iter().enumerate() {
             let Some(c) = letter else { continue };
             let mut h = harness();
-            match rows {
-                None => key(&mut h, Key::F10, Modifiers::SHIFT),
-                Some(true) => right_click_row_header(&mut h, "A1"),
-                Some(false) => right_click_col_header(&mut h, "A1"),
+            if rows {
+                right_click_row_header(&mut h, "A1");
+            } else {
+                right_click_col_header(&mut h, "A1");
             }
             h.input_mut().events.push(Event::Text(c.to_string()));
             h.run_steps(2);
-            let still_open = match rows {
-                None => h.state().grid.context_menu.is_some(),
-                Some(_) => h.state().grid.header_menu.is_some(),
-            };
-            assert!(!still_open, "{name} menu: '{}' ({c}) did not run", items[i].0);
+            assert!(h.state().grid.header_menu.is_none(), "{name} menu: '{}' ({c}) did not run", items[i].0);
         }
     }
 }
@@ -439,7 +496,13 @@ fn clear_rows_name_the_engine_clear_commands_in_every_menu() {
         ("Clear Hyperlinks", "edit.clearHyperlinks"),
     ];
     let mut probe = harness();
-    let cell: Vec<(&str, &str)> = grid::cell_menu_items(probe.state_mut()).into_iter().filter(|(_, id)| id.starts_with("edit.clear")).collect();
+    let cell: Vec<(&str, &str)> = grid::cell_menu_entries(probe.state_mut())
+        .into_iter()
+        .find_map(|e| match e {
+            grid::CellMenuEntry::Group(_, "clear", items) => Some(items),
+            _ => None,
+        })
+        .expect("the cell menu carries a Clear group");
     assert_eq!(cell, expected, "the cell menu's clearing group");
     for rows in [true, false] {
         let head: Vec<(&str, &str)> =
@@ -448,11 +511,17 @@ fn clear_rows_name_the_engine_clear_commands_in_every_menu() {
     }
 }
 
-/// Each clearing row removes exactly what its label says. Actionable rows: Cut, Copy, Paste,
-/// Paste Special…, Insert…, Delete…, then the clearing group (Contents, All, Formats,
-/// Comments, Hyperlinks) — so the group starts at the seventh ArrowDown.
+/// Each clearing row removes exactly what its label says. Top-level actionable rows: Cut,
+/// Copy, Paste, Paste Special…, Delete, Insert, Clear Contents (the group) — so the group
+/// is seven ArrowDowns in; `downs` then counts ArrowDowns inside its submenu (Contents is
+/// the first row, already highlighted when the submenu opens).
 fn run_clear_row(h: &mut Harness, downs: u32) {
     key(h, Key::F10, Modifiers::SHIFT);
+    for _ in 0..7 {
+        key(h, Key::ArrowDown, Modifiers::NONE);
+    }
+    key(h, Key::Enter, Modifiers::NONE);
+    assert!(h.state().grid.context_menu.is_some(), "Enter opened the Clear submenu");
     for _ in 0..downs {
         key(h, Key::ArrowDown, Modifiers::NONE);
     }
@@ -464,7 +533,7 @@ fn run_clear_row(h: &mut Harness, downs: u32) {
 fn clear_contents_row_removes_only_the_value() {
     let mut h = harness();
     dress_b3(&mut h);
-    run_clear_row(&mut h, 7);
+    run_clear_row(&mut h, 0);
     assert_eq!(value(&h, "B3"), Value::Empty, "the value went");
     assert!(bold(&h, "B3"), "the format stayed: Clear Contents is not Clear All");
     assert!(has_comment(&h, "B3"), "the comment stayed");
@@ -474,7 +543,7 @@ fn clear_contents_row_removes_only_the_value() {
 fn clear_formats_row_removes_only_the_format() {
     let mut h = harness();
     dress_b3(&mut h);
-    run_clear_row(&mut h, 9);
+    run_clear_row(&mut h, 2);
     assert_eq!(value(&h, "B3"), Value::Number(6.0), "the value stayed");
     assert!(!bold(&h, "B3"), "the format went");
     assert!(has_comment(&h, "B3"), "the comment stayed");
@@ -484,7 +553,7 @@ fn clear_formats_row_removes_only_the_format() {
 fn clear_comments_row_removes_only_the_comment() {
     let mut h = harness();
     dress_b3(&mut h);
-    run_clear_row(&mut h, 10);
+    run_clear_row(&mut h, 3);
     assert_eq!(value(&h, "B3"), Value::Number(6.0), "the value stayed");
     assert!(bold(&h, "B3"), "the format stayed");
     assert!(!has_comment(&h, "B3"), "the comment went");
@@ -499,7 +568,7 @@ fn clear_comments_row_reaches_a_comment_on_a_blank_cell_outside_the_used_range()
     h.state_mut().session.execute("review.newComment", json!({"cell": "E5", "text": "a note", "author": "Ann"})).unwrap();
     h.state_mut().session.execute("review.newComment", json!({"cell": "E6", "text": "outside", "author": "Ann"})).unwrap();
     h.state_mut().session.execute("selection.set", json!({"range": "A1:E5"})).unwrap();
-    run_clear_row(&mut h, 10);
+    run_clear_row(&mut h, 3);
     assert!(!has_comment(&h, "E5"), "the blank cell's comment went");
     assert!(has_comment(&h, "E6"), "the comment outside the selection stayed");
     assert_eq!(value(&h, "B3"), Value::Number(6.0), "the value stayed");
@@ -509,44 +578,65 @@ fn clear_comments_row_reaches_a_comment_on_a_blank_cell_outside_the_used_range()
 fn clear_all_row_removes_value_format_and_comment() {
     let mut h = harness();
     dress_b3(&mut h);
-    run_clear_row(&mut h, 8);
+    run_clear_row(&mut h, 1);
     assert_eq!(value(&h, "B3"), Value::Empty, "the value went");
     assert!(!bold(&h, "B3"), "the format went");
     assert!(!has_comment(&h, "B3"), "the comment went");
 }
 
-/// F is Format Cells…, as WPS/Excel spell it — not Filter by Selected Cell's Value, which took
-/// F in list order before the letter was reserved, and not the Find dialog the grid's own F
-/// opens. The letter at the data level and the dialog it opens both say so.
+/// E is Format Cells… (WPS: 设置单元格格式（E)), held before the pool runs; the letter F it
+/// owned in the flat menu now belongs to Define Name…, which slides there in the pool, and
+/// Link… answers to H (WPS: 超链接（H)) instead of L. The letters at the data level and the
+/// dialogs they open both say so.
 #[test]
-fn f_in_the_cell_menu_opens_format_cells() {
+fn e_in_the_cell_menu_opens_format_cells() {
     let mut probe = harness();
-    let items = grid::cell_menu_items(probe.state_mut());
-    let letters = grid::cell_menu_letters(&items);
-    let letter_of = |id: &str| items.iter().zip(letters.iter()).find(|((_, i), _)| *i == id).map(|(_, l)| *l);
-    assert_eq!(letter_of("ui:formatCells"), Some(Some('f')), "Format Cells… holds F: {items:?}");
-    assert_eq!(letter_of("ui:insertLink"), Some(Some('l')), "Link… holds L: {items:?}");
+    let entries = grid::cell_menu_entries(probe.state_mut());
+    let letters = grid::cell_menu_letters(&entries);
+    let letter_of_id = |id: &str| {
+        entries.iter().zip(letters.iter()).find_map(|(e, l)| match e {
+            grid::CellMenuEntry::Item(_, i) if *i == id => Some(*l),
+            _ => None,
+        })
+    };
+    assert_eq!(letter_of_id("ui:formatCells"), Some(Some('e')), "Format Cells… holds E: {entries:?}");
+    assert_eq!(letter_of_id("ui:insertLink"), Some(Some('h')), "Link… holds H: {entries:?}");
+    assert_eq!(letter_of_id("ui:defineName"), Some(Some('f')), "Define Name… slides to F: {entries:?}");
 
     let mut h = harness();
     key(&mut h, Key::F10, Modifiers::SHIFT);
-    h.input_mut().events.push(Event::Text("f".into()));
-    h.run_steps(2);
-    assert!(h.state().grid.context_menu.is_none(), "F ran an item and closed the menu");
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.name().to_string()).as_deref(), Some("formatCells"), "F opened Format Cells…, not the filter");
+    type_letter(&mut h, 'e');
+    assert!(h.state().grid.context_menu.is_none(), "E ran an item and closed the menu");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name().to_string()).as_deref(), Some("formatCells"), "E opened Format Cells…");
     assert_eq!(value(&h, "B3"), Value::Number(6.0), "nothing was filtered or cleared");
 }
 
-/// L is Link…, not Clear Contents, which took L in list order before the letter was reserved
-/// (and cleared the cell when L was typed).
+/// H is Link…, not Clear Contents' old pool letter and not Hide (which has no row here):
+/// typing it opens the link dialog and leaves the cell alone.
 #[test]
-fn l_in_the_cell_menu_opens_link_not_clear_contents() {
+fn h_in_the_cell_menu_opens_link_not_clear_contents() {
     let mut h = harness();
     key(&mut h, Key::F10, Modifiers::SHIFT);
-    h.input_mut().events.push(Event::Text("l".into()));
-    h.run_steps(2);
-    assert!(h.state().grid.context_menu.is_none(), "L ran an item and closed the menu");
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.name().to_string()).as_deref(), Some("insertLink"), "L opened Link…");
+    type_letter(&mut h, 'h');
+    assert!(h.state().grid.context_menu.is_none(), "H ran an item and closed the menu");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name().to_string()).as_deref(), Some("insertLink"), "H opened Link…");
     assert_eq!(value(&h, "B3"), Value::Number(6.0), "Clear Contents did not run");
+}
+
+/// L is the Filter group's letter (WPS: 筛选（L)): it opens the submenu, whose row's own
+/// letter (F) then runs Filter by Selected Cell's Value.
+#[test]
+fn l_in_the_cell_menu_opens_the_filter_submenu() {
+    let mut h = harness();
+    key(&mut h, Key::F10, Modifiers::SHIFT);
+    type_letter(&mut h, 'l');
+    assert!(h.state().grid.context_menu.is_some(), "L kept the menu open");
+    assert_eq!(h.state().grid.menu_submenu, Some(9), "the open group is Filter");
+    assert_eq!(value(&h, "B3"), Value::Number(6.0), "nothing ran yet");
+    type_letter(&mut h, 'f');
+    assert!(h.state().grid.context_menu.is_none(), "F inside the submenu ran its row and closed the menu");
+    assert!(h.state().dialog.is_none(), "filtering opens no dialog");
+    assert_eq!(value(&h, "B3"), Value::Number(6.0), "filtering changed no value");
 }
 
 /// H is Hide in the column-header menu, not Clear Hyperlinks, which took H in list order
@@ -572,36 +662,47 @@ fn h_in_the_column_header_menu_hides_the_column() {
 }
 
 /// The conditional rows (Paste Values, Insert Copied Cells…, Refresh Query) stay outside the
-/// letter pool: adding them must not move any other row's letter — in the pool Insert Copied
-/// Cells… took N from New Comment and Refresh Query took R from Insert Right.
+/// top-level letter pool: adding them must not move any other row's letter.
 #[test]
 fn conditional_rows_do_not_move_the_other_rows_letters() {
+    use grid::CellMenuEntry;
     let mut probe = harness();
-    let base = grid::cell_menu_items(probe.state_mut());
+    let base = grid::cell_menu_entries(probe.state_mut());
     let base_letters = grid::cell_menu_letters(&base);
-    let letter_in =
-        |items: &[(&str, &str)], letters: &[Option<char>], id: &str| items.iter().zip(letters.iter()).find(|((_, i), _)| *i == id).map(|(_, l)| *l);
+    // Row identity across the two shapes: the label plus the command id (or group id).
+    let key_of = |e: &CellMenuEntry| match e {
+        CellMenuEntry::Item(label, id) => (*label, *id),
+        CellMenuEntry::Group(label, gid, _) => (*label, *gid),
+    };
+    let letter_in = |entries: &[CellMenuEntry], letters: &[Option<char>], want: (&str, &str)| {
+        entries.iter().zip(letters.iter()).find(|(e, _)| key_of(e) == want).map(|(_, l)| *l)
+    };
     let mut with_conditional = base.clone();
     // Refresh Query goes first (before Cut), Paste Values after Paste, Insert Copied Cells…
-    // after Insert…, exactly where the menu itself puts them.
-    with_conditional.insert(0, ("Refresh Query", "ui:refreshQuery"));
-    with_conditional.insert(1, ("-", ""));
-    let paste_at = with_conditional.iter().position(|(_, id)| *id == "edit.paste").unwrap();
-    with_conditional.insert(paste_at + 1, ("Paste Values", "ui:pasteValues"));
-    let insert_at = with_conditional.iter().position(|(_, id)| *id == "ui:insertCells").unwrap();
-    with_conditional.insert(insert_at + 1, ("Insert Copied Cells…", "ui:insertPaste"));
+    // inside the Insert group, exactly where the menu itself puts them.
+    with_conditional.insert(0, CellMenuEntry::Item("Refresh Query", "ui:refreshQuery"));
+    with_conditional.insert(1, CellMenuEntry::Item("-", ""));
+    let paste_at = with_conditional.iter().position(|e| matches!(e, CellMenuEntry::Item(_, "edit.paste"))).unwrap();
+    with_conditional.insert(paste_at + 1, CellMenuEntry::Item("Paste Values", "ui:pasteValues"));
+    let insert_group = with_conditional.iter_mut().find(|e| matches!(e, CellMenuEntry::Group(_, "insert", _))).unwrap();
+    if let CellMenuEntry::Group(_, _, items) = insert_group {
+        items.push(("Insert Copied Cells…", "ui:insertPaste"));
+    }
     let letters = grid::cell_menu_letters(&with_conditional);
-    for (label, id) in &base {
-        if *label == "-" {
+    for entry in &base {
+        if entry.label() == "-" {
             continue;
         }
+        let want = key_of(entry);
         assert_eq!(
-            letter_in(&with_conditional, &letters, id),
-            letter_in(&base, &base_letters, id),
-            "{label} ({id}) keeps its letter with the clipboard rows present"
+            letter_in(&with_conditional, &letters, want),
+            letter_in(&base, &base_letters, want),
+            "{} ({}) keeps its letter with the conditional rows present",
+            want.0,
+            want.1
         );
     }
-    assert_eq!(letter_in(&with_conditional, &letters, "ui:pasteValues"), Some(Some('v')), "Paste Values still holds V");
+    assert_eq!(letter_in(&with_conditional, &letters, ("Paste Values", "ui:pasteValues")), Some(Some('v')), "Paste Values still holds V");
 }
 
 /// Ctrl+A twice: the used region first, then the whole sheet (edit.selectAll in the engine).
@@ -638,14 +739,17 @@ fn ctrl_minus_and_ctrl_shift_equals_do_nothing_on_the_whole_sheet() {
     assert_eq!(value(&h, "B3"), Value::Number(6.0), "nothing was inserted either");
 }
 
-/// The cell menu's Delete and Insert rows take the same whole-sheet exit: D and I toast
-/// instead of opening the shift dialogs, and the data stays put.
+/// The cell menu's Delete and Insert groups take the same whole-sheet exit: D then D, and
+/// I then I, toast instead of opening the shift dialogs, and the data stays put.
 #[test]
 fn d_and_i_in_the_cell_menu_do_nothing_on_the_whole_sheet() {
     for letter in ["d", "i"] {
         let mut h = harness();
         select_whole_sheet(&mut h);
         key(&mut h, Key::F10, Modifiers::SHIFT);
+        h.input_mut().events.push(Event::Text(letter.into()));
+        h.run_steps(2);
+        assert!(h.state().grid.context_menu.is_some(), "{letter} opened its submenu");
         h.input_mut().events.push(Event::Text(letter.into()));
         h.run_steps(2);
         assert!(h.state().grid.context_menu.is_none(), "{letter} ran an item and closed the menu");
@@ -658,8 +762,10 @@ fn d_and_i_in_the_cell_menu_do_nothing_on_the_whole_sheet() {
 /// Selection-matrix sweep (data-driven): for every kind of selection, take the cell menu and
 /// both header menus and check the mnemonic contract:
 /// 1. no two rows in a menu share a letter (`None` is allowed);
-/// 2. the reserved letters hold — Delete D, insert-left I, insert-right R, Format Cells F,
-///    Link L, Hide H, Paste Values V — wherever the row is present;
+/// 2. the reserved letters hold — in the header menus Delete D, insert-left I, insert-right
+///    R, Format Cells F, Hide H; in the cell menu's top level the WPS group letters Delete D,
+///    Insert I, Clear N, Pick K, Filter L, Sort U, New Comment M, Link H, Format Cells E,
+///    Paste Values V, and inside its groups insert-right R — wherever the row is present;
 /// 3. whole-line selections go direct: Delete for one or several whole rows/columns, Insert
 ///    rows and Insert for one or several whole rows/columns alike — never the
 ///    `ui:insertCells`/`ui:deleteCells` shift-dialog rows, and no ellipsis on those labels.
@@ -723,8 +829,11 @@ impl SweepSelection {
 
 struct SweepMenu {
     version: &'static str,
+    /// Top-level rows as (label, id): for the cell menu a group row carries its group id.
     items: Vec<(&'static str, &'static str)>,
     letters: Vec<Option<char>>,
+    /// The cell menu's groups as (group id, items); empty for the flat header menus.
+    groups: Vec<(&'static str, Vec<(&'static str, &'static str)>)>,
 }
 
 impl SweepMenu {
@@ -787,16 +896,30 @@ fn sweep_probe(sel: SweepSelection, with_conditional: bool) -> Vec<SweepMenu> {
         sweep_plant_query(&mut h);
         h.run_steps(2);
     }
-    let cell_items = grid::cell_menu_items(h.state_mut());
-    let cell_letters = grid::cell_menu_letters(&cell_items);
+    let cell_entries = grid::cell_menu_entries(h.state_mut());
+    let cell_letters = grid::cell_menu_letters(&cell_entries);
+    let cell_items: Vec<(&str, &str)> = cell_entries
+        .iter()
+        .map(|e| match e {
+            grid::CellMenuEntry::Item(label, id) => (*label, *id),
+            grid::CellMenuEntry::Group(label, gid, _) => (*label, *gid),
+        })
+        .collect();
+    let cell_groups: Vec<(&'static str, Vec<(&'static str, &'static str)>)> = cell_entries
+        .iter()
+        .filter_map(|e| match e {
+            grid::CellMenuEntry::Group(_, gid, items) => Some((*gid, items.clone())),
+            _ => None,
+        })
+        .collect();
     let row_items = grid::header_menu_items(h.state_mut(), true);
     let row_letters = grid::header_menu_letters(&row_items);
     let col_items = grid::header_menu_items(h.state_mut(), false);
     let col_letters = grid::header_menu_letters(&col_items);
     vec![
-        SweepMenu { version: "cell", items: cell_items, letters: cell_letters },
-        SweepMenu { version: "row header", items: row_items, letters: row_letters },
-        SweepMenu { version: "column header", items: col_items, letters: col_letters },
+        SweepMenu { version: "cell", items: cell_items, letters: cell_letters, groups: cell_groups },
+        SweepMenu { version: "row header", items: row_items, letters: row_letters, groups: Vec::new() },
+        SweepMenu { version: "column header", items: col_items, letters: col_letters, groups: Vec::new() },
     ]
 }
 
@@ -824,11 +947,44 @@ fn sweep_check_letters(sel: SweepSelection, menu: &SweepMenu, failures: &mut Vec
         ("Hide", 'h'),
         ("Paste Values", 'v'),
     ];
-    for (label, want) in FORCED {
-        if let Some(((row_label, row_id), letter)) = menu.items.iter().zip(&menu.letters).find(|((l, _), _)| *l == label)
-            && *letter != Some(want)
+    // The cell menu's top level answers to the WPS letters for its groups; the header
+    // menus keep the flat table above.
+    const FORCED_CELL: [(&str, char); 10] = [
+        ("Delete", 'd'),
+        ("Insert", 'i'),
+        ("Clear Contents", 'n'),
+        ("Pick From Drop-down List…", 'k'),
+        ("Filter", 'l'),
+        ("Sort", 'u'),
+        ("New Comment", 'm'),
+        ("Link…", 'h'),
+        ("Format Cells…", 'e'),
+        ("Paste Values", 'v'),
+    ];
+    let forced: &[(&str, char)] = if menu.version == "cell" { &FORCED_CELL } else { &FORCED };
+    for (label, want) in forced {
+        if let Some(((row_label, row_id), letter)) = menu.items.iter().zip(&menu.letters).find(|((l, _), _)| *l == *label)
+            && *letter != Some(*want)
         {
             failures.push(format!("[{} | {} | {row_label} ({row_id})] reserved letter '{want}' expected, got {letter:?}", sel.label(), menu.version));
+        }
+    }
+    // Inside a group the letters are scoped: unique there, with Insert Right holding R.
+    for (gid, items) in &menu.groups {
+        let gletters = grid::cell_menu_group_letters(items);
+        let mut gseen: std::collections::HashMap<char, &str> = std::collections::HashMap::new();
+        for ((label, _), letter) in items.iter().zip(&gletters) {
+            let Some(c) = letter else { continue };
+            if let Some(prev) = gseen.insert(*c, label) {
+                failures.push(format!(
+                    "[{} | {} | group {gid} | {label}] letter '{c}' is shared with '{prev}' inside the submenu",
+                    sel.label(),
+                    menu.version
+                ));
+            }
+            if *label == "Insert Columns to the Right" && *letter != Some('r') {
+                failures.push(format!("[{} | {} | group {gid} | {label}] reserved letter 'r' expected, got {letter:?}", sel.label(), menu.version));
+            }
         }
     }
 }
@@ -838,6 +994,31 @@ fn sweep_check_letters(sel: SweepSelection, menu: &SweepMenu, failures: &mut Vec
 /// no-op row). Base menus only: the conditional probe's Insert Copied Cells… row is not
 /// part of the Insert/Delete group under test.
 fn sweep_check_insert_delete(sel: SweepSelection, menu: &SweepMenu, failures: &mut Vec<String>) {
+    if menu.version == "cell" {
+        // The same assertions, one level down: the Delete/Insert groups' items carry the
+        // direct command (or the whole-sheet no-op), never the shift-dialog row.
+        for (gid, items) in &menu.groups {
+            if *gid != "delete" && *gid != "insert" {
+                continue;
+            }
+            for (label, id) in items {
+                if sel == SweepSelection::WholeSheet && *id != "ui:wholeSheetNoop" {
+                    failures.push(format!(
+                        "[{} | {} | group {gid} | {label} ({id})] whole-sheet Insert/Delete must be ui:wholeSheetNoop (or absent)",
+                        sel.label(),
+                        menu.version
+                    ));
+                } else if sel.is_whole_lines() && (matches!(*id, "ui:insertCells" | "ui:deleteCells") || label.ends_with('…')) {
+                    failures.push(format!(
+                        "[{} | {} | group {gid} | {label} ({id})] whole-line selection must offer the direct command, not the shift-dialog row",
+                        sel.label(),
+                        menu.version
+                    ));
+                }
+            }
+        }
+        return;
+    }
     for (label, id) in &menu.items {
         if *label == "-" || !(*label).starts_with("Delete") && !(*label).starts_with("Insert") {
             continue;
@@ -903,13 +1084,19 @@ fn selection_matrix_menus_keep_their_letters() {
             sweep_check_letters(sel, menu, &mut failures);
         }
         // The conditional probe only proves anything if the conditional rows actually appear.
-        for needed in ["Paste Values", "Insert Copied Cells…", "Refresh Query"] {
+        for needed in ["Paste Values", "Refresh Query"] {
             if !with[0].items.iter().any(|(label, _)| *label == needed) {
                 failures.push(format!(
                     "[{} | cell | {needed} (setup)] conditional probe did not produce the row; stability check would be vacuous for it",
                     sel.label()
                 ));
             }
+        }
+        if !with[0].groups.iter().flat_map(|(_, items)| items.iter()).any(|(label, _)| *label == "Insert Copied Cells…") {
+            failures.push(format!(
+                "[{} | cell | Insert Copied Cells… (setup)] conditional probe did not produce the row; stability check would be vacuous for it",
+                sel.label()
+            ));
         }
         for menu in &with[1..] {
             if !menu.items.iter().any(|(label, _)| *label == "Insert Copied Cells…") {

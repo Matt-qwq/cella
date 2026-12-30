@@ -193,8 +193,9 @@ fn has_comment(h: &Harness, cell: &str) -> bool {
 }
 
 /// Chain 4: Shift+F10 opens the cell menu at a dressed cell (value + bold +
-/// comment); typing Clear Contents' own menu letter runs exactly that clear:
-/// the value goes, the format and comment stay, and the grid never edits.
+/// comment); typing the Clear group's letter and then Clear Contents' own
+/// submenu letter runs exactly that clear: the value goes, the format and
+/// comment stay, and the grid never edits.
 #[test]
 fn cell_menu_letter_runs_clear_contents_only() {
     let mut s = Session::new();
@@ -206,17 +207,31 @@ fn cell_menu_letter_runs_clear_contents_only() {
     h.state_mut().session.execute("review.newComment", json!({"cell": "B3", "text": "a note", "author": "Ann"})).unwrap();
     assert!(bold(&h, "B3") && has_comment(&h, "B3"), "the cell is dressed before the menu opens");
 
-    let items = grid::cell_menu_items(h.state_mut());
-    let letters = grid::cell_menu_letters(&items);
-    let letter = items
+    let entries = grid::cell_menu_entries(h.state_mut());
+    let letters = grid::cell_menu_letters(&entries);
+    let (group_letter, letter) = entries
         .iter()
         .zip(letters.iter())
-        .find(|((_, id), _)| *id == "edit.clearContents")
-        .and_then(|(_, l)| *l)
-        .expect("Clear Contents holds a menu letter");
+        .find_map(|(entry, letter)| match entry {
+            grid::CellMenuEntry::Group(_, "clear", items) => {
+                let sub = grid::cell_menu_group_letters(items);
+                let own = items
+                    .iter()
+                    .zip(sub.iter())
+                    .find(|((_, id), _)| *id == "edit.clearContents")
+                    .and_then(|(_, l)| *l)
+                    .expect("Clear Contents holds a submenu letter");
+                Some((letter.expect("the Clear group holds a menu letter"), own))
+            }
+            _ => None,
+        })
+        .expect("the cell menu carries a Clear group");
 
     key(&mut h, Key::F10, Modifiers::SHIFT);
     assert!(h.state().grid.context_menu.is_some(), "Shift+F10 opens the cell menu");
+    h.input_mut().events.push(Event::Text(group_letter.to_string()));
+    h.run_steps(2);
+    assert!(h.state().grid.context_menu.is_some(), "the group letter opened the Clear submenu");
     h.input_mut().events.push(Event::Text(letter.to_string()));
     h.run_steps(2);
 

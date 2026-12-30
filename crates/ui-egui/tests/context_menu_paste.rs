@@ -239,7 +239,7 @@ fn paste_values_stays_reachable_when_the_menu_has_to_scroll() {
     assert!(menu.contains(values.center()), "the new row is inside the visible menu area");
 
     key(&mut h, Key::End, Modifiers::NONE);
-    let last = menu_row_rect(&h, "Link…").expect("the last row exists");
+    let last = menu_row_rect(&h, "Define Name…").expect("the last row exists");
     assert!(menu_rect(&h).contains(last.center()), "End scrolls the extra row's menu to its last item");
 }
 

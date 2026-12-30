@@ -1393,12 +1393,7 @@ pub fn menu_submenu(
     content: impl FnOnce(&mut egui::Ui),
 ) -> egui::Response {
     let resp = menu_row(ui, label, accel, enabled, false, width);
-    let t = Tokens::get(ui.ctx());
-    let at = pos2(resp.rect.right() - MENU_ARROW_RIGHT, resp.rect.center().y);
-    ui.painter().add(egui::Shape::line(
-        vec![pos2(at.x - 2.0, at.y - 3.5), pos2(at.x + 2.0, at.y), pos2(at.x - 2.0, at.y + 3.5)],
-        Stroke::new(1.25, if enabled { t.text_dim } else { t.text_disabled }),
-    ));
+    menu_submenu_arrow(ui, resp.rect, enabled);
     // Two hosts, two mechanisms. Inside an egui menu (the sheet tab menu) `SubMenu` is the one
     // that keeps the parent open; the grid's object menu is a plain `Area`, where that bookkeeping
     // has no menu stack to hang from, so it uses a memory popup, which the object menu's
@@ -1412,6 +1407,18 @@ pub fn menu_submenu(
         }
     }
     resp
+}
+
+/// The small right-pointing arrow a submenu row carries, in the column outside the keyboard
+/// letters (see [`menu_submenu`]). The cell menu draws its rows itself (icon and shortcut
+/// columns), so it paints the same arrow through here instead of forking the shape.
+pub fn menu_submenu_arrow(ui: &egui::Ui, rect: Rect, enabled: bool) {
+    let t = Tokens::get(ui.ctx());
+    let at = pos2(rect.right() - MENU_ARROW_RIGHT, rect.center().y);
+    ui.painter().add(egui::Shape::line(
+        vec![pos2(at.x - 2.0, at.y - 3.5), pos2(at.x + 2.0, at.y), pos2(at.x - 2.0, at.y + 3.5)],
+        Stroke::new(1.25, if enabled { t.text_dim } else { t.text_disabled }),
+    ));
 }
 
 /// Makes the menu's open item follow a typed letter (see [`menu_submenu`]).

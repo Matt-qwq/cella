@@ -85,6 +85,17 @@ fn menu_row_rect(h: &Harness, label: &str) -> Option<Rect> {
     h.query_all_by_label(label).find(|n| menu.contains(n.rect().center()) && (n.rect().height() - MENU_ROW_HEIGHT).abs() < 0.5).map(|n| n.rect())
 }
 
+fn submenu_rect(h: &Harness) -> Option<Rect> {
+    h.ctx.memory(|m| m.area_rect(Id::unique("cell_context_submenu")))
+}
+
+/// Hover a top-level menu row (by its painted label) until its submenu opens.
+fn hover_menu_row(h: &mut Harness, label: &str) {
+    let row = menu_row_rect(h, label).unwrap_or_else(|| panic!("the menu paints {label}"));
+    h.input_mut().events.push(Event::PointerMoved(row.center()));
+    h.run_steps(2);
+}
+
 fn painted_text_in(h: &Harness, area: Rect, text: &str) -> Option<Rect> {
     h.output().shapes.iter().find_map(|s| match &s.shape {
         Shape::Text(t) if t.galley.text() == text => {
@@ -97,18 +108,18 @@ fn painted_text_in(h: &Harness, area: Rect, text: &str) -> Option<Rect> {
 
 #[test]
 fn the_cell_menu_opens_below_the_cell_aligned_to_the_pointer() {
-    // Measured at 1200x800: the menu is 494 px tall (24 rows × 20 px + popup chrome), so
-    // below C5 it would end at 312 + 4 + 494 = 810, past the 800 px window, and above the
-    // cell it would start at 292 − 4 − 494 < 0. Neither fits, so place_menu takes the
-    // second retreat (beside the cell, right): measured [[232.0 292.0] − [577.2 786.0]] —
-    // fully inside the window, cell uncovered. At a real 1400×900 window the menu does
-    // fit below; see the_cell_menu_opens_below_the_cell_at_1400x900.
+    // Measured at 1200x800: the grouped menu is 394 px tall (19 rows × 20 px + popup
+    // chrome), so below C10 it would run past the 800 px window, and above the cell it
+    // would start above the window. Neither fits, so place_menu takes the second retreat
+    // (beside the cell, right), fully inside the window with the cell uncovered. At a real
+    // 1400×900 window the menu does fit below; see
+    // the_cell_menu_opens_below_the_cell_at_1400x900.
     let mut h = harness();
-    let at = right_click_cell(&mut h, "C5");
-    let cell = cell_rect(&h, "C5");
+    let at = right_click_cell(&mut h, "C10");
+    let cell = cell_rect(&h, "C10");
     let menu = menu_rect(&h);
     let bounds = h.ctx.content_rect();
-    assert!((menu.height() - 494.0).abs() <= 1.5, "measured menu height is 494 px at 1200x800: {menu:?}");
+    assert!((menu.height() - 394.0).abs() <= 1.5, "measured menu height is 394 px at 1200x800: {menu:?}");
     assert!(
         cell.bottom() + 4.0 + menu.height() > bounds.bottom() + 0.5,
         "setup: below the cell (bottom {}) plus the menu ({}) does not fit the 800 px window {bounds:?}",
@@ -123,21 +134,21 @@ fn the_cell_menu_opens_below_the_cell_aligned_to_the_pointer() {
     assert!((menu.top() - cell.top()).abs() <= 1.5, "menu {menu:?} should align its top with the cell {cell:?}");
     assert!(within(bounds, menu), "menu {menu:?} must stay inside the window");
     assert!(!menu.intersects(cell), "menu {menu:?} must not cover the clicked cell {cell:?}");
-    assert_eq!(active(&h), "C5", "a right-click selects the clicked cell, as before");
+    assert_eq!(active(&h), "C10", "a right-click selects the clicked cell, as before");
     let _ = at;
 }
 
 #[test]
 fn the_cell_menu_opens_below_the_cell_at_1400x900() {
-    // The real-window size: the same measured 494 px menu fits below C5
-    // (312 + 4 + 494 = 810 <= 900), so the preferred placement holds exactly — 4 px below
+    // The real-window size: the same measured 394 px menu fits below C5
+    // (312 + 4 + 394 = 710 <= 900), so the preferred placement holds exactly — 4 px below
     // the cell, left edge aligned to the pointer.
     let mut h = harness_at(vec2(1400.0, 900.0));
     let at = right_click_cell(&mut h, "C5");
     let cell = cell_rect(&h, "C5");
     let menu = menu_rect(&h);
     let bounds = h.ctx.content_rect();
-    assert!((menu.height() - 494.0).abs() <= 1.5, "measured menu height is 494 px at 1400x900: {menu:?}");
+    assert!((menu.height() - 394.0).abs() <= 1.5, "measured menu height is 394 px at 1400x900: {menu:?}");
     assert!(
         cell.bottom() + 4.0 + menu.height() <= bounds.bottom() + 0.5,
         "setup: below the cell (bottom {}) plus the menu ({}) fits the 900 px window {bounds:?}",
@@ -182,24 +193,27 @@ fn the_cell_menu_flips_above_a_cell_at_the_bottom_of_the_window() {
 
 #[test]
 fn a_640x420_window_keeps_the_menu_inside_and_scrolls_its_rows() {
-    let mut h = harness_at(vec2(640.0, 420.0));
-    // One extra row (Insert Copied Cells…) makes the menu taller than the window.
+    let mut h = harness_at(vec2(640.0, 360.0));
+    // Paste Values makes twenty top-level rows, taller than this window.
     h.state_mut().run("edit.copy", json!({"range": "A1"})).unwrap();
     h.run_steps(2);
-    right_click_cell(&mut h, "C5");
+    right_click_cell(&mut h, "B3");
     let bounds = h.ctx.content_rect();
     let menu = menu_rect(&h);
-    assert!(within(bounds, menu), "menu {menu:?} must be clamped to 640x420 {bounds:?}");
-    assert!(!menu.intersects(cell_rect(&h, "C5")), "menu {menu:?} must not cover the clicked cell");
-    assert!(menu.height() < 21.0 * 20.0 + 12.0, "the window caps the menu's height so its rows scroll");
-    assert!(menu_row_rect(&h, "Insert Copied Cells…").is_some(), "the extra row is offered");
+    assert!(within(bounds, menu), "menu {menu:?} must be clamped to the window {bounds:?}");
+    assert!(!menu.intersects(cell_rect(&h, "B3")), "menu {menu:?} must not cover the clicked cell");
+    assert!(menu.height() < 20.0 * 20.0 + 12.0, "the window caps the menu's height so its rows scroll");
+    // Insert Copied Cells… rides inside the Insert submenu now.
+    hover_menu_row(&mut h, "Insert");
+    let sub = submenu_rect(&h).expect("hovering Insert opens its submenu");
+    assert!(painted_text_in(&h, sub, "Insert Copied Cells…").is_some(), "the copied-cells row is offered in the submenu");
     // End walks to the last item and scrolls it into view instead of leaving it clipped.
     key(&mut h, Key::End, Modifiers::NONE);
-    let link = menu_row_rect(&h, "Link…").expect("the last item is in the menu");
-    assert!(menu_rect(&h).contains(link.center()), "End scrolled the last row into the menu: {menu:?} vs {link:?}");
-    assert_eq!(active(&h), "C5", "moving through the menu never moves the selection");
+    let last = menu_row_rect(&h, "Define Name…").expect("the last item is in the menu");
+    assert!(menu_rect(&h).contains(last.center()), "End scrolled the last row into the menu: {menu:?} vs {last:?}");
+    assert_eq!(active(&h), "B3", "moving through the menu never moves the selection");
     key(&mut h, Key::Enter, Modifiers::NONE);
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("insertLink"), "Enter ran the last item (Link…)");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("defineName"), "Enter ran the last item (Define Name…)");
 }
 
 #[test]
@@ -214,7 +228,7 @@ fn shift_f10_navigation_scrolls_the_menu_and_not_the_grid() {
     assert!(h.state().grid.context_menu.is_some(), "Shift+F10 opens the cell menu");
     let menu = menu_rect(&h);
     key(&mut h, Key::End, Modifiers::NONE);
-    let last = menu_row_rect(&h, "Link…").expect("the last item is in the menu");
+    let last = menu_row_rect(&h, "Define Name…").expect("the last item is in the menu");
     assert!(menu.contains(last.center()), "End scrolled the last row into view: {menu:?} vs {last:?}");
     assert_eq!(h.state().view().scroll, scroll, "menu keys must not scroll the grid behind it");
     assert_eq!(active(&h), "B3", "menu keys must not move the grid's selection");
@@ -271,7 +285,7 @@ fn the_cell_menu_shows_the_real_shortcuts_in_their_own_column() {
     assert!(right.windows(2).all(|w| (w[0] - w[1]).abs() <= 0.5), "the shortcuts share one right-aligned column: {right:?}");
     // The labels after the three icon rows start on one column, and no shortcut is invented for
     // the rows the app does not bind or for the temporary clipboard command.
-    let labels = ["Cut", "Copy", "Paste", "Paste Special…", "Insert…", "Delete…", "Clear Contents", "New Comment", "Format Cells…", "Link…"];
+    let labels = ["Cut", "Copy", "Paste", "Paste Special…", "Insert", "Delete", "Clear Contents", "New Comment", "Format Cells…", "Link…"];
     for label in labels {
         let row = painted_text_in(&h, menu, label).unwrap_or_else(|| panic!("the menu paints {label}"));
         let cut = painted_text_in(&h, menu, "Cut").unwrap();
@@ -289,16 +303,22 @@ fn clipped_shortcut_text_is_not_required_for_the_extra_rows() {
     h.run_steps(2);
     right_click_cell(&mut h, "C5");
     let menu = menu_rect(&h);
-    assert!(menu_row_rect(&h, "Insert Copied Cells…").is_some(), "the temporary command is in the menu");
-    for shortcut in ["Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+1", "Ctrl+K"] {
+    // The top-level rows keep their real shortcuts in their own column (Paste Values is
+    // among them and invents none).
+    for shortcut in ["Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+Alt+V", "Ctrl+Shift+F2", "Shift+F2", "Ctrl+1", "Ctrl+K"] {
         assert!(painted_text_in(&h, menu, shortcut).is_some(), "{shortcut} is still in the shortcut column");
     }
-    // The temporary row has no invented shortcut: there are exactly the same shortcut labels as
-    // the ordinary menu (Delete, Shift+F2 and Ctrl+K included; Refresh Query is not here).
-    let shortcuts = ["Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+Alt+V", "Ctrl+Shift+F2", "Shift+F2", "Ctrl+1", "Delete", "Ctrl+K", "Ctrl+Shift+=", "Ctrl+-"];
-    for shortcut in shortcuts {
-        assert!(painted_text_in(&h, menu, shortcut).is_some(), "{shortcut} is painted");
-    }
+    // The grouped rows' items are painted in their submenus when the group is hovered.
+    hover_menu_row(&mut h, "Insert");
+    let sub = submenu_rect(&h).expect("hovering Insert opens its submenu");
+    assert!(painted_text_in(&h, sub, "Insert Copied Cells…").is_some(), "the temporary command is in the Insert submenu");
+    assert!(painted_text_in(&h, sub, "Insert…").is_some(), "the shift dialog row is in the Insert submenu");
+    hover_menu_row(&mut h, "Delete");
+    let sub = submenu_rect(&h).expect("hovering Delete opens its submenu");
+    assert!(painted_text_in(&h, sub, "Delete…").is_some(), "the shift dialog row is in the Delete submenu");
+    hover_menu_row(&mut h, "Clear Contents");
+    let sub = submenu_rect(&h).expect("hovering Clear Contents opens its submenu");
+    assert!(painted_text_in(&h, sub, "Clear Contents").is_some(), "the first clearing row is in the Clear submenu");
 }
 
 #[test]
@@ -332,7 +352,7 @@ fn a_refresh_query_row_keeps_the_menu_inside_the_window() {
     assert!(within(bounds, menu), "with Refresh Query the menu still fits the window: {menu:?}");
     assert!(menu_row_rect(&h, "Refresh Query").is_some(), "the saved query's row is offered inside its answer");
     key(&mut h, Key::End, Modifiers::NONE);
-    assert!(menu_row_rect(&h, "Link…").is_some(), "End scrolls to the whole menu's last row");
+    assert!(menu_row_rect(&h, "Define Name…").is_some(), "End scrolls to the whole menu's last row");
     assert!(menu.height() < 22.0 * 20.0 + 12.0, "the extra rows scroll inside the window");
 }
 
@@ -518,22 +538,29 @@ fn a_narrow_menu_uses_the_clamped_inner_width_and_keeps_the_right_columns() {
         .shapes
         .iter()
         .find_map(|s| match &s.shape {
-            Shape::Text(t) if t.galley.text() == "F" => Some(Rect::from_min_size(t.pos, t.galley.size())),
+            Shape::Text(t) if t.galley.text() == "E" => {
+                let r = Rect::from_min_size(t.pos, t.galley.size());
+                menu.contains(r.center()).then_some(r)
+            }
             _ => None,
         })
-        .expect("the mnemonic column paints F");
+        .expect("the mnemonic column paints E");
     assert!((letter.right() - (cells.right() - MENU_LETTER_RIGHT)).abs() <= 0.5, "the mnemonic letter keeps its right-edge column");
 }
 
 #[test]
 fn an_elided_menu_label_keeps_the_full_text_in_its_tooltip_and_the_shortcut_is_whole() {
-    let mut h = harness_at(vec2(260.0, 420.0));
-    right_click_cell(&mut h, "C5");
+    // Narrow enough that the clamped submenu cannot fit the long label whole.
+    let mut h = harness_at(vec2(200.0, 420.0));
+    right_click_cell(&mut h, "B3");
+    // The long row is the Filter submenu's one item now; hovering the group opens it.
+    hover_menu_row(&mut h, "Filter");
+    let sub = submenu_rect(&h).expect("hovering Filter opens its submenu");
     let full = "Filter by Selected Cell's Value";
-    let row = menu_row_rect(&h, full).expect("the elided row is accessible under its full label");
+    let row = h.query_all_by_label(full).find(|n| sub.contains(n.rect().center())).expect("the elided row is accessible under its full label");
     let before = h.query_all_by_label(full).count();
     h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
-    h.hover_at(row.center());
+    h.hover_at(row.rect().center());
     h.run_steps(3);
     let after = h.query_all_by_label(full).count();
     assert!(after > before, "hovering the elided row shows the full label in a tooltip");
@@ -550,15 +577,18 @@ fn an_elided_menu_label_keeps_the_full_text_in_its_tooltip_and_the_shortcut_is_w
     }
     let cells = menu_row_rect(&h, "Format Cells…").expect("the last rows are reachable");
     let m = painted_texts_in(&h, menu);
-    assert!(m.iter().any(|text| text.as_str() == "F"), "the mnemonic letter F is painted: {m:?}");
+    assert!(m.iter().any(|text| text.as_str() == "E"), "the mnemonic letter E is painted: {m:?}");
     let letter = h
         .output()
         .shapes
         .iter()
         .find_map(|s| match &s.shape {
-            Shape::Text(t) if t.galley.text() == "F" => Some(Rect::from_min_size(t.pos, t.galley.size())),
+            Shape::Text(t) if t.galley.text() == "E" => {
+                let r = Rect::from_min_size(t.pos, t.galley.size());
+                menu.contains(r.center()).then_some(r)
+            }
             _ => None,
         })
-        .expect("the mnemonic column paints F");
+        .expect("the mnemonic column paints E");
     assert!((letter.right() - (cells.right() - MENU_LETTER_RIGHT)).abs() <= 0.5, "the mnemonic letter keeps its right-edge column");
 }

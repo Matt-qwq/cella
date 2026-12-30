@@ -240,6 +240,14 @@ pub struct GridState {
     pub header_menu: Option<(Pos2, bool)>,
     /// Where the keyboard is in the open context menu (cell or row/column header), if any.
     pub menu_nav: Option<MenuNav>,
+    /// The cell menu's open submenu: the index of its group row in the top-level entries
+    /// (WPS groups Delete/Insert/Clear/Filter/Sort under submenu rows). `None` when no
+    /// submenu is up; hovering a group row or typing its letter opens it.
+    pub menu_submenu: Option<usize>,
+    /// The keyboard-selected item inside the open submenu, when the keyboard entered it
+    /// (ArrowRight/Enter on the group row, or its letter). `None` for a pointer-opened
+    /// submenu, whose highlight follows the pointer alone.
+    pub menu_submenu_nav: Option<usize>,
     /// Page Layout view pagination, cached per (doc uid, revision, sheet, rows, columns).
     pub paper: Option<crate::paper_view::PaperCache>,
     /// Header or footer being edited in place (Page Layout view).
@@ -5577,9 +5585,39 @@ fn insert_columns_to_right(app: &mut SheetApp) {
 
 /// The rows of the cell menu, as data: the tests sweep this list so a new row cannot arrive
 /// without its letter, and the menu itself is only the renderer of it.
-pub fn cell_menu_items(app: &mut SheetApp) -> Vec<(&'static str, &'static str)> {
+/// One row of the cell menu: a plain action, or a group whose items open in a submenu,
+/// as WPS groups Delete/Insert/Clear/Filter/Sort (see `plan/wps-detail-parity.md`).
+/// Separators are `Item("-", "")`, as in the flat lists the header menus still use.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CellMenuEntry {
+    Item(&'static str, &'static str),
+    /// Label, group id, items.
+    Group(&'static str, &'static str, Vec<(&'static str, &'static str)>),
+}
+
+impl CellMenuEntry {
+    pub fn label(&self) -> &'static str {
+        match self {
+            CellMenuEntry::Item(label, _) | CellMenuEntry::Group(label, ..) => label,
+        }
+    }
+
+    pub fn is_group(&self) -> bool {
+        matches!(self, CellMenuEntry::Group(..))
+    }
+
+    /// The group's items, or the row itself as a one-item list for a plain action.
+    pub fn items(&self) -> Vec<(&'static str, &'static str)> {
+        match self {
+            CellMenuEntry::Item(label, id) => vec![(*label, *id)],
+            CellMenuEntry::Group(_, _, items) => items.clone(),
+        }
+    }
+}
+
+pub fn cell_menu_entries(app: &mut SheetApp) -> Vec<CellMenuEntry> {
     let paste_values = paste_values_available(app);
-    cell_menu_items_with(app, paste_values)
+    cell_menu_entries_with(app, paste_values)
 }
 
 /// Whether the selection is the whole sheet (every area spans all rows and all columns, as
@@ -5663,50 +5701,56 @@ fn cell_menu_insert_items(app: &SheetApp) -> Vec<(&'static str, &'static str)> {
 /// The rows for an open menu. `paste_values` is decided when the menu opens and stays
 /// for its lifetime, so a clipboard read cannot make a row disappear and move the ones
 /// below it under the pointer or the keyboard.
-fn cell_menu_items_with(app: &mut SheetApp, paste_values: bool) -> Vec<(&'static str, &'static str)> {
-    let insert_copied = insert_copied_item(app);
-    let mut items: Vec<(&str, &str)> = vec![
-        ("Cut", "edit.cut"),
-        ("Copy", "edit.copy"),
-        ("Paste", "edit.paste"),
-        ("Paste Special…", "ui:pasteSpecial"),
-        ("-", ""),
-        cell_menu_delete_item(app),
+///
+/// WPS order (probed 2026-12-30, `plan/wps-detail-parity.md`): clipboard first, then the
+/// Delete/Insert/Clear groups, Pick From Drop-down, Filter, Sort, the comment rows, Link,
+/// Format Painter and Format Cells. Cella-only rows WPS does not carry (Paste Special and
+/// Paste Values in the clipboard block, New Note after New Comment, Insert Copied Cells
+/// inside Insert, Define Name at the end) keep their places beside their WPS neighbours so
+/// no command leaves the menu.
+fn cell_menu_entries_with(app: &mut SheetApp, paste_values: bool) -> Vec<CellMenuEntry> {
+    use CellMenuEntry::{Group, Item};
+    let mut insert_items = cell_menu_insert_items(app);
+    if let Some(item) = insert_copied_item(app) {
+        insert_items.push(item);
+    }
+    let mut entries: Vec<CellMenuEntry> = vec![Item("Cut", "edit.cut"), Item("Copy", "edit.copy"), Item("Paste", "edit.paste")];
+    if paste_values {
+        entries.push(Item("Paste Values", "ui:pasteValues"));
+    }
+    entries.extend([
+        Item("Paste Special…", "ui:pasteSpecial"),
+        Item("-", ""),
+        // The delete row keeps its direct/dialog shape (see `cell_menu_delete_item`); only
+        // its home changes, from a flat row to the Delete group's one item.
+        Group("Delete", "delete", vec![cell_menu_delete_item(app)]),
+        Group("Insert", "insert", insert_items),
         // The clearing group: Clear Contents first (the Delete-key action, where it always
         // sat), then the ribbon Clearing group's other commands under their own names, so
         // each row removes exactly what its label says and nothing else.
-        ("Clear Contents", "edit.clearContents"),
-        ("Clear All", "edit.clearAll"),
-        ("Clear Formats", "edit.clearFormats"),
-        ("Clear Comments and Notes", "edit.clearComments"),
-        ("Clear Hyperlinks", "edit.clearHyperlinks"),
-        ("-", ""),
-        ("Filter by Selected Cell's Value", "ui:filterValue"),
-        ("Sort A to Z", "data.sortAscending"),
-        ("Sort Z to A", "data.sortDescending"),
-        ("-", ""),
-        ("New Comment", "ui:newComment"),
-        ("New Note", "ui:newNote"),
-        ("-", ""),
-        ("Format Cells…", "ui:formatCells"),
-        ("Pick From Drop-down List…", "ui:pickList"),
-        ("Define Name…", "ui:defineName"),
-        ("Link…", "ui:insertLink"),
-    ];
-    // The Insert row(s) sit between the first separator and Delete.
-    for (n, item) in cell_menu_insert_items(app).into_iter().enumerate() {
-        items.insert(5 + n, item);
-    }
-    if paste_values {
-        items.insert(3, ("Paste Values", "ui:pasteValues"));
-    }
-    if let Some(item) = insert_copied
-        && let Some(after_insert) = items.iter().position(|(_, id)| {
-            matches!(*id, "ui:insertCells" | "ui:wholeSheetNoop" | "home.insertColumns" | "ui:insertColumnsRight" | "home.insertRows")
-        })
-    {
-        items.insert(after_insert + 1, item);
-    }
+        Group(
+            "Clear Contents",
+            "clear",
+            vec![
+                ("Clear Contents", "edit.clearContents"),
+                ("Clear All", "edit.clearAll"),
+                ("Clear Formats", "edit.clearFormats"),
+                ("Clear Comments and Notes", "edit.clearComments"),
+                ("Clear Hyperlinks", "edit.clearHyperlinks"),
+            ],
+        ),
+        Item("Pick From Drop-down List…", "ui:pickList"),
+        Group("Filter", "filter", vec![("Filter by Selected Cell's Value", "ui:filterValue")]),
+        Group("Sort", "sort", vec![("Sort A to Z", "data.sortAscending"), ("Sort Z to A", "data.sortDescending")]),
+        Item("-", ""),
+        Item("New Comment", "ui:newComment"),
+        Item("New Note", "ui:newNote"),
+        Item("-", ""),
+        Item("Link…", "ui:insertLink"),
+        Item("Format Painter", "edit.formatPainter"),
+        Item("Format Cells…", "ui:formatCells"),
+        Item("Define Name…", "ui:defineName"),
+    ]);
     // A saved SQL query's answer can be refreshed from the area it lands in, which is the gesture a
     // person reaches for when they see the badge on it.
     // A saved query's answer can be refreshed from the area it lands in, which is the gesture the
@@ -5718,10 +5762,10 @@ fn cell_menu_items_with(app: &mut SheetApp, paste_values: bool) -> Vec<(&'static
         query_covering(&d.wb, &sh.name, cell).map(str::to_string)
     });
     if query.is_some() {
-        items.insert(0, ("Refresh Query", "ui:refreshQuery"));
-        items.insert(1, ("-", ""));
+        entries.insert(0, Item("Refresh Query", "ui:refreshQuery"));
+        entries.insert(1, Item("-", ""));
     }
-    items
+    entries
 }
 
 /// Whether the cell menu may offer Paste Values: Cella itself copied a block (a cut is not a
@@ -5767,19 +5811,16 @@ fn menu_paste_values(app: &mut SheetApp, ui: &egui::Ui) -> bool {
     available
 }
 
-/// The grid menus' mnemonics over the plain sequential pool ([`crate::widgets::menu_letters`]),
-/// with some rows holding a letter of their own, as WPS/Excel spell them: Insert Columns to the
-/// Right answers to R, Format Cells… (cell and header menus) to F, Link… (cell menu) to L and
-/// Hide (header menus) to H; Paste Values (cell menu only) answers to V. The reserved letters
-/// are held before the pool runs, so rows that would have taken them in order (Clear Contents
-/// took L, Filter by Selected Cell's Value took F, Clear Hyperlinks took H in the column
-/// header) slide to their next free letter instead, as Clear Formats already slides past R.
-/// Paste Values stays outside the pool entirely, so adding it cannot take A from Paste
-/// Special, S from Sort A to Z, or T from the rows after it. The conditional rows (Insert
-/// Copied Cells, Refresh Query) stay outside the pool too: they appear only with a clipboard
-/// copy or a saved query underneath, and in the pool they would take N from New Comment
-/// (N→W) and R from Insert Right the moment they show up. They take a leftover letter
-/// afterwards, if one is left in their own label.
+/// The header menus' (and cell-menu submenus') mnemonics over the plain sequential pool
+/// ([`crate::widgets::menu_letters`]), with some rows holding a letter of their own, as
+/// WPS/Excel spell them: Insert Columns to the Right answers to R, Format Cells… to F and
+/// Hide (header menus) to H; the cell menu's top level has its own table
+/// ([`cell_menu_letters`], WPS letters for its groups) and Paste Values' V lives there.
+/// The reserved letters are held before the pool runs, so rows that would have taken them
+/// in order slide to their next free letter instead. The conditional rows (Insert Copied
+/// Cells, Refresh Query) stay outside the pool too: they appear only with a clipboard
+/// copy or a saved query underneath. They take a leftover letter afterwards, if one is
+/// left in their own label.
 fn menu_letters_with_forced_rows(items: &[(&str, &str)]) -> Vec<Option<char>> {
     fn forced_letter(label: &str, id: &str) -> Option<char> {
         Some(match (label, id) {
@@ -5833,8 +5874,80 @@ fn menu_letters_with_forced_rows(items: &[(&str, &str)]) -> Vec<Option<char>> {
     letters
 }
 
-/// The cell menu's letters: [`menu_letters_with_forced_rows`].
-pub fn cell_menu_letters(items: &[(&str, &str)]) -> Vec<Option<char>> {
+/// The cell menu's top-level letters, over [`CellMenuEntry`]s: the WPS letters for the
+/// grouped rows (Delete D, Insert I, Clear Contents N, Pick From Drop-down List K, Filter L,
+/// Sort U, New Comment M, Link H, Format Cells E), the clipboard block's established
+/// C/O/P/A held for Cut/Copy/Paste/Paste Special, and Paste Values' V. Held letters are
+/// reserved before the first-free-letter pool runs, so a pool row slides to its next label
+/// letter instead of stealing one (New Note takes W once N and E are held; Format Painter
+/// takes R because Copy holds O). The conditional rows (Paste Values, Refresh Query) stay
+/// outside the pool, exactly as in [`menu_letters_with_forced_rows`], so their appearing
+/// cannot move any other row's letter.
+pub fn cell_menu_letters(entries: &[CellMenuEntry]) -> Vec<Option<char>> {
+    fn forced(entry: &CellMenuEntry) -> Option<char> {
+        Some(match entry {
+            CellMenuEntry::Group(_, "delete", _) => 'd',
+            CellMenuEntry::Group(_, "insert", _) => 'i',
+            CellMenuEntry::Group(_, "clear", _) => 'n',
+            CellMenuEntry::Group(_, "filter", _) => 'l',
+            CellMenuEntry::Group(_, "sort", _) => 'u',
+            CellMenuEntry::Item(_, "edit.cut") => 'c',
+            CellMenuEntry::Item(_, "edit.copy") => 'o',
+            CellMenuEntry::Item(_, "edit.paste") => 'p',
+            CellMenuEntry::Item(_, "ui:pasteSpecial") => 'a',
+            CellMenuEntry::Item(_, "ui:pickList") => 'k',
+            CellMenuEntry::Item(_, "ui:newComment") => 'm',
+            CellMenuEntry::Item(_, "ui:insertLink") => 'h',
+            CellMenuEntry::Item(_, "ui:formatCells") => 'e',
+            // F is Define's own third letter, held so Format Painter's pool run (which
+            // precedes it in the menu) cannot take it and leave Define Name letterless.
+            CellMenuEntry::Item(_, "ui:defineName") => 'f',
+            _ => return None,
+        })
+    }
+    fn conditional(entry: &CellMenuEntry) -> bool {
+        matches!(entry, CellMenuEntry::Item(_, "ui:pasteValues" | "ui:refreshQuery"))
+    }
+    fn first_free(label: &str, used: &[char]) -> Option<char> {
+        label.chars().filter(char::is_ascii_alphabetic).map(|c| c.to_ascii_lowercase()).find(|c| !used.contains(c))
+    }
+    let mut used: Vec<char> = entries.iter().filter_map(forced).collect();
+    let mut letters: Vec<Option<char>> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if conditional(entry) {
+            letters.push(None);
+            continue;
+        }
+        if let Some(c) = forced(entry) {
+            letters.push(Some(c));
+            continue;
+        }
+        let letter = first_free(entry.label(), &used);
+        if let Some(c) = letter {
+            used.push(c);
+        }
+        letters.push(letter);
+    }
+    for (index, entry) in entries.iter().enumerate() {
+        if !conditional(entry) || matches!(entry, CellMenuEntry::Item(_, "ui:pasteValues")) {
+            continue;
+        }
+        if let Some(c) = first_free(entry.label(), &used) {
+            used.push(c);
+            letters[index] = Some(c);
+        }
+    }
+    if let Some(index) = entries.iter().position(|e| matches!(e, CellMenuEntry::Item(_, "ui:pasteValues")))
+        && !used.contains(&'v')
+    {
+        letters[index] = Some('v');
+    }
+    letters
+}
+
+/// A submenu's letters, scoped to the submenu: the same forced-row pool the header menus
+/// use (Insert Columns to the Right keeps R), but no other menu's letters constrain it.
+pub fn cell_menu_group_letters(items: &[(&str, &str)]) -> Vec<Option<char>> {
     menu_letters_with_forced_rows(items)
 }
 
@@ -5934,38 +6047,170 @@ fn cell_menu_shortcut_text(mut fits: impl FnMut(&str) -> bool, id: &str, mac: bo
     Some(shortcut_ascii(shortcut))
 }
 
-/// The icons the cell menu uses: only the three clipboard rows, and only icons the app already
-/// draws.
+/// The icons the cell menu uses: the three clipboard rows and Format Painter, and only icons
+/// the app already draws.
 fn cell_menu_icon(id: &str) -> Option<Icon> {
     match id {
         "edit.cut" => Some(Icon::Cut),
         "edit.copy" => Some(Icon::Copy),
         "edit.paste" => Some(Icon::Paste),
+        "edit.formatPainter" => Some(Icon::Brush),
         _ => None,
     }
+}
+
+/// The first menu letter the pending input carries, without consuming it: the cell menu
+/// peeks before deciding whether a letter belongs to the open submenu or to the top level
+/// (see [`context_menu`]). Mirrors [`crate::widgets::typed_menu_letter`]'s text-field bail.
+fn peek_menu_letter(ui: &egui::Ui) -> Option<char> {
+    if let Some(id) = ui.memory(|m| m.focused())
+        && egui::text_edit::TextEditState::load(ui.ctx(), id).is_some()
+    {
+        return None;
+    }
+    ui.input(|i| {
+        i.events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::Text(t) => t.chars().find(|c| c.is_ascii_alphabetic()).map(|c| c.to_ascii_lowercase()),
+                _ => None,
+            })
+            .next()
+    })
 }
 
 fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: &Sheet) {
     let Some(at) = app.grid.context_menu else { return };
     let paste_values = menu_paste_values(app, ui);
-    let items = cell_menu_items_with(app, paste_values);
-    // Letters, as WPS and Excel take them even in a Chinese menu: right-click, D, the row is
-    // deleted. The old rows keep their list-order letters; Paste Values owns V.
-    let letters = cell_menu_letters(&items);
-    let typed = crate::widgets::typed_menu_letter(ui);
-    let (keys_closed, activate, nav_pressed) = menu_keys(ui, &items, &mut app.grid.menu_nav);
-    let mut close = keys_closed;
+    let entries = cell_menu_entries_with(app, paste_values);
+    // Letters, as WPS and Excel take them even in a Chinese menu: right-click, D, the Delete
+    // submenu opens; a second D runs its row. Paste Values owns V.
+    let letters = cell_menu_letters(&entries);
+    // Flat label/id view for `menu_keys`: a group row participates in arrow navigation like
+    // any row; activating it opens its submenu instead of running (intercepted below).
+    let top_items: Vec<(&'static str, &'static str)> = entries
+        .iter()
+        .map(|e| match e {
+            CellMenuEntry::Item(label, id) => (*label, *id),
+            CellMenuEntry::Group(label, ..) => (*label, ""),
+        })
+        .collect();
+    // The submenu left open by an earlier frame, if it is still a group in today's entries.
+    let open_group = app.grid.menu_submenu.filter(|&gi| matches!(entries.get(gi), Some(CellMenuEntry::Group(..))));
+    if app.grid.menu_submenu != open_group {
+        app.grid.menu_submenu = open_group;
+        app.grid.menu_submenu_nav = None;
+    }
+    let mut close = false;
     let mut run = None;
+    let mut activate = None;
+    let mut nav_pressed = false;
+    let mut typed = None;
+    // A typed letter belongs to the deepest open menu: while a submenu is up (hovered or
+    // keyboard-entered alike), a letter one of its rows owns is left for `menu_list` below
+    // to consume; any other letter is read here for the top level, where it may switch
+    // groups or run a row.
+    if let Some(gi) = open_group {
+        let gitems = entries[gi].items();
+        let sub_letters = cell_menu_group_letters(&gitems);
+        let peeked = peek_menu_letter(ui);
+        if peeked.is_none_or(|c| !sub_letters.contains(&Some(c))) {
+            typed = crate::widgets::typed_menu_letter(ui);
+        }
+    } else {
+        typed = crate::widgets::typed_menu_letter(ui);
+    }
+    if let Some(gi) = open_group.filter(|_| app.grid.menu_submenu_nav.is_some()) {
+        // The keyboard is inside the submenu: arrows, Enter and Escape belong to it, and a
+        // typed letter belongs to its rows first (the deepest open menu takes the letter,
+        // as the ribbon menus do). A letter no submenu row owns falls through to the top
+        // level, where it may switch groups or run a row.
+        let gitems = entries[gi].items();
+        let plain = egui::Modifiers::NONE;
+        let (down, up, home, end, enter, space, escape, left) = ui.input_mut(|i| {
+            (
+                i.consume_key(plain, egui::Key::ArrowDown),
+                i.consume_key(plain, egui::Key::ArrowUp),
+                i.consume_key(plain, egui::Key::Home),
+                i.consume_key(plain, egui::Key::End),
+                i.consume_key(plain, egui::Key::Enter),
+                i.consume_key(plain, egui::Key::Space),
+                i.consume_key(plain, egui::Key::Escape),
+                i.consume_key(plain, egui::Key::ArrowLeft),
+            )
+        });
+        // Space also arrives as text: it must not start editing the cell behind the menu.
+        ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(text) if text.trim().is_empty())));
+        if escape || left {
+            app.grid.menu_submenu_nav = None;
+            app.grid.menu_nav = Some(MenuNav { items: entries.len(), selected: gi });
+        } else if !gitems.is_empty() {
+            let n = gitems.len();
+            let cur = app.grid.menu_submenu_nav.unwrap_or(0).min(n - 1);
+            let next = if home {
+                0
+            } else if end {
+                n - 1
+            } else if down {
+                (cur + 1) % n
+            } else if up {
+                (cur + n - 1) % n
+            } else {
+                cur
+            };
+            app.grid.menu_submenu_nav = Some(next);
+            if enter || space {
+                close = true;
+                run = Some(gitems[next].1);
+            }
+        }
+    } else {
+        let (keys_closed, act, moved) = menu_keys(ui, &top_items, &mut app.grid.menu_nav);
+        close = keys_closed;
+        activate = act;
+        nav_pressed = moved;
+        // ArrowRight on a highlighted group row, and Enter/Space on it, enter its submenu
+        // from the keyboard instead of running anything.
+        let right = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight));
+        if right
+            && let Some(sel) = app.grid.menu_nav.filter(|n| n.items == entries.len()).map(|n| n.selected)
+            && matches!(entries.get(sel), Some(CellMenuEntry::Group(..)))
+        {
+            app.grid.menu_submenu = Some(sel);
+            app.grid.menu_submenu_nav = Some(0);
+        }
+        if let Some(ai) = activate
+            && matches!(entries.get(ai), Some(CellMenuEntry::Group(..)))
+        {
+            app.grid.menu_submenu = Some(ai);
+            app.grid.menu_submenu_nav = Some(0);
+            activate = None;
+        }
+    }
     let hover_moved = ui.input(|i| i.pointer.delta().length_sq() > 0.0);
     let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
     let lang = crate::i18n::current(ui.ctx());
-    let translated: Vec<&str> = items.iter().map(|(label, _)| lang.tr(label)).collect();
+    let translated: Vec<&str> = entries.iter().map(|e| lang.tr(e.label())).collect();
     let shortcuts: Vec<Option<String>> = {
         let font = crate::theme::ui_font(11.0);
         // One font lock for the whole menu, not one per row.
-        ui.ctx().fonts_mut(|f| items.iter().map(|(_, id)| cell_menu_shortcut_text(|text| f.has_glyphs(&font, text), id, mac)).collect())
+        ui.ctx().fonts_mut(|f| {
+            entries
+                .iter()
+                .map(|e| match e {
+                    CellMenuEntry::Item(_, id) => cell_menu_shortcut_text(|text| f.has_glyphs(&font, text), id, mac),
+                    CellMenuEntry::Group(..) => None,
+                })
+                .collect()
+        })
     };
-    let icons: Vec<Option<Icon>> = items.iter().map(|(_, id)| cell_menu_icon(id)).collect();
+    let icons: Vec<Option<Icon>> = entries
+        .iter()
+        .map(|e| match e {
+            CellMenuEntry::Item(_, id) => cell_menu_icon(id),
+            CellMenuEntry::Group(..) => None,
+        })
+        .collect();
     let label_width = crate::widgets::menu_label_width(ui, &translated);
     let shortcut_min = {
         let refs: Vec<Option<&str>> = shortcuts.iter().map(|shortcut| shortcut.as_deref()).collect();
@@ -5977,7 +6222,7 @@ fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: &Sheet) {
     let margin = ui.style().spacing.menu_margin.sum();
     let stroke = ui.style().visuals.window_stroke().width;
     let chrome = margin + vec2(2.0 * stroke, 2.0 * stroke);
-    let rows = items.len() as f32 * crate::widgets::MENU_ROW_HEIGHT;
+    let rows = entries.len() as f32 * crate::widgets::MENU_ROW_HEIGHT;
     // The cell the menu belongs to: the right-clicked cell, or the active one for Shift+F10.
     // Both open paths record it (in `menu_cell`) once, so scrolling or zooming the grid while the
     // menu is open cannot switch a multi-cell selection's menu to another cell.
@@ -5991,6 +6236,8 @@ fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: &Sheet) {
     let inner_width = (placed.width() - chrome.x).max(0.0);
     let content_height = (placed.height() - chrome.y).max(0.0);
     let viewport_height = rows.min(content_height);
+    // Each group row's rectangle, for the submenu's anchor; filled as the rows are drawn.
+    let mut group_rects: Vec<Option<Rect>> = vec![None; entries.len()];
     let resp = egui::Area::new(egui::Id::unique("cell_context")).fixed_pos(placed.min).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             // Rows touch, as in a menu, and the separators carry the breathing room.
@@ -6005,16 +6252,17 @@ fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: &Sheet) {
                 .show(ui, |ui| {
                     let row_width = ui.available_width();
                     let shortcut_width = crate::widgets::menu_shortcut_column_width(row_width, label_width, shortcut_min, true);
-                    for (index, (label, id)) in items.iter().enumerate() {
-                        if *label == "-" {
+                    for (index, entry) in entries.iter().enumerate() {
+                        let label = entry.label();
+                        if label == "-" {
                             crate::widgets::menu_separator(ui, row_width);
                             continue;
                         }
-                        let selected = app.grid.menu_nav.is_some_and(|n| n.items == items.len() && n.selected == index);
+                        let selected = app.grid.menu_nav.is_some_and(|n| n.items == entries.len() && n.selected == index);
                         let accel = letters.get(index).copied().flatten();
                         let row = crate::widgets::menu_row_with_columns_fitted(
                             ui,
-                            translated.get(index).copied().unwrap_or(*label),
+                            translated.get(index).copied().unwrap_or(label),
                             accel,
                             shortcuts.get(index).and_then(|s| s.as_deref()),
                             icons.get(index).copied().flatten(),
@@ -6024,6 +6272,10 @@ fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: &Sheet) {
                             row_width,
                             shortcut_width,
                         );
+                        if entry.is_group() {
+                            crate::widgets::menu_submenu_arrow(ui, row.rect, true);
+                            group_rects[index] = Some(row.rect);
+                        }
                         // The keyboard highlight follows the rows into view, as a scrollable menu
                         // must; the pointer cannot reach a row that is not drawn. This also runs
                         // for Home/End on the row already highlighted, which must still scroll back.
@@ -6031,17 +6283,106 @@ fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: &Sheet) {
                             row.scroll_to_me(Some(egui::Align::Center));
                         }
                         if hover_moved && row.hovered() {
-                            app.grid.menu_nav = Some(MenuNav { items: items.len(), selected: index });
+                            app.grid.menu_nav = Some(MenuNav { items: entries.len(), selected: index });
+                            // The pointer owns the submenu: a group row opens its group, any
+                            // other row closes it. Moving into the submenu itself hovers no
+                            // top row, so it leaves the open group alone.
+                            app.grid.menu_submenu_nav = None;
+                            app.grid.menu_submenu = entry.is_group().then_some(index);
                         }
                         let by_letter = typed.is_some() && typed == letters.get(index).copied().flatten();
-                        if row.clicked() || activate == Some(index) || by_letter {
-                            close = true;
-                            run = Some(*id);
+                        match entry {
+                            CellMenuEntry::Group(..) => {
+                                if row.clicked() || activate == Some(index) || by_letter {
+                                    app.grid.menu_submenu = Some(index);
+                                    if activate != Some(index) {
+                                        app.grid.menu_submenu_nav = None;
+                                    }
+                                    app.grid.menu_nav = Some(MenuNav { items: entries.len(), selected: index });
+                                }
+                            }
+                            CellMenuEntry::Item(_, id) => {
+                                if row.clicked() || activate == Some(index) || by_letter {
+                                    close = true;
+                                    run = Some(*id);
+                                }
+                            }
                         }
                     }
                 });
         });
     });
+    // The open group's submenu, beside its row: rows drawn with the shared `menu_row`
+    // renderer, but letters from `cell_menu_group_letters` — `menu_list`'s own pool would
+    // answer N for Insert Columns to the Right where the routing above (and WPS) holds R.
+    // The letter this frame is read here when the top level peeked it for this submenu.
+    let mut submenu_rect: Option<Rect> = None;
+    let mut submenu_hovered = false;
+    if let Some(gi) = app.grid.menu_submenu.filter(|&i| matches!(entries.get(i), Some(CellMenuEntry::Group(..))))
+        && let Some(parent) = group_rects.get(gi).copied().flatten()
+        && placed.contains(parent.center())
+        && let CellMenuEntry::Group(_, _, gitems) = &entries[gi]
+    {
+        let glabels: Vec<&str> = gitems.iter().map(|(label, _)| lang.tr(label)).collect();
+        // The submenu rows carry the same shortcut column as the top level (Delete… shows
+        // Ctrl+- there), so the width and the elision follow the top-level rules.
+        let gshortcuts: Vec<Option<String>> = {
+            let font = crate::theme::ui_font(11.0);
+            ui.ctx().fonts_mut(|f| gitems.iter().map(|(_, id)| cell_menu_shortcut_text(|text| f.has_glyphs(&font, text), id, mac)).collect())
+        };
+        let gwidth = crate::widgets::menu_width_with_columns(ui, &glabels, false, 190.0);
+        // A submenu wider than the window is clamped like the top menu was, so its labels
+        // elide (with the hover tooltip) instead of running off-screen.
+        let bounds = ui.ctx().content_rect();
+        let gwidth = gwidth.min((bounds.width() - chrome.x).max(0.0));
+        let glabel_width = crate::widgets::menu_label_width(ui, &glabels);
+        let gshortcut_min = {
+            let refs: Vec<Option<&str>> = gshortcuts.iter().map(|shortcut| shortcut.as_deref()).collect();
+            crate::widgets::menu_shortcut_text_width(ui, &refs)
+        };
+        let gshortcut_width = crate::widgets::menu_shortcut_column_width(gwidth, glabel_width, gshortcut_min, false);
+        let gheight = gitems.len() as f32 * crate::widgets::MENU_ROW_HEIGHT + chrome.y;
+        let mut x = parent.right() + 1.0;
+        if x + gwidth + chrome.x > bounds.right() {
+            x = (parent.left() - 1.0 - gwidth - chrome.x).max(bounds.left());
+        }
+        let y = parent.top().clamp(bounds.top(), (bounds.bottom() - gheight).max(bounds.top()));
+        let sub_letters = cell_menu_group_letters(gitems);
+        let sub_typed = crate::widgets::typed_menu_letter(ui);
+        let sub_nav = app.grid.menu_submenu_nav;
+        let sresp =
+            egui::Area::new(egui::Id::unique("cell_context_submenu")).fixed_pos(pos2(x, y)).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.set_min_width(gwidth);
+                    for (i, (label, id)) in gitems.iter().enumerate() {
+                        if *label == "-" {
+                            crate::widgets::menu_separator(ui, gwidth);
+                            continue;
+                        }
+                        let accel = sub_letters.get(i).copied().flatten();
+                        let row = crate::widgets::menu_row_with_columns_fitted(
+                            ui,
+                            glabels[i],
+                            accel,
+                            gshortcuts.get(i).and_then(|s| s.as_deref()),
+                            None,
+                            false,
+                            true,
+                            sub_nav == Some(i),
+                            gwidth,
+                            gshortcut_width,
+                        );
+                        if run.is_none() && (row.clicked() || sub_typed.is_some() && sub_typed == accel) {
+                            close = true;
+                            run = Some(*id);
+                        }
+                    }
+                });
+            });
+        submenu_rect = Some(sresp.response.rect);
+        submenu_hovered = sresp.response.contains_pointer() || sresp.response.hovered();
+    }
     if let Some(id) = run {
         run_menu_item(app, ui, id);
     }
@@ -6049,8 +6390,10 @@ fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: &Sheet) {
     // nearest physical pixel, which can put the pointer just outside it: that press opened the
     // menu, so it doesn't count as a click elsewhere.
     let opened_now = app.grid.context_menu_frame == ui.ctx().cumulative_frame_nr();
+    let press_in_submenu = submenu_hovered || ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| submenu_rect.is_some_and(|r| r.contains(p)));
     if close
         || (!opened_now
+            && !press_in_submenu
             && ui.input(|i| i.pointer.any_pressed())
             && !resp.response.contains_pointer()
             && !resp.response.hovered()
@@ -6059,6 +6402,8 @@ fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: &Sheet) {
         app.grid.context_menu = None;
         app.grid.menu_cell = None;
         app.grid.menu_nav = None;
+        app.grid.menu_submenu = None;
+        app.grid.menu_submenu_nav = None;
         ui.ctx().data_mut(|d| d.remove_temp::<(u64, bool)>(cell_menu_paste_values_id()));
     }
 }
@@ -6466,7 +6811,7 @@ fn list_picker(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool)
     }
 }
 
-/// The rows of the row/column header menu, as data (see [`cell_menu_items`]).
+/// The rows of the row/column header menu, as data (see [`cell_menu_entries`]).
 pub fn header_menu_items(app: &mut SheetApp, rows: bool) -> Vec<(&'static str, &'static str)> {
     let insert_copied = insert_copied_item(app);
     let mut items: Vec<(&str, &str)> = if rows {
