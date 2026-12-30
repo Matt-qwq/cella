@@ -1211,7 +1211,15 @@ impl Dialog {
             "nameManager" => Dialog::custom("nameManager", "Name Manager", json!({})),
             "editLinks" => Dialog::custom("editLinks", "Edit Links", json!({})),
             "manageRules" => Dialog::custom("manageRules", "Conditional Formatting Rules Manager", json!({})),
-            "commandSearch" => Dialog::custom("commandSearch", "Search Commands", json!({})),
+            "commandSearch" => {
+                // Ctrl+Q passes {"quickAnalysis": true}: carried in values, the search's
+                // first frame consumes it and switches to the panel (see command_search).
+                let mut d = Dialog::custom("commandSearch", "Search Commands", json!({}));
+                if p("quickAnalysis").as_bool() == Some(true) {
+                    d.values.insert("quickAnalysis".into(), json!(true));
+                }
+                d
+            }
             "agents" => Dialog::custom("agents", "Agent Control", json!({})),
             "fromWeb" => Dialog::custom("fromWeb", "From Web", json!({"url": ""})),
             "fromDatabase" => Dialog::custom("fromDatabase", "From Database", json!({"path": "", "sql": "SELECT * FROM "})),

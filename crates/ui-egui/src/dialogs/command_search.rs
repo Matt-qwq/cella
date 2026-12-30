@@ -305,6 +305,12 @@ fn activate(app: &mut SheetApp, ctx: &egui::Context, d: &mut Dialog, open: &mut 
 }
 
 pub(super) fn command_search(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, open: &mut bool) {
+    // Opened with {"quickAnalysis": true} (Ctrl+Q): switch to the panel on the first
+    // frame. The flag is consumed here so later frames never re-enter and reset the panel.
+    if d.quick_analysis.is_none() && d.values.remove("quickAnalysis").is_some() {
+        let ctx = ui.ctx().clone();
+        enter_quick_analysis(app, &ctx, d);
+    }
     let quick_title = d.quick_analysis.as_ref().map(|state| quick_analysis::window_title(ui.ctx(), app.ui.language, &state.address));
     if let Some(title) = quick_title {
         d.title = title;
@@ -705,6 +711,18 @@ mod tests {
         h.state_mut().open_dialog("commandSearch", serde_json::json!({}));
         h.run_steps(6);
         assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("commandSearch"));
+    }
+
+    #[test]
+    fn opening_search_with_the_quick_analysis_flag_enters_the_panel() {
+        // Ctrl+Q's path: the flag in the open params switches the freshly opened dialog
+        // into the Quick Analysis panel on its first frame — no query typed, no entry picked.
+        let mut h = harness_session(applicable_session(), Language::En, vec2(1200.0, 800.0), 100);
+        h.state_mut().open_dialog("commandSearch", serde_json::json!({"quickAnalysis": true}));
+        h.run_steps(6);
+        let d = h.state().dialog.as_ref().expect("the dialog opened");
+        assert!(d.in_quick_analysis(), "the panel is showing");
+        assert!(d.quick_analysis_plan().is_some(), "the plan was built for the selection");
     }
 
     fn type_text(h: &mut Harness, text: &str) {

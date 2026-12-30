@@ -103,6 +103,9 @@ pub fn lookup(key: Key, physical: Option<Key>, m: Modifiers, mac: bool) -> Optio
         Num5 if ctrl && !mac => run("home.strikethrough"),
         // Ctrl+6 hides and shows objects (Windows, and Control+6 in Excel for Mac).
         Num6 if ctrl && !s => run("view.showObjects"),
+        // Ctrl+Q: Excel's Quick Analysis shortcut — the command-search dialog opened
+        // straight into its Quick Analysis panel. Control only, so Cmd+Q stays Quit on macOS.
+        Q if ctrl && !s => Shortcut::Dialog("commandSearch", json!({"quickAnalysis": true})),
         // Letters that differ between Windows and Mac.
         L if (cmd || ctrl) && s => run("data.filter"),
         L if cmd && mac => run("home.alignLeft"),
@@ -372,5 +375,22 @@ mod tests {
         let (_, kind, got) = app.grid.object_menu.expect("the chart's menu opened");
         assert_eq!((kind, got), ("chart", id));
         assert!(app.grid.context_menu.is_none());
+    }
+
+    /// Ctrl+Q is Excel's Quick Analysis shortcut: it opens the command-search dialog
+    /// already switched to the Quick Analysis panel, instead of making the user search
+    /// for the panel's entry first. Plain Ctrl only — on macOS Cmd+Q stays Quit.
+    #[test]
+    fn ctrl_q_opens_quick_analysis() {
+        use super::{Shortcut, lookup};
+        let hit = lookup(Key::Q, None, Modifiers::CTRL, false);
+        assert!(
+            matches!(hit, Some(Shortcut::Dialog("commandSearch", _))),
+            "Ctrl+Q should open the command-search dialog for Quick Analysis, got {hit:?}"
+        );
+        if let Some(Shortcut::Dialog(_, params)) = hit {
+            assert_eq!(params["quickAnalysis"], true, "the dialog opens straight into the panel");
+        }
+        assert!(lookup(Key::Q, None, Modifiers::NONE, false).is_none(), "bare Q still types into the grid");
     }
 }
