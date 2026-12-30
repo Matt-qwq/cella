@@ -394,6 +394,11 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                     let steps = ((if mirror { -dx } else { dx }) / w).round() as i64;
                                     if let Some(params) = tab_drop(i, steps, copy) {
                                         app.run_or_alert("sheet.move", params);
+                                        // A drag moves only the dragged tab even out of a group
+                                        // (WPS, probed 2026-12-30), and the move renumbers the
+                                        // sheets after it: the group's indices would now point
+                                        // at different sheets, so the group is spent.
+                                        app.grid.sheet_group.clear();
                                     }
                                 }
                                 // A batch command acts on the whole group when the clicked tab is

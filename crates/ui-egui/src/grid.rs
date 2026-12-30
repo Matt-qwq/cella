@@ -2725,6 +2725,43 @@ pub(crate) fn paint_selection(
             // floating label and the release, so what is previewed is where the cells go.
             p.rect_filled(rr, 0.0, t.sel_fill.gamma_multiply(0.75 * preview));
             p.rect_stroke(rr, 0.0, Stroke::new(2.0, t.accent.gamma_multiply(preview)), StrokeKind::Inside);
+            // WPS (wps-detail-parity §还没对照完的 1) also ghosts the moving cells' own
+            // contents at the landing place, translucent, so the drop reads as "these values
+            // go there" before the release — the wash alone would show the destination's
+            // cells, not the cargo. Capped: past 256 non-empty cells the wash and the label
+            // carry the preview, as a whole-column drag would otherwise paint a sheet of text.
+            let src = sel.current();
+            let dr = to.row as i64 - src.start.row as i64;
+            let dc = to.col as i64 - src.start.col as i64;
+            let mut painted = 0usize;
+            'ghost: for r in src.start.row..=src.end.row {
+                for c in src.start.col..=src.end.col {
+                    if painted >= 256 {
+                        break 'ghost;
+                    }
+                    let from = CellRef::new(r, c);
+                    let value = sh.value(from);
+                    let text = value.display();
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let at = CellRef::new(
+                        (r as i64 + dr).clamp(0, i64::from(MAX_ROWS) - 1) as u32,
+                        (c as i64 + dc).clamp(0, i64::from(MAX_COLS) - 1) as u32,
+                    );
+                    let rect = geo.cell_rect(sh, at);
+                    if !rect.intersects(geo.rect) {
+                        continue;
+                    }
+                    painted += 1;
+                    let font = theme::ui_font(12.0 * geo.z);
+                    let ink = t.text.gamma_multiply(0.55 * preview);
+                    let galley = p.layout_no_wrap(text, font, ink);
+                    let x = if value.is_number() { rect.right() - galley.size().x - 2.0 } else { rect.left() + 2.0 };
+                    let pos = pos2(x, rect.bottom() - galley.size().y - 1.0);
+                    p.with_clip_rect(rect.shrink(1.0)).galley(pos, galley, ink);
+                }
+            }
         }
     }
     if let crate::grid::Drag::MoveCols { before: Some(before), .. } = &app.grid.drag {
