@@ -7,10 +7,10 @@ use egui::{Align2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::json;
 
 use crate::SheetApp;
-use crate::StatusItem;
 use crate::grid::{PendingStats, STATS_SYNC_CELLS};
 use crate::icons::{self, Icon};
 use crate::theme::{self, Tokens};
+use crate::{StatusItem, StatusNumberFormat};
 
 /// Space a chart sheet's tab gives its chart glyph before the name, in screen points.
 const TAB_GLYPH: f32 = 16.0;
@@ -574,6 +574,7 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
 #[derive(Clone, Copy)]
 enum StatusMenuAction {
     Toggle(StatusItem),
+    NumberFormat(StatusNumberFormat),
     ResetStatusBar,
     ResetPaneWidths,
     ResetDialogPositions,
@@ -596,21 +597,37 @@ const STATUS_MENU_STATS: [(StatusItem, &str); 6] = [
 const STATUS_MENU_GROUPS: [(StatusItem, &str); 3] =
     [(StatusItem::ViewSwitch, "View Shortcuts"), (StatusItem::Zoom, "Zoom"), (StatusItem::Accessibility, "Accessibility")];
 
+/// The three figure formats, as WPS spells them in the stats menu (probed 2026-12-30).
+/// They are radios: checking one clears the others, and clicking the checked one returns
+/// to plain digits.
+const STATUS_MENU_FORMATS: [(StatusNumberFormat, &str); 3] = [
+    (StatusNumberFormat::ChineseUnits, "With Chinese Unit Separator"),
+    (StatusNumberFormat::Thousand, "Use Thousand Separator"),
+    (StatusNumberFormat::TenThousand, "Use Ten Thousand Separator"),
+];
+
 const STATUS_MENU_RESETS: [(StatusMenuAction, &str); 3] = [
     (StatusMenuAction::ResetStatusBar, "Reset Status Bar"),
     (StatusMenuAction::ResetPaneWidths, "Reset Pane Widths"),
     (StatusMenuAction::ResetDialogPositions, "Reset Dialog Positions"),
 ];
 
-/// The entries of the one customization menu: six figures, one separator, the three display
-/// groups, one separator, the three independent resets. Separators are not actionable rows and
-/// never enter the keyboard index.
+/// The entries of the one customization menu: six figures, one separator, the three number
+/// formats, one separator, the three display groups, one separator, the three independent
+/// resets. Separators are not actionable rows and never enter the keyboard index.
 fn status_menu_entries(ui: &Ui, app: &SheetApp) -> Vec<StatusMenuEntry> {
-    let mut entries = Vec::with_capacity(14);
+    let mut entries = Vec::with_capacity(18);
     for (item, label) in STATUS_MENU_STATS {
         entries.push(StatusMenuEntry {
             row: crate::widgets::MenuRow::checked(crate::widgets::tr(ui, label), label, app.ui.status_item(item)),
             action: Some(StatusMenuAction::Toggle(item)),
+        });
+    }
+    entries.push(StatusMenuEntry { row: crate::widgets::MenuRow::new("-", "-"), action: None });
+    for (mode, label) in STATUS_MENU_FORMATS {
+        entries.push(StatusMenuEntry {
+            row: crate::widgets::MenuRow::checked(crate::widgets::tr(ui, label), label, app.ui.status_number_format() == mode),
+            action: Some(StatusMenuAction::NumberFormat(mode)),
         });
     }
     entries.push(StatusMenuEntry { row: crate::widgets::MenuRow::new("-", "-"), action: None });
@@ -820,6 +837,11 @@ fn status_menu_content(ui: &mut Ui, app: &mut SheetApp, menu_anchor: egui::Rect,
                 let on = app.ui.status_item(item);
                 app.ui.set_status_item(item, !on);
             }
+            StatusMenuAction::NumberFormat(mode) => {
+                // A radio, as WPS keeps it: choosing the current format returns to plain.
+                let next = if app.ui.status_number_format() == mode { StatusNumberFormat::Plain } else { mode };
+                app.ui.set_status_number_format(next);
+            }
             StatusMenuAction::ResetStatusBar => {
                 app.ui.reset_status_bar_items();
                 *reset = true;
@@ -836,6 +858,79 @@ fn status_menu_content(ui: &mut Ui, app: &mut SheetApp, menu_anchor: egui::Rect,
                 ui.close();
             }
         }
+    }
+}
+
+/// Regroups the digits of a plain decimal string (`-1234567.89`) the way the status-bar
+/// figure format asks (WPS, probed 2026-12-30): commas every three digits, spaces every
+/// four, or Chinese 万/亿 sections — groups of four from the right, lower sections
+/// zero-padded, a decimal tail riding after the last section (58万0178.57142857). Anything
+/// that is not plain digits with an optional sign and fraction passes through unchanged.
+fn format_status_value(raw: &str, mode: StatusNumberFormat) -> String {
+    if mode == StatusNumberFormat::Plain {
+        return raw.to_string();
+    }
+    let (sign, rest) = match raw.strip_prefix('-') {
+        Some(r) => ("-", r),
+        None => ("", raw),
+    };
+    let (int, frac) = match rest.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (rest, None),
+    };
+    if int.is_empty() || !int.bytes().all(|b| b.is_ascii_digit()) {
+        return raw.to_string();
+    }
+    let grouped = |size: usize, sep: &str| -> String {
+        let mut parts: Vec<&str> = Vec::new();
+        let mut end = int.len();
+        while end > 0 {
+            let start = end.saturating_sub(size);
+            parts.push(&int[start..end]);
+            end = start;
+        }
+        parts.reverse();
+        parts.join(sep)
+    };
+    let body = match mode {
+        StatusNumberFormat::Plain => int.to_string(),
+        StatusNumberFormat::Thousand => grouped(3, ","),
+        StatusNumberFormat::TenThousand => grouped(4, " "),
+        StatusNumberFormat::ChineseUnits => {
+            if int.len() <= 4 {
+                int.to_string()
+            } else {
+                let mut parts: Vec<&str> = Vec::new();
+                let mut end = int.len();
+                while end > 0 {
+                    let start = end.saturating_sub(4);
+                    parts.push(&int[start..end]);
+                    end = start;
+                }
+                parts.reverse();
+                let n = parts.len();
+                let mut out = String::new();
+                for (i, part) in parts.iter().enumerate() {
+                    let from_right = n - 1 - i;
+                    if i > 0 {
+                        out.push_str(&format!("{part:0>4}"));
+                    } else {
+                        out.push_str(part);
+                    }
+                    match from_right {
+                        0 => {}
+                        1 => out.push('万'),
+                        p if p % 2 == 0 => out.push('亿'),
+                        _ => out.push('万'),
+                    }
+                }
+                out
+            }
+        }
+    };
+    match frac {
+        Some(f) => format!("{sign}{body}.{f}"),
+        None => format!("{sign}{body}"),
     }
 }
 
@@ -1066,7 +1161,15 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                     {
                         let fmt = |v: f64| {
                             let code = d.wb.styles.get(sh.style_id(d.selection.active)).num_fmt.as_str().to_string();
-                            let code = if code == "General" { "#,##0.##########".to_string() } else { code };
+                            if code == "General" {
+                                // A General active cell: the figure is the plain digits regrouped
+                                // by the chosen format (WPS), not a cell format code.
+                                let raw = cella_engine::display::format(&cella_engine::core::Value::Number(v), "0.##########", &d.wb)
+                                    .text
+                                    .trim_end_matches('.')
+                                    .to_string();
+                                return format_status_value(&raw, app.ui.status_number_format());
+                            }
                             cella_engine::display::format(&cella_engine::core::Value::Number(v), &code, &d.wb).text.trim_end_matches('.').to_string()
                         };
                         // Which figures show is the user's choice, as in Excel and WPS: the
@@ -1474,5 +1577,41 @@ mod group_tests {
         assert_eq!(g, vec![0, 1, 2, 3]);
         group_after_click(&mut g, 2, 2, egui::Modifiers::NONE);
         assert!(g.is_empty(), "a plain click selects one sheet");
+    }
+}
+
+#[cfg(test)]
+mod status_number_format_tests {
+    use super::{StatusNumberFormat, format_status_value};
+
+    /// The WPS figures, measured live 2026-12-30 on the selection 1234567 + 7654321.
+    #[test]
+    fn the_three_formats_match_the_measured_wps_figures() {
+        assert_eq!(format_status_value("8888888", StatusNumberFormat::ChineseUnits), "888万8888");
+        assert_eq!(format_status_value("4444444", StatusNumberFormat::ChineseUnits), "444万4444");
+        assert_eq!(format_status_value("1234567", StatusNumberFormat::ChineseUnits), "123万4567");
+        assert_eq!(format_status_value("8888888", StatusNumberFormat::Thousand), "8,888,888");
+        assert_eq!(format_status_value("4444444", StatusNumberFormat::Thousand), "4,444,444");
+        assert_eq!(format_status_value("8888888", StatusNumberFormat::TenThousand), "888 8888");
+        assert_eq!(format_status_value("8888888", StatusNumberFormat::Plain), "8888888");
+    }
+
+    #[test]
+    fn chinese_units_pad_lower_sections_and_carry_the_decimal_tail() {
+        // 683962624 and 580178.57142857 are the shapes WPS sources show.
+        assert_eq!(format_status_value("683962624", StatusNumberFormat::ChineseUnits), "6亿8396万2624");
+        assert_eq!(format_status_value("580178.57142857", StatusNumberFormat::ChineseUnits), "58万0178.57142857");
+        assert_eq!(format_status_value("10500", StatusNumberFormat::ChineseUnits), "1万0500");
+        assert_eq!(format_status_value("9999", StatusNumberFormat::ChineseUnits), "9999");
+        assert_eq!(format_status_value("10000", StatusNumberFormat::ChineseUnits), "1万0000");
+        assert_eq!(format_status_value("-8888888", StatusNumberFormat::ChineseUnits), "-888万8888");
+    }
+
+    #[test]
+    fn grouping_keeps_sign_and_fraction_and_passes_the_rest_through() {
+        assert_eq!(format_status_value("-1234.5", StatusNumberFormat::Thousand), "-1,234.5");
+        assert_eq!(format_status_value("12345678", StatusNumberFormat::TenThousand), "1234 5678");
+        assert_eq!(format_status_value("0.5", StatusNumberFormat::Thousand), "0.5");
+        assert_eq!(format_status_value("1e21", StatusNumberFormat::Thousand), "1e21");
     }
 }

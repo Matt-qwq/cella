@@ -56,7 +56,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
 pub use control::{ControlRequest, ControlResponse};
-pub use ui_prefs::{DialogKind, DialogPositions, LogicalPoint, PaneKind, PaneWidths, StatusBarItems, StatusItem};
+pub use ui_prefs::{DialogKind, DialogPositions, LogicalPoint, PaneKind, PaneWidths, StatusBarItems, StatusItem, StatusNumberFormat};
 pub mod desktop_theme;
 
 /// Persisted UI preferences.
@@ -324,6 +324,16 @@ impl UiState {
         self.status_bar_items.numerical_count = numerical_count;
         self.status_bar_items.min = min;
         self.status_bar_items.max = max;
+    }
+
+    /// The digit grouping the status-bar figures use (see [`StatusNumberFormat`]).
+    pub fn status_number_format(&self) -> StatusNumberFormat {
+        self.status_bar_items.number_format
+    }
+
+    /// Sets the digit grouping the status-bar figures use.
+    pub fn set_status_number_format(&mut self, format: StatusNumberFormat) {
+        self.status_bar_items.number_format = format;
     }
 
     /// Restores the whole status bar to its default display: `status_bar` on and all nine

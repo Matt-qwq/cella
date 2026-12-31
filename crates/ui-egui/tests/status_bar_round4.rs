@@ -1,7 +1,8 @@
 //! Round 4 D: the status bar's customization entry.
 //!
 //! The end of the status bar carries an icon button named `Customize Status Bar` (Chinese:
-//! `自定义状态栏`) that opens a 12-row check-list menu: the six figures, View Shortcuts, Zoom,
+//! `自定义状态栏`) that opens a 15-row check-list menu: the six figures, the three number
+//! formats, View Shortcuts, Zoom,
 //! Accessibility and the three independent resets (status bar, pane widths, dialog positions).
 //! Right-clicking the figures and the View tab's real `Status Bar` button open the same menu;
 //! the View button never hides the whole bar. F10 W B opens the same menu from the grid, and
@@ -70,6 +71,18 @@ fn changed_stats(before: &[usize], after: &[usize]) -> Vec<usize> {
 
 fn menu_labels(language: Language) -> Vec<String> {
     let mut labels: Vec<String> = stat_labels(language).into();
+    labels.extend(["With Chinese Unit Separator", "Use Thousand Separator", "Use Ten Thousand Separator"].iter().map(|label| {
+        localized(
+            language,
+            label,
+            match *label {
+                "With Chinese Unit Separator" => "带中文单位分隔",
+                "Use Thousand Separator" => "使用千位分隔符",
+                _ => "按万位分隔",
+            },
+        )
+        .to_string()
+    }));
     labels.push(view_shortcuts_label(language).to_string());
     labels.push(localized(language, "Zoom", "缩放").to_string());
     labels.push(localized(language, "Accessibility", "辅助功能").to_string());
@@ -427,7 +440,7 @@ fn the_status_menu_offers_every_choice_in_the_interface_language() {
 }
 
 #[test]
-fn the_menu_has_two_native_separators_and_arrows_skip_them() {
+fn the_menu_has_three_native_separators_and_arrows_skip_them() {
     let language = Language::En;
     let mut h = default_harness(session_with_values());
     let full_view = view_shortcut_shape_count(&h, language);
@@ -440,9 +453,13 @@ fn the_menu_has_two_native_separators_and_arrows_skip_them() {
     }
     let menu_bounds = Rect::from_min_max(
         pos2(rects.iter().map(|r| r.left()).fold(f32::INFINITY, f32::min), rects[0].top()),
-        pos2(rects.iter().map(|r| r.right()).fold(f32::NEG_INFINITY, f32::max), rects[11].bottom()),
+        pos2(rects.iter().map(|r| r.right()).fold(f32::NEG_INFINITY, f32::max), rects[14].bottom()),
     );
-    let gaps = [("between the six figures and the three groups", 5, 6), ("between the three groups and the three resets", 8, 9)];
+    let gaps = [
+        ("between the six figures and the three formats", 5, 6),
+        ("between the three formats and the three groups", 8, 9),
+        ("between the three groups and the three resets", 11, 12),
+    ];
     for (name, above, below) in gaps {
         let gap = Rect::from_min_max(pos2(menu_bounds.left(), rects[above].bottom()), pos2(menu_bounds.right(), rects[below].top()));
         assert!((gap.height() - 20.0).abs() <= 0.5, "{name}: one native 20px separator row sits there: {gap:?}");
@@ -454,8 +471,9 @@ fn the_menu_has_two_native_separators_and_arrows_skip_them() {
         );
     }
 
-    // ArrowDown crosses the first separator from Max to View Shortcuts.
-    for _ in 0..7 {
+    // ArrowDown crosses the separators from Max through the formats to View Shortcuts
+    // (the tenth actionable row: six figures, three formats, then View Shortcuts).
+    for _ in 0..10 {
         press_key(&mut h, Key::ArrowDown);
     }
     press_space(&mut h);
@@ -465,7 +483,7 @@ fn the_menu_has_two_native_separators_and_arrows_skip_them() {
     assert!(full_view >= hidden_view + 3, "ArrowDown skipped the separator and toggled View Shortcuts");
 
     // From the last reset (Reset Dialog Positions), three ArrowUps cross Reset Pane Widths,
-    // Reset Status Bar and the second separator to Accessibility in the 12-row linear order.
+    // Reset Status Bar and the separator to Accessibility in the 15-row linear order.
     open_menu_with_button(&mut h, language);
     press_key(&mut h, Key::End);
     for _ in 0..3 {
@@ -670,7 +688,7 @@ fn f10_w_b_opens_the_menu_from_view_active_hidden_and_collapsed_states() {
         tip_letter(&mut h, Key::W);
         tip_letter(&mut h, Key::B);
         assert!(menu_open(&h, language), "{name}: F10 W B opens the status customization menu");
-        assert!(h.query_all_by_role_and_label(Role::Button, reset_dialogs_label(language)).next().is_some(), "{name}: the same 12-row menu is shown");
+        assert!(h.query_all_by_role_and_label(Role::Button, reset_dialogs_label(language)).next().is_some(), "{name}: the same 15-row menu is shown");
         assert_eq!(h.state().ui.status_bar, status_bar, "{name}: opening the menu does not flip the bar visibility");
         assert!(h.state().grid.context_menu.is_none(), "{name}: F10 W B never opens the cell menu");
         assert_eq!(active_cell(&h), "B3", "{name}: opening the menu leaves the grid selection alone");
@@ -788,7 +806,7 @@ fn mouse_and_keyboard_toggle_status_groups_immediately() {
     let mut h = default_harness(session_with_values());
     let full_view = view_shortcut_shape_count(&h, language);
     focus_and_open_menu(&mut h, language);
-    for _ in 0..7 {
+    for _ in 0..10 {
         press_key(&mut h, Key::ArrowDown);
     }
     press_space(&mut h);
@@ -797,7 +815,7 @@ fn mouse_and_keyboard_toggle_status_groups_immediately() {
     assert!(full_view >= hidden_view + 3, "keyboard Space hides View Shortcuts: {full_view} -> {hidden_view}");
 
     focus_and_open_menu(&mut h, language);
-    for _ in 0..8 {
+    for _ in 0..11 {
         press_key(&mut h, Key::ArrowDown);
     }
     press_space(&mut h);
@@ -808,7 +826,7 @@ fn mouse_and_keyboard_toggle_status_groups_immediately() {
     press_key(&mut h, Key::Escape);
 
     focus_and_open_menu(&mut h, language);
-    for _ in 0..9 {
+    for _ in 0..12 {
         press_key(&mut h, Key::ArrowDown);
     }
     press_space(&mut h);
@@ -972,7 +990,7 @@ fn reset_status_bar_restores_defaults_without_changing_other_preferences() {
 }
 
 #[test]
-fn three_resets_are_independent_and_home_end_cover_the_twelve_rows() {
+fn three_resets_are_independent_and_home_end_cover_the_fifteen_rows() {
     let language = Language::En;
     let seeded = r#"{
         "dark": true,
@@ -997,7 +1015,8 @@ fn three_resets_are_independent_and_home_end_cover_the_twelve_rows() {
 
     let default_items = json!({
         "sum": true, "average": true, "count": true, "numericalCount": false,
-        "min": false, "max": false, "viewSwitch": true, "zoom": true, "accessibility": true
+        "min": false, "max": false, "viewSwitch": true, "zoom": true, "accessibility": true,
+        "numberFormat": "thousand"
     });
 
     // Reset Status Bar restores only the status items and the whole-bar switch.
@@ -1006,7 +1025,7 @@ fn three_resets_are_independent_and_home_end_cover_the_twelve_rows() {
     h.run_steps(3);
     assert!(!menu_open(&h, language), "Reset Status Bar closes the menu");
     let after = ui_json(&h);
-    assert_eq!(after["statusBarItems"], default_items, "Reset Status Bar restores the 9 display items");
+    assert_eq!(after["statusBarItems"], default_items, "Reset Status Bar restores the 9 display items and the default number format");
     assert_eq!(after["statusBar"], json!(true));
     assert_eq!(visible_stats(&h, language), vec![0, 1, 2]);
     assert_eq!(after["paneWidths"]["comments"].as_f64(), Some(400.0), "Reset Status Bar leaves pane widths alone");
@@ -1027,7 +1046,7 @@ fn three_resets_are_independent_and_home_end_cover_the_twelve_rows() {
     assert_eq!(after["statusBarItems"], default_items, "Reset Pane Widths leaves display items alone");
     assert_eq!(after["statusBar"], json!(true));
 
-    // End selects the last of the 12 rows: Reset Dialog Positions, not Reset Status Bar or Pane Widths.
+    // End selects the last of the 15 rows: Reset Dialog Positions, not Reset Status Bar or Pane Widths.
     open_menu_with_button(&mut h, language);
     press_key(&mut h, Key::End);
     press_key(&mut h, Key::Enter);
@@ -1040,7 +1059,7 @@ fn three_resets_are_independent_and_home_end_cover_the_twelve_rows() {
     assert_eq!(after["statusBar"], json!(true));
     assert!(after["dark"].as_bool() == Some(true) && after["autosave"].as_bool() == Some(true));
 
-    // End then Home moves from the last row to the first of the 12 rows: Sum, so Space toggles Sum off.
+    // End then Home moves from the last row to the first of the 15 rows: Sum, so Space toggles Sum off.
     open_menu_with_button(&mut h, language);
     press_key(&mut h, Key::End);
     press_key(&mut h, Key::Home);
@@ -1252,4 +1271,60 @@ fn status_bar_states_how_many_records_the_filter_leaves() {
     let h = default_harness(unfiltered);
     let texts = status_bar_texts(&h, Language::En);
     assert!(!texts.iter().any(|t| t.contains("records")), "no criteria, no count: {texts:?}");
+}
+
+/// WPS (probed live 2026-12-30): the figures take one of three mutually exclusive number
+/// formats chosen in the stats menu — Chinese units (888万8888), thousand separators
+/// (8,888,888), ten-thousand separators (888 8888) — and no format is the plain digits.
+#[test]
+fn status_figures_take_the_chosen_number_format() {
+    use cella_ui_egui::StatusNumberFormat;
+    let cases = [
+        (StatusNumberFormat::Thousand, "Sum: 8,888,888"),
+        (StatusNumberFormat::ChineseUnits, "Sum: 888万8888"),
+        (StatusNumberFormat::TenThousand, "Sum: 888 8888"),
+        (StatusNumberFormat::Plain, "Sum: 8888888"),
+    ];
+    for (mode, want) in cases {
+        let mut session = Session::new();
+        session.new_workbook();
+        session.execute("range.setValues", json!({"range": "A1", "values": [[1234567], [7654321]]})).unwrap();
+        session.execute("selection.set", json!({"range": "A1:A2"})).unwrap();
+        let mut ui = UiState::default();
+        ui.status_bar_items.number_format = mode;
+        let h = harness(session, ui, vec2(1200.0, 800.0));
+        let texts = status_bar_texts(&h, Language::En);
+        assert!(texts.iter().any(|t| t == want), "{mode:?} shows {want:?}: {texts:?}");
+    }
+}
+
+/// The format rows are radios, as WPS keeps them: choosing Chinese units regroups the
+/// figures at once, choosing it again returns to plain digits, and another format
+/// replaces — never stacks on — the previous one.
+#[test]
+fn the_number_format_rows_are_radios_in_the_status_menu() {
+    let language = Language::En;
+    let mut session = Session::new();
+    session.new_workbook();
+    session.execute("range.setValues", json!({"range": "A1", "values": [[1234567], [7654321]]})).unwrap();
+    session.execute("selection.set", json!({"range": "A1:A2"})).unwrap();
+    let mut h = default_harness(session);
+    let texts = status_bar_texts(&h, language);
+    assert!(texts.iter().any(|t| t == "Sum: 8,888,888"), "the default format is the thousand separator: {texts:?}");
+
+    open_menu_with_button(&mut h, language);
+    click_menu_row(&mut h, "With Chinese Unit Separator", language);
+    let texts = status_bar_texts(&h, language);
+    assert!(texts.iter().any(|t| t == "Sum: 888万8888"), "Chinese units regroup at once: {texts:?}");
+    assert!(menu_open(&h, language), "a format toggle keeps the menu open");
+
+    click_menu_row(&mut h, "With Chinese Unit Separator", language);
+    let texts = status_bar_texts(&h, language);
+    assert!(texts.iter().any(|t| t == "Sum: 8888888"), "choosing it again returns to plain digits: {texts:?}");
+
+    click_menu_row(&mut h, "Use Ten Thousand Separator", language);
+    let texts = status_bar_texts(&h, language);
+    assert!(texts.iter().any(|t| t == "Sum: 888 8888"), "ten-thousand groups replace, not stack: {texts:?}");
+    press_key(&mut h, Key::Escape);
+    assert!(!menu_open(&h, language));
 }

@@ -34,6 +34,32 @@ pub enum StatusItem {
 
 /// Which optional status-bar items are shown. Blocking statuses (mode, busy, errors, circular
 /// references, and similar) are deliberately not represented here and cannot be hidden.
+/// How the status-bar figures group their digits (WPS, probed 2026-12-30): the three
+/// choices are mutually exclusive menu radios, and `Plain` is the unchecked state.
+/// `Thousand` is the default because it is what a General cell already showed before the
+/// choice existed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StatusNumberFormat {
+    Plain,
+    ChineseUnits,
+    Thousand,
+    TenThousand,
+}
+
+impl StatusNumberFormat {
+    fn from_key(key: &str) -> Option<Self> {
+        Some(match key {
+            "plain" => Self::Plain,
+            "chineseUnits" => Self::ChineseUnits,
+            "thousand" => Self::Thousand,
+            "tenThousand" => Self::TenThousand,
+            _ => return None,
+        })
+    }
+}
+
+/// Which optional status-bar items are shown, and in which number format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusBarItems {
@@ -46,6 +72,7 @@ pub struct StatusBarItems {
     pub view_switch: bool,
     pub zoom: bool,
     pub accessibility: bool,
+    pub number_format: StatusNumberFormat,
 }
 
 impl Default for StatusBarItems {
@@ -60,6 +87,7 @@ impl Default for StatusBarItems {
             view_switch: true,
             zoom: true,
             accessibility: true,
+            number_format: StatusNumberFormat::Thousand,
         }
     }
 }
@@ -82,6 +110,7 @@ impl<'de> Deserialize<'de> for StatusBarItems {
             view_switch: read("viewSwitch", defaults.view_switch),
             zoom: read("zoom", defaults.zoom),
             accessibility: read("accessibility", defaults.accessibility),
+            number_format: map.get("numberFormat").and_then(Json::as_str).and_then(StatusNumberFormat::from_key).unwrap_or(defaults.number_format),
         })
     }
 }
