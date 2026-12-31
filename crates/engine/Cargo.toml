@@ -28,7 +28,7 @@ cella-sql = { workspace = true }
 cella-chart = { workspace = true }
 cella-pdf = { workspace = true }
 image = { workspace = true }
-rusqlite = { version = "0.43.0", features = ["bundled"], optional = true }
+rusqlite = { version = "0.44.0", features = ["bundled"], optional = true }
 ureq = { version = "3.5.2", optional = true }
 
 [dev-dependencies]
