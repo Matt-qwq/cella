@@ -839,6 +839,27 @@ fn status_menu_content(ui: &mut Ui, app: &mut SheetApp, menu_anchor: egui::Rect,
     }
 }
 
+/// The (shown, total) body-row count of the active sheet's filter, while any criterion is
+/// applied — the same numbers the filter dropdown states. Walking a million-row filter
+/// range every frame would stall the bar, so the count is cached per (document, revision,
+/// sheet) with the sheet's identity in the key, as [`selection_stats`] caches its figures.
+fn filtered_record_counts(app: &SheetApp, ctx: &egui::Context) -> Option<(u32, u32)> {
+    let d = app.session.active()?;
+    let si = d.wb.active_sheet;
+    let sheet = d.wb.sheets.get(si)?;
+    let af = sheet.autofilter.as_ref()?;
+    if af.criteria.is_empty() {
+        return None;
+    }
+    let key = egui::Id::unique(("status_filter_counts", d.uid, d.revision, si, Arc::as_ptr(sheet) as usize));
+    if let Some(v) = ctx.data(|data| data.get_temp::<(u32, u32)>(key)) {
+        return Some(v);
+    }
+    let v = crate::grid::filter_menu::visible_row_counts(sheet, &af.range);
+    ctx.data_mut(|data| data.insert_temp(key, v));
+    Some(v)
+}
+
 pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
     // H: while the Data Validation list picker owns an ultra-short window (whole content
     // height <= 240), this frame's 26px goes to the sheet instead: at 320x210 the cells area
@@ -920,6 +941,16 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                                 .font(theme::ui_font(12.5))
                                 .color(t.text_dim),
                         );
+                    }
+                    // While the active sheet's filter criteria hide rows, the bar states how
+                    // many records they leave (WPS, probed 2026-12-30: 在 5 个记录中筛选出 1 个),
+                    // counted exactly as the filter dropdown counts its rows.
+                    if let Some((shown, total)) = filtered_record_counts(app, ui.ctx()) {
+                        ui.add_space(12.0);
+                        let text = crate::widgets::tr(ui, "Filtered {shown} of {total} records")
+                            .replace("{shown}", &shown.to_string())
+                            .replace("{total}", &total.to_string());
+                        ui.label(egui::RichText::new(text).font(theme::ui_font(12.5)).color(t.text_dim));
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

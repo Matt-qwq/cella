@@ -16,7 +16,7 @@ use crate::editor::{EditState, REF_COLORS};
 use crate::icons::{self, Icon};
 use crate::theme::{self, Tokens};
 
-mod filter_menu;
+pub(crate) mod filter_menu;
 
 pub const COL_HEADER_H: f32 = 21.0;
 /// Sheet units are 96-dpi pixels (as in XLSX), drawn one for one on screen, so a default 20 px row

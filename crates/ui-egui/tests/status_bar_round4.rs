@@ -1219,3 +1219,37 @@ fn status_menu_interactions_leave_scroll_selection_dirty_state_and_undo_untouche
         "the edit can still be undone after using the status menu"
     );
 }
+
+/// WPS (probed live 2026-12-30): while filter criteria hide rows, the status bar's left
+/// end states the count — 「在 5 个记录中筛选出 1 个」. With no criteria it states nothing.
+#[test]
+fn status_bar_states_how_many_records_the_filter_leaves() {
+    let filtered = {
+        let mut session = Session::new();
+        session.new_workbook();
+        session
+            .execute(
+                "range.setValues",
+                json!({"range": "A1", "values": [["Fruit", "Qty"], ["Apple", 2], ["Banana", 3], ["Cherry", 5], ["Apple", 4], ["Banana", 6]]}),
+            )
+            .unwrap();
+        session.execute("data.filter", json!({"range": "A1:B6"})).unwrap();
+        session.execute("data.filterBy", json!({"column": "B", "values": ["2"]})).unwrap();
+        session
+    };
+    let h = default_harness(filtered);
+    let texts = status_bar_texts(&h, Language::En);
+    assert!(texts.iter().any(|t| t == "Filtered 1 of 5 records"), "the status bar states the filtered count: {texts:?}");
+
+    // An installed filter with no criteria states nothing.
+    let unfiltered = {
+        let mut session = Session::new();
+        session.new_workbook();
+        session.execute("range.setValues", json!({"range": "A1", "values": [["Fruit", "Qty"], ["Apple", 2]]})).unwrap();
+        session.execute("data.filter", json!({"range": "A1:B2"})).unwrap();
+        session
+    };
+    let h = default_harness(unfiltered);
+    let texts = status_bar_texts(&h, Language::En);
+    assert!(!texts.iter().any(|t| t.contains("records")), "no criteria, no count: {texts:?}");
+}

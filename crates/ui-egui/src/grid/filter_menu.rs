@@ -141,7 +141,7 @@ fn visible_checks(checks: &[(String, bool, u32)], words: &[String], blanks: &str
 /// (visible, total) body rows of `range`, header excluded. Visible means not hidden on the
 /// sheet — filter-hidden or hand-hidden alike, the same rows this menu's Analyse and Export
 /// already skip — so a row hidden by hand is not counted as shown either.
-fn visible_row_counts(sh: &Sheet, range: &RangeRef) -> (u32, u32) {
+pub(crate) fn visible_row_counts(sh: &Sheet, range: &RangeRef) -> (u32, u32) {
     let total = range.end.row.saturating_sub(range.start.row);
     let shown = (range.start.row + 1..=range.end.row).filter(|r| !sh.is_row_hidden(*r)).count();
     (shown.min(u32::MAX as usize) as u32, total)

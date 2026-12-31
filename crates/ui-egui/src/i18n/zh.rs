@@ -725,6 +725,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Column filtered" => "本列已筛选",
         "Column unfiltered" => "本列未筛选",
         "Showing {shown} of {total} rows" => "显示 {shown} / 共 {total} 行",
+        "Filtered {shown} of {total} records" => "已筛选出 {shown} 个（共 {total} 个记录）",
         "A→Z" => "升序",
         "Z→A" => "降序",
         "Sort by Fill Colour" => "按填充色排序",
