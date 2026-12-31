@@ -44,7 +44,8 @@ fn status_defaults() -> Value {
         "max": false,
         "viewSwitch": true,
         "zoom": true,
-        "accessibility": true
+        "accessibility": true,
+        "numberFormat": "thousand"
     })
 }
 
@@ -79,7 +80,7 @@ fn default_preferences_publish_all_three_groups_and_create_no_geometry() {
 }
 
 #[test]
-fn status_bar_items_round_trip_all_nine_preferences() {
+fn status_bar_items_round_trip_all_preferences() {
     let items = json!({
         "sum": false,
         "average": false,
@@ -89,7 +90,8 @@ fn status_bar_items_round_trip_all_nine_preferences() {
         "max": true,
         "viewSwitch": false,
         "zoom": false,
-        "accessibility": false
+        "accessibility": false,
+        "numberFormat": "chineseUnits"
     });
     let saved = save(&load(json!({"dark": true, "statusBarItems": items})));
     assert_eq!(group(&saved, "statusBarItems"), items.as_object().expect("object"));
@@ -253,7 +255,7 @@ fn untrusted_keys_are_ignored_and_valid_entries_survive() {
     expected_items["sum"] = json!(false);
     let items = group(&saved, "statusBarItems");
     assert_eq!(items, expected_items.as_object().expect("object"), "unknown keys must not alter items");
-    assert_eq!(items.len(), 9, "serialized status items stay the fixed nine-key object: {items:?}");
+    assert_eq!(items.len(), 10, "serialized status items stay the fixed ten-key object: {items:?}");
 }
 
 #[test]
