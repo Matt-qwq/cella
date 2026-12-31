@@ -79,7 +79,9 @@ fn autofit_leaves_longer_body_cells_and_unfiltered_columns_unchanged() {
     let filtered = fit(&mut s);
     sheet_mut(&mut s).tables[0].filter_button = false;
     assert_eq!(fit(&mut s), filtered);
-    s.execute("cell.set", json!({"cell":"B1", "input":"Quarterly Revenue"})).unwrap();
+    // Written with range.setValues, not cell.set: typing into B1 (right of the table) now
+    // expands the table by design, which would put B1 under a filter button after all.
+    s.execute("range.setValues", json!({"range":"B1", "values":[["Quarterly Revenue"]]})).unwrap();
     s.execute("home.autofitColumnWidth", json!({"cols":"B:B"})).unwrap();
     let plain = s.doc().unwrap().wb.active().unwrap().col_width(1);
     sheet_mut(&mut s).tables[0].filter_button = true;
