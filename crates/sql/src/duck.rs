@@ -29,14 +29,37 @@ impl Duck {
         Ok(Duck { conn })
     }
 
+    /// An in-memory database for a workbook's own SQL: no file or network access, no extension
+    /// installation or loading, and the configuration is locked so the query cannot turn any of
+    /// that back on. Threads are set before the lock.
+    pub(crate) fn new_sandboxed() -> Result<Duck, SqlError> {
+        let conn = Connection::open_in_memory().map_err(engine)?;
+        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8);
+        conn.execute_batch(&format!(
+            "SET threads TO {threads};\
+             SET enable_external_access = false;\
+             SET autoinstall_known_extensions = false;\
+             SET autoload_known_extensions = false;\
+             SET lock_configuration = true;"
+        ))
+        .map_err(engine)?;
+        Ok(Duck { conn })
+    }
+
     pub(crate) fn execute(&self, sql: &str) -> Result<u64, SqlError> {
         let changed = self.conn.execute(sql, []).map_err(engine)?;
         Ok(changed as u64)
     }
 
-    pub(crate) fn query(&self, sql: &str) -> Result<Table, SqlError> {
-        let mut stmt = self.conn.prepare(sql).map_err(engine)?;
-        let mut rows = stmt.query([]).map_err(engine)?;
+    pub(crate) fn query_cancellable(&self, sql: &str, cancel: Option<&crate::Cancellation>) -> Result<Table, SqlError> {
+        if let Some(c) = cancel {
+            c.attach(self.conn.interrupt_handle());
+            if c.is_cancelled() {
+                return Err(SqlError::Cancelled);
+            }
+        }
+        let mut stmt = self.conn.prepare(sql).map_err(|e| cancelled_or(e, cancel))?;
+        let mut rows = stmt.query([]).map_err(|e| cancelled_or(e, cancel))?;
 
         // The column list is read from the *executed* statement: a `CREATE` in the same call
         // could have changed the schema a prepared statement was bound against.
@@ -44,7 +67,7 @@ impl Duck {
         match rows.as_ref() {
             Some(executed) => {
                 for i in 0..executed.column_count() {
-                    let name = executed.column_name(i).map_err(engine)?;
+                    let name = executed.column_name(i).map_err(|e| cancelled_or(e, cancel))?;
                     columns.push(name.clone());
                 }
             }
@@ -56,14 +79,17 @@ impl Duck {
 
         let width = columns.len();
         let mut out = Table { columns, rows: Vec::new() };
-        while let Some(row) = rows.next().map_err(engine)? {
+        while let Some(row) = rows.next().map_err(|e| cancelled_or(e, cancel))? {
+            if cancel.is_some_and(|c| c.is_cancelled()) {
+                return Err(SqlError::Cancelled);
+            }
             let next = out.rows.len().saturating_add(1);
             if next > MAX_ROWS || next.saturating_mul(width) > MAX_CELLS {
                 return Err(SqlError::TooBig { rows: next, columns: width });
             }
             let mut values = Vec::with_capacity(width);
             for i in 0..width {
-                let value = row.get_ref(i).map_err(engine)?;
+                let value = row.get_ref(i).map_err(|e| cancelled_or(e, cancel))?;
                 values.push(to_value(value));
             }
             out.rows.push(values);
@@ -71,7 +97,13 @@ impl Duck {
         Ok(out)
     }
 
-    pub(crate) fn load_rows(&self, name: &str, columns: &[String], rows: &[Vec<Value>]) -> Result<usize, SqlError> {
+    pub(crate) fn load_rows_cancellable(
+        &self,
+        name: &str,
+        columns: &[String],
+        rows: &[Vec<Value>],
+        cancel: Option<&crate::Cancellation>,
+    ) -> Result<usize, SqlError> {
         let types: Vec<Type> = (0..columns.len()).map(|c| Type::infer(rows.iter().filter_map(|r| r.get(c)))).collect();
 
         let mut ddl = String::with_capacity(32 + columns.len() * 32);
@@ -94,6 +126,9 @@ impl Duck {
         // *values* are new per row and the vector that holds them is not.
         let mut params: Vec<DuckValue> = Vec::with_capacity(columns.len());
         for row in rows {
+            if cancel.is_some_and(|c| c.is_cancelled()) {
+                return Err(SqlError::Cancelled);
+            }
             params.clear();
             for (i, ty) in types.iter().enumerate() {
                 params.push(param(row.get(i).unwrap_or(&Value::Empty), *ty));
@@ -123,6 +158,10 @@ impl Duck {
 
 fn engine(e: duckdb::Error) -> SqlError {
     SqlError::Engine(e.to_string())
+}
+
+fn cancelled_or(e: duckdb::Error, cancel: Option<&crate::Cancellation>) -> SqlError {
+    if cancel.is_some_and(|c| c.is_cancelled()) { SqlError::Cancelled } else { engine(e) }
 }
 
 /// One result cell as a spreadsheet value.

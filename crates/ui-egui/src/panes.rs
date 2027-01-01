@@ -394,10 +394,21 @@ fn queries(app: &mut SheetApp, ui: &mut Ui) {
     let queries = list.as_array().cloned().unwrap_or_default();
     ui.horizontal(|ui| {
         if crate::widgets::text_button(ui, "Refresh All", false, true).clicked() {
-            match app.session.run("data.refreshAll", json!({})) {
+            let lang = app.ui.language;
+            let outcome = app.session.run("data.refreshAll", json!({}));
+            match outcome {
                 Ok(v) => {
-                    let n = v["queries"].as_array().map_or(0, Vec::len);
-                    app.toast = Some((crate::widgets::tr(ui, "Refreshed {}").replace("{}", &n.to_string()), crate::now_ms()));
+                    let feedback = crate::sql_feedback::refresh_feedback(lang, &v, true);
+                    if feedback.problem {
+                        if let Some(message) = feedback.message {
+                            app.message = Some(("SQL".into(), message));
+                        }
+                    } else if let Some(toast) = feedback.toast {
+                        app.toast = Some((toast, crate::now_ms()));
+                    } else {
+                        let n = v["queries"].as_array().map_or(0, Vec::len);
+                        app.toast = Some((crate::widgets::tr(ui, "Refreshed {}").replace("{}", &n.to_string()), crate::now_ms()));
+                    }
                 }
                 Err(e) => app.message = Some(("Cella".into(), crate::clean_error(&e))),
             }
@@ -438,19 +449,28 @@ fn queries(app: &mut SheetApp, ui: &mut Ui) {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(&name).font(theme::ui_bold(13.0)));
                 if crate::widgets::text_button(ui, "Refresh", false, true).clicked() {
-                    match app.session.run("data.sqlRefresh", json!({"name": name})) {
-                        Ok(_) => app.toast = Some((crate::widgets::tr(ui, "Refreshed {}").replace("{}", "1"), crate::now_ms())),
-                        Err(e) => app.message = Some(("Cella".into(), crate::clean_error(&e))),
-                    }
+                    let lang = app.ui.language;
+                    let outcome = app.session.run("data.sqlRefresh", json!({"name": name}));
+                    crate::sql_feedback::apply_refresh_outcome(app, lang, outcome, false);
                 }
                 let sheet = q["sheet"].as_str().unwrap_or("");
                 ui.label(egui::RichText::new(format!("→ {sheet}")).small().weak());
+                if !q["authorized"].as_bool().unwrap_or(false) {
+                    ui.label(egui::RichText::new(crate::widgets::tr(ui, "needs authorization")).small().weak());
+                    if crate::widgets::text_button_compact(ui, "Review…", false, true).clicked() {
+                        app.open_dialog("sqlQuery", json!({"reviewQuery": name}));
+                    }
+                }
             });
         }
     }
     ui.add_space(4.0);
     if queries.is_empty() {
-        ui.label(egui::RichText::new(crate::widgets::tr(ui, "No queries yet. Get Data (Text/CSV) makes one.")).color(t.text_dim));
+        // A workbook may hold only saved SQL queries: saying there are no queries at all would be
+        // wrong, and the list above already shows them.
+        if sql_queries.is_empty() {
+            ui.label(egui::RichText::new(crate::widgets::tr(ui, "No queries yet. Get Data (Text/CSV) makes one.")).color(t.text_dim));
+        }
         // A model can hold tables with no query beside them (a file added from the button above),
         // and the pane is where what is in it is read.
         model_section(app, ui);

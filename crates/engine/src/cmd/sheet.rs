@@ -1285,9 +1285,26 @@ fn rename_sheet(s: &mut Session, p: &Json) -> Result<Json> {
     let i = target_any_sheet(s, p)?;
     let Some(name) = str_param(p, "name").map(|n| n.trim().to_string()) else { return Err(bad("sheet.rename", "missing `name`")) };
     s.doc()?.wb.check_sheet_name(&name, Some(i)).map_err(EngineError::Other)?;
+    let old_name = s.doc()?.wb.sheet(i).map(|s| s.name.clone()).unwrap_or_default();
     edit(s, |cx| {
         let old = cx.wb.sheet(i).map(|s| s.name.clone()).unwrap_or_default();
         cx.sheet_mut(i)?.name = name.clone();
+        // Saved SQL queries bound to this sheet follow the rename; explicit table mappings that
+        // name the sheet as a range are rewritten as a reference, never by replacing SQL text
+        // (strings, comments and aliases that happen to match stay untouched).
+        for q in cx.wb.sql_queries.iter_mut() {
+            if q.sheet.eq_ignore_ascii_case(&old) {
+                q.sheet = name.clone();
+            }
+            for (_, reference) in q.tables.iter_mut() {
+                let (sheet_part, body) = super::split_sheet(reference);
+                if let Some(sheet_part) = sheet_part
+                    && sheet_part.eq_ignore_ascii_case(&old)
+                {
+                    *reference = format!("{}!{body}", cella_core::quote_sheet(&name));
+                }
+            }
+        }
         // One tree rewrite per shape, one text per cell that names the sheet (S5 of
         // `plan/SHAPE-SHARING.md`: a rename maps names, never coordinates, so every cell a shape
         // serves spells the same answer).
@@ -1320,7 +1337,26 @@ fn rename_sheet(s: &mut Session, p: &Json) -> Result<Json> {
         }
         cx.structural = true;
         Ok(Json::Null)
-    })
+    })?;
+    // Runtime provenance follows the renamed result sheet and mappings; the sheet-epoch sync at
+    // the end of the command assigns the renamed sheet its new epoch to the records.
+    if let Ok(d) = s.doc_mut() {
+        for rec in &mut d.sql_outputs {
+            if rec.sheet.eq_ignore_ascii_case(&old_name) {
+                rec.sheet = name.clone();
+                rec.sheet_epoch = 0;
+            }
+            for (_, reference) in rec.tables.iter_mut() {
+                let (sheet_part, body) = super::split_sheet(reference);
+                if let Some(sheet_part) = sheet_part
+                    && sheet_part.eq_ignore_ascii_case(&old_name)
+                {
+                    *reference = format!("{}!{body}", cella_core::quote_sheet(&name));
+                }
+            }
+        }
+    }
+    Ok(Json::Null)
 }
 
 fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {

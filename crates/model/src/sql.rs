@@ -15,6 +15,13 @@ pub struct SqlQuery {
     /// Extra tables the query names: table name -> range (a sheet's used range is a table already).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tables: Vec<(String, String)>,
+    /// Whether the first row of each source range names its columns. Missing in files written
+    /// before the flag existed, where the old behaviour was always a header row.
+    #[serde(default = "default_header")]
+    pub header: bool,
+    /// Marked as a favorite by the user; kept with the definition and never creates a second task.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub starred: bool,
     /// Where the result goes, and at which cell.
     #[serde(default = "default_sheet")]
     pub sheet: String,
@@ -33,6 +40,10 @@ fn default_sheet() -> String {
 
 fn default_at() -> String {
     "A1".to_string()
+}
+
+fn default_header() -> bool {
+    true
 }
 
 fn is_zero(n: &u32) -> bool {

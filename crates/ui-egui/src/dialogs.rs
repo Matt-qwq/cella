@@ -1191,7 +1191,18 @@ impl Dialog {
                     "multiBlock": p("multiBlock"),
                 }),
             ),
-            "sqlQuery" => Dialog::custom("sqlQuery", "SQL", json!({"to": "Query", "at": "A1"})),
+            "sqlQuery" => {
+                let mut d = Dialog::custom("sqlQuery", "SQL", json!({"to": "Query", "at": "A1"}));
+                if let Some(obj) = params.as_object() {
+                    for (k, v) in obj {
+                        // `name` in ui.dialog params is the dialog's id, not the SQL query's name.
+                        if k != "name" {
+                            d.values.insert(k.clone(), v.clone());
+                        }
+                    }
+                }
+                d
+            }
             "compareRanges" => Dialog::form(
                 "compareRanges",
                 "Compare Ranges",

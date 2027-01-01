@@ -233,6 +233,25 @@ pub struct DocState {
     /// redoing everything then stops short of the state it started from, which the fuzz harness
     /// has to know to compare fairly.
     pub history_dropped: u64,
+    /// Each sheet's runtime identity, bumped whenever a sheet with that name disappears or a new
+    /// sheet appears. A SQL result's provenance names the epoch it was written to: a sheet
+    /// deleted and recreated under the same name has a new epoch and its cells are never cleared
+    /// on the strength of an old recipe. Session state only; never saved in a workbook.
+    pub sql_sheet_epochs: std::collections::HashMap<String, u64>,
+    /// The next sheet epoch handed out.
+    pub(crate) next_sheet_epoch: u64,
+    /// What SQL queries wrote in this session, with a snapshot of the cells they wrote: the
+    /// proof a refresh checks before clearing or replacing a previous answer. Empty for a
+    /// workbook just opened from a file, which is why a file's SQL starts untrusted.
+    pub sql_outputs: Vec<crate::cmd::sql::SqlOutputRecord>,
+    /// Preview results computed in this session and held in memory only, paged and written by id.
+    /// Bound to this document; closing it frees them. Never saved in a file.
+    pub sql_previews: Vec<crate::cmd::sql::SqlPreviewResult>,
+    /// The next temporary preview result id handed out in this document.
+    pub next_sql_preview_id: u64,
+    /// This session's SQL run history for this workbook (newest last, at most 50 entries,
+    /// consecutive identical statements collapsed). Session-only: never saved in the workbook.
+    pub sql_history: Vec<crate::cmd::sql::SqlHistoryEntry>,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -622,6 +641,12 @@ impl DocState {
         let scripts_trusted = !cmd::extra::has_scripts(&wb) && !cmd::ext::has_extensions(&wb);
         let wb = Arc::new(wb);
         let sel = Selection::at(wb.active().map(|s| s.view_active).unwrap_or_default());
+        let mut sql_sheet_epochs = std::collections::HashMap::new();
+        let mut next_sheet_epoch = 1u64;
+        for sh in &wb.sheets {
+            sql_sheet_epochs.insert(sh.name.clone(), next_sheet_epoch);
+            next_sheet_epoch = next_sheet_epoch.saturating_add(1);
+        }
         DocState {
             saved: wb.clone(),
             wb,
@@ -642,6 +667,34 @@ impl DocState {
             encryption: io::EncryptionScheme::default(),
             scripts_trusted,
             history_dropped: 0,
+            sql_sheet_epochs,
+            next_sheet_epoch,
+            sql_outputs: Vec::new(),
+            sql_previews: Vec::new(),
+            next_sql_preview_id: 1,
+            sql_history: Vec::new(),
+        }
+    }
+
+    /// Brings the runtime sheet epochs up to date after a command: a name that vanished leaves
+    /// the table (so its return is new), a name that appeared takes the next epoch, and SQL
+    /// provenance recorded against the sheet being created takes that epoch.
+    pub(crate) fn sync_sql_sheet_epochs(&mut self, before: &[String]) {
+        let after: Vec<String> = self.wb.sheets.iter().map(|s| s.name.clone()).collect();
+        self.sql_sheet_epochs.retain(|name, _| after.iter().any(|n| n == name));
+        for name in &after {
+            if !before.iter().any(|b| b == name) || !self.sql_sheet_epochs.contains_key(name) {
+                let epoch = self.next_sheet_epoch;
+                self.next_sheet_epoch = self.next_sheet_epoch.saturating_add(1);
+                self.sql_sheet_epochs.insert(name.clone(), epoch);
+            }
+        }
+        for record in &mut self.sql_outputs {
+            if record.sheet_epoch == 0
+                && let Some(epoch) = self.sql_sheet_epochs.get(&record.sheet)
+            {
+                record.sheet_epoch = *epoch;
+            }
         }
     }
     /// Takes the steps the byte budget evicted (see [`push_history_with_budget`]) into the
@@ -1151,6 +1204,8 @@ impl Session {
             return Err(EngineError::Disabled(id.to_string(), why));
         }
         let before = self.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone()));
+        let before_uid = before.as_ref().map(|(uid, ..)| *uid);
+        let before_sheets: Vec<String> = before.as_ref().map(|(_, wb, _)| wb.sheets.iter().map(|s| s.name.clone()).collect()).unwrap_or_default();
         let first_group = self.next_group;
         let closed_before = self.groups_closed;
         let outer = self.command_depth == 0;
@@ -1222,6 +1277,15 @@ impl Session {
                     eprintln!("execute: history {:?}", started.elapsed());
                 }
             }
+        }
+        // Keep the sheet-identity epochs current after every successful command, so SQL
+        // provenance can tell a live result sheet from a same-named sheet created later.
+        if result.is_ok()
+            && before_uid.is_some()
+            && let Some(d) = self.active_mut()
+            && before_uid == Some(d.uid)
+        {
+            d.sync_sql_sheet_epochs(&before_sheets);
         }
         // A command that neither edits nor works the history pays one deferred release here:
         // the `free()` an evicting edit deferred leaves on the cheap commands a session runs

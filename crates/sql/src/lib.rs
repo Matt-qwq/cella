@@ -45,6 +45,10 @@
 #![forbid(unsafe_code)]
 
 use cella_core::Value;
+use std::sync::Arc;
+#[cfg(feature = "duckdb")]
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(feature = "duckdb")]
 mod duck;
@@ -118,6 +122,53 @@ pub enum SqlError {
     /// The result cannot fit in a table.
     #[error("the query returns {rows} rows and {columns} columns, more than a table may hold")]
     TooBig { rows: usize, columns: usize },
+    /// The caller cancelled the work.
+    #[error("the query was cancelled")]
+    Cancelled,
+}
+
+/// A shared cancel flag for a running preview. Calling [`Cancellation::cancel`] sets the flag and
+/// interrupts the engine query this handle is attached to; loading checks the flag between rows,
+/// so cancelling covers source loading, execution and result reading.
+#[derive(Clone, Default)]
+pub struct Cancellation {
+    cancelled: Arc<AtomicBool>,
+    #[cfg(feature = "duckdb")]
+    handle: Arc<Mutex<Option<Arc<duckdb::InterruptHandle>>>>,
+}
+
+impl std::fmt::Debug for Cancellation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Cancellation").field("cancelled", &self.is_cancelled()).finish()
+    }
+}
+
+impl Cancellation {
+    pub fn new() -> Cancellation {
+        Cancellation::default()
+    }
+    /// Whether cancellation was requested.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+    /// Requests cancellation and interrupts an attached engine query.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        #[cfg(feature = "duckdb")]
+        {
+            if let Ok(guard) = self.handle.lock()
+                && let Some(h) = guard.as_ref()
+            {
+                h.interrupt();
+            }
+        }
+    }
+    #[cfg(feature = "duckdb")]
+    fn attach(&self, handle: Arc<duckdb::InterruptHandle>) {
+        if let Ok(mut guard) = self.handle.lock() {
+            *guard = Some(handle);
+        }
+    }
 }
 
 /// The file formats [`Engine::load_file`] reads.
@@ -230,18 +281,42 @@ impl Engine {
         }
     }
 
+    /// A new, empty in-memory database for SQL a workbook carries: the engine cannot reach
+    /// external files or the network, cannot install or load extensions, and its settings are
+    /// locked after that. Queries are further held to one read-only statement.
+    ///
+    /// Model operations that intentionally import a file keep using [`Engine::in_memory`]:
+    /// workbook SQL is untrusted input, the model's own load actions are not.
+    pub fn in_memory_sandboxed() -> Result<Engine, SqlError> {
+        #[cfg(feature = "duckdb")]
+        {
+            Ok(Engine { duck: duck::Duck::new_sandboxed()? })
+        }
+        #[cfg(not(feature = "duckdb"))]
+        {
+            Err(SqlError::Unavailable)
+        }
+    }
+
     /// Runs a query and reads every row into a [`Table`].
     ///
     /// The result is capped by [`MAX_ROWS`] and [`MAX_CELLS`] as it is read: a query that would
     /// return more is a [`SqlError::TooBig`], not an allocation.
     pub fn query(&self, sql: &str) -> Result<Table, SqlError> {
-        check_sql(sql)?;
+        self.query_cancellable(sql, None)
+    }
+
+    /// [`Engine::query`] with a cancellation handle: the engine query is interrupted and reading
+    /// stops between rows when the caller cancels.
+    pub fn query_cancellable(&self, sql: &str, cancel: Option<&Cancellation>) -> Result<Table, SqlError> {
+        check_query(sql)?;
         #[cfg(feature = "duckdb")]
         {
-            self.duck.query(sql)
+            self.duck.query_cancellable(sql, cancel)
         }
         #[cfg(not(feature = "duckdb"))]
         {
+            let _ = cancel;
             Err(SqlError::Unavailable)
         }
     }
@@ -268,6 +343,17 @@ impl Engine {
     /// a refresh loop. A file the engine can read itself belongs in [`Engine::load_file`], at
     /// 22–99 ns a row.
     pub fn load_rows(&mut self, name: &str, columns: &[String], rows: &[Vec<Value>]) -> Result<usize, SqlError> {
+        self.load_rows_cancellable(name, columns, rows, None)
+    }
+
+    /// [`Engine::load_rows`] with a cancellation handle checked before each row is appended.
+    pub fn load_rows_cancellable(
+        &mut self,
+        name: &str,
+        columns: &[String],
+        rows: &[Vec<Value>],
+        cancel: Option<&Cancellation>,
+    ) -> Result<usize, SqlError> {
         check_name(name)?;
         if columns.is_empty() {
             return Err(SqlError::Invalid("a table needs at least one column".into()));
@@ -280,11 +366,11 @@ impl Engine {
         }
         #[cfg(feature = "duckdb")]
         {
-            self.duck.load_rows(name, columns, rows)
+            self.duck.load_rows_cancellable(name, columns, rows, cancel)
         }
         #[cfg(not(feature = "duckdb"))]
         {
-            let _ = rows;
+            let _ = (rows, cancel);
             Err(SqlError::Unavailable)
         }
     }
@@ -357,6 +443,269 @@ fn check_sql(sql: &str) -> Result<(), SqlError> {
         return Err(SqlError::Invalid("a query cannot be empty".into()));
     }
     Ok(())
+}
+
+/// A query has to be exactly one reading statement. This is the boundary a workbook's SQL
+/// crosses: the first-keyword test is not enough once `WITH ... DELETE` and a second statement
+/// after a semicolon are considered. Comments, quoted identifiers, string literals and
+/// dollar-quoted bodies are scanned so a `;` or a keyword inside them is not mistaken for SQL.
+fn check_query(sql: &str) -> Result<(), SqlError> {
+    check_sql(sql)?;
+    if sql.len() > 1024 * 1024 {
+        return Err(SqlError::Invalid("a query longer than 1 MB is refused".into()));
+    }
+    let statements = scan_statements(sql)?;
+    if statements.len() != 1 {
+        return Err(SqlError::Invalid("run exactly one SQL statement at a time".into()));
+    }
+    let Some(stmt) = statements.first() else {
+        return Err(SqlError::Invalid("a query cannot be empty".into()));
+    };
+    if !statement_is_read_only(stmt) {
+        return Err(SqlError::Invalid("only a read-only SELECT query can run here".into()));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Tok {
+    Word(String),
+    Ident,
+    Literal,
+    Open,
+    Close,
+    Comma,
+    Other,
+}
+
+/// Splits SQL into statements, dropping comments and whitespace. Strings, quoted identifiers
+/// and dollar-quoted bodies stay whole tokens; nested block comments are bounded. An
+/// unterminated string, identifier or comment is refused rather than guessed at.
+fn scan_statements(sql: &str) -> Result<Vec<Vec<Tok>>, SqlError> {
+    const MAX_COMMENT_DEPTH: usize = 32;
+    let bytes = sql.as_bytes();
+    let mut i = 0usize;
+    let mut statements: Vec<Vec<Tok>> = vec![Vec::new()];
+    let mut depth = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+        } else if b == b'-' && bytes.get(i + 1) == Some(&b'-') {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                i += 1;
+            }
+        } else if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            let mut level = 1usize;
+            i += 2;
+            while i < bytes.len() && level > 0 {
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    level += 1;
+                    if level > MAX_COMMENT_DEPTH {
+                        return Err(SqlError::Invalid("block comments are nested too deeply".into()));
+                    }
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    level -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if level > 0 {
+                return Err(SqlError::Invalid("a block comment is not closed".into()));
+            }
+        } else if b == b'\'' {
+            i += 1;
+            loop {
+                if i >= bytes.len() {
+                    return Err(SqlError::Invalid("a text literal is not closed".into()));
+                }
+                if bytes[i] == b'\'' {
+                    if bytes.get(i + 1) == Some(&b'\'') {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            if let Some(s) = statements.last_mut() {
+                s.push(Tok::Literal);
+            }
+        } else if b == b'"' {
+            i += 1;
+            loop {
+                if i >= bytes.len() {
+                    return Err(SqlError::Invalid("a quoted identifier is not closed".into()));
+                }
+                if bytes[i] == b'"' {
+                    if bytes.get(i + 1) == Some(&b'"') {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            if let Some(s) = statements.last_mut() {
+                s.push(Tok::Ident);
+            }
+        } else if b == b'$' {
+            // Dollar-quoted string: `$tag$ ... $tag$` with an optional tag.
+            let mut j = i + 1;
+            while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'$' {
+                let tag = &sql.as_bytes()[i..=j];
+                let mut k = j + 1;
+                let mut closed = false;
+                while k + tag.len() <= bytes.len() {
+                    if &bytes[k..k + tag.len()] == tag {
+                        k += tag.len();
+                        closed = true;
+                        break;
+                    }
+                    k += 1;
+                }
+                if !closed {
+                    return Err(SqlError::Invalid("a dollar-quoted literal is not closed".into()));
+                }
+                i = k;
+                if let Some(s) = statements.last_mut() {
+                    s.push(Tok::Literal);
+                }
+            } else {
+                i += 1;
+                if let Some(s) = statements.last_mut() {
+                    s.push(Tok::Other);
+                }
+            }
+        } else if b.is_ascii_alphabetic() || b == b'_' || b >= 0x80 {
+            let start = i;
+            if b >= 0x80 {
+                // A non-ASCII word: advance by whole UTF-8 characters.
+                while i < bytes.len() && (bytes[i] >= 0x80 || bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+            } else {
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+            }
+            let word = sql.get(start..i).unwrap_or_default().to_string();
+            if let Some(s) = statements.last_mut() {
+                s.push(Tok::Word(word));
+            }
+        } else if b.is_ascii_digit() {
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.' || bytes[i] == b'_') {
+                i += 1;
+            }
+            if let Some(s) = statements.last_mut() {
+                s.push(Tok::Other);
+            }
+        } else {
+            i += 1;
+            let tok = match b {
+                b'(' => {
+                    depth = depth.saturating_add(1);
+                    Tok::Open
+                }
+                b')' => {
+                    depth = depth.saturating_sub(1);
+                    Tok::Close
+                }
+                b',' => Tok::Comma,
+                b';' if depth == 0 => {
+                    statements.push(Vec::new());
+                    continue;
+                }
+                _ => Tok::Other,
+            };
+            if let Some(s) = statements.last_mut() {
+                s.push(tok);
+            }
+        }
+    }
+    statements.retain(|s| !s.is_empty());
+    Ok(statements)
+}
+
+fn is_word(tok: Option<&Tok>, word: &str) -> bool {
+    matches!(tok, Some(Tok::Word(w)) if w.eq_ignore_ascii_case(word))
+}
+
+/// Whether one scanned statement is a reading query. `WITH` is followed through its CTE
+/// definitions to make sure the statement it finally introduces is a `SELECT` or `VALUES` —
+/// `WITH x AS (...) DELETE FROM t` starts with `WITH` and still writes.
+fn statement_is_read_only(tokens: &[Tok]) -> bool {
+    let Some(Tok::Word(first)) = tokens.first() else { return false };
+    let upper = first.to_ascii_uppercase();
+    if matches!(upper.as_str(), "SELECT" | "VALUES" | "DESCRIBE" | "SHOW" | "SUMMARIZE") {
+        return true;
+    }
+    if upper != "WITH" {
+        return false;
+    }
+    let mut i = 1usize;
+    if is_word(tokens.get(i), "RECURSIVE") {
+        i += 1;
+    }
+    loop {
+        // CTE name.
+        let Some(Tok::Word(_)) = tokens.get(i) else { return false };
+        i += 1;
+        // Optional column list.
+        if tokens.get(i) == Some(&Tok::Open) {
+            let Some(next) = skip_group(tokens, i) else { return false };
+            i = next;
+        }
+        if !is_word(tokens.get(i), "AS") {
+            return false;
+        }
+        i += 1;
+        if is_word(tokens.get(i), "NOT") {
+            i += 1;
+        }
+        if is_word(tokens.get(i), "MATERIALIZED") {
+            i += 1;
+        }
+        if tokens.get(i) != Some(&Tok::Open) {
+            return false;
+        }
+        let Some(next) = skip_group(tokens, i) else { return false };
+        i = next;
+        if tokens.get(i) == Some(&Tok::Comma) {
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    matches!(tokens.get(i), Some(Tok::Word(w)) if w.eq_ignore_ascii_case("SELECT") || w.eq_ignore_ascii_case("VALUES"))
+}
+
+/// The index just past the `)` matching the `(` at `open`, or `None` when unbalanced.
+fn skip_group(tokens: &[Tok], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (at, tok) in tokens.iter().enumerate().skip(open) {
+        match tok {
+            Tok::Open => depth += 1,
+            Tok::Close => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn check_name(name: &str) -> Result<(), SqlError> {

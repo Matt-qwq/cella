@@ -98,6 +98,53 @@ mod without_engine {
     fn a_build_without_the_engine_says_so() {
         assert!(!available());
         assert_eq!(Engine::in_memory().unwrap_err(), SqlError::Unavailable);
+        assert_eq!(Engine::in_memory_sandboxed().unwrap_err(), SqlError::Unavailable);
+    }
+}
+
+#[test]
+fn a_query_is_one_read_only_statement() {
+    for sql in [
+        "SELECT 1",
+        "SELECT ';' AS s",
+        "-- note ;\nSELECT 1",
+        "/* outer /* inner ; */ */ SELECT 1",
+        "SELECT $$a ; b$$ AS s",
+        "WITH x AS (SELECT 1) SELECT * FROM x",
+        "WITH RECURSIVE x(n) AS (SELECT 1) SELECT * FROM x",
+        "WITH a AS (SELECT 1), b AS (SELECT 2) VALUES (3)",
+        "DESCRIBE SELECT 1",
+        "SHOW TABLES",
+        "SELECT 1;",
+        "SELECT 1; -- trailing comment",
+        "VALUES (1), (2)",
+    ] {
+        assert!(check_query(sql).is_ok(), "{sql:?} should be one read-only query: {:?}", check_query(sql));
+    }
+    for sql in [
+        "SELECT 1; SELECT 2",
+        "SELECT 1; DROP TABLE t",
+        "WITH x AS (SELECT 1) DELETE FROM t",
+        "WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x",
+        "INSERT INTO t VALUES (1)",
+        "DELETE FROM t",
+        "UPDATE t SET a = 1",
+        "COPY (SELECT 1) TO 'x.parquet'",
+        "ATTACH 'other.db' AS o",
+        "PRAGMA database_list",
+        "CALL pragma_database_list()",
+        "INSTALL httpfs",
+        "LOAD httpfs",
+        "CREATE TABLE t (a INTEGER)",
+        "DROP TABLE t",
+        "SELECT 'unterminated",
+        "SELECT \"unterminated",
+        "SELECT /* unterminated",
+        "SELECT $tag$ unterminated",
+        "   ",
+        "",
+    ] {
+        assert!(check_query(sql).is_err(), "{sql:?} must be refused");
     }
 }
 
@@ -217,6 +264,47 @@ mod with_engine {
         engine.load_file("from_file", &[path.display().to_string()], FileFormat::Parquet).unwrap();
         let table = engine.query("SELECT region, amount, blanks, typeof(region) AS t FROM from_file").unwrap();
         assert_eq!(table.rows, vec![vec![Value::text("West"), Value::number(10.5), Value::Empty, Value::text("VARCHAR")]]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_pre_cancelled_query_and_load_stop_immediately() {
+        let engine = Engine::in_memory_sandboxed().unwrap();
+        let cancel = Cancellation::new();
+        cancel.cancel();
+        assert!(matches!(engine.query_cancellable("SELECT 1", Some(&cancel)), Err(SqlError::Cancelled)));
+        assert!(engine.query("SELECT 1").is_ok(), "an uncancelled query still works");
+        let mut engine = Engine::in_memory().unwrap();
+        let columns = vec!["a".to_string()];
+        let rows = vec![vec![Value::number(1.0)]];
+        assert!(matches!(engine.load_rows_cancellable("t", &columns, &rows, Some(&cancel)), Err(SqlError::Cancelled)));
+        assert!(engine.load_rows_cancellable("t_ok", &columns, &rows, None).is_ok());
+    }
+
+    #[test]
+    fn the_sandboxed_engine_cannot_reach_files_or_attach() {
+        let engine = Engine::in_memory_sandboxed().unwrap();
+        // Normal reads still work.
+        let table = engine.query("SELECT 42 AS n, 'x' AS s").unwrap();
+        assert_eq!(table.rows, vec![vec![Value::number(42.0), Value::text("x")]]);
+        // External file access is disabled by the engine itself, not only by the keyword test.
+        for sql in [
+            "SELECT * FROM read_csv_auto('/etc/hostname')",
+            "SELECT * FROM read_parquet('/tmp/nope.parquet')",
+            "SELECT * FROM glob('/etc/*')",
+            "SELECT * FROM read_text('/etc/hostname')",
+        ] {
+            assert!(engine.query(sql).is_err(), "sandboxed engine must refuse {sql}");
+        }
+        // A query that changes the locked configuration is refused too.
+        assert!(engine.query("SET enable_external_access = true").is_err());
+        assert!(engine.query("SELECT 1; SELECT 2").is_err());
+        // The ordinary engine keeps its explicit file import path for the model's own actions.
+        let mut ordinary = Engine::in_memory().unwrap();
+        let path = temp_path("csv-sandbox");
+        std::fs::write(&path, "a\n1\n").unwrap();
+        ordinary.load_file("t", &[path.display().to_string()], FileFormat::Csv).unwrap();
+        assert_eq!(ordinary.query("SELECT a FROM t").unwrap().rows, vec![vec![Value::number(1.0)]]);
         let _ = std::fs::remove_file(&path);
     }
 

@@ -1,6 +1,6 @@
 # UI controls
 
-> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-26 · **Change:** 12-26: the SQL query window's multi-line editor is recorded under **Not yet covered** below. 12-18: the short-window temporary ribbon band is recorded as the one deliberate raw `egui::Area` exception on the ribbon: its `Order::Middle` layer hosts the shared `ribbon_band`, so ribbon menus stay above it and take Escape first, and the controls do not fork.
+> **Last reviewed:** 2027-01-02 · **Last updated:** 2027-01-02 · **Change:** 01-02: the SQL query window's multi-line editor, virtualised preview table, completion list and table/field browser are recorded under **Not yet covered** below. 12-26: the SQL query window's multi-line editor is recorded under **Not yet covered** below. 12-18: the short-window temporary ribbon band is recorded as the one deliberate raw `egui::Area` exception on the ribbon: its `Order::Middle` layer hosts the shared `ribbon_band`, so ribbon menus stay above it and take Escape first, and the controls do not fork.
 
 This page catalogues the controls Cella draws in its own chrome and the shared function each one
 calls. It exists because two rounds of UI polish moved menus, dialog buttons and ribbon cells into
@@ -325,6 +325,8 @@ band below still draws its own `Order::Middle` Area until it migrates.
   the raw Area.
 - The SQL query window (a large separate window since 12-26) edits the query in its own
   multi-line editor, not the shared single-line `widgets::text_field`; it falls under the
-  multi-line-field bullet above rather than the form-field catalogue, and the gate does not
-  scan it — whether it joins the baseline is still to be settled, so it is neither a pass
-  nor a finding today.
+  multi-line-field bullet above rather than the form-field catalogue. Its preview result table
+  (virtualised, paged, custom-painted cells), completion list and table/field browser are likewise
+  custom surfaces: the gate does not scan them, and they are neither in the catalogue nor in the
+  baseline. The window's action buttons use the shared dialog/button helpers. Whether these custom
+  surfaces join the baseline is still to be settled, so today they are neither a pass nor a finding.

@@ -43,6 +43,7 @@ pub mod rows;
 mod sheet_read;
 mod sheet_write;
 mod slicer;
+mod sql_queries;
 mod styles;
 mod tables;
 #[cfg(any(test, feature = "test-support"))]

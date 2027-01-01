@@ -7856,6 +7856,8 @@ mod query_covering_tests {
             name: "Totals".into(),
             sql: "SELECT 1".into(),
             tables: Vec::new(),
+            header: true,
+            starred: false,
             sheet: "Summary".into(),
             at: "B2".into(),
             rows: 3,

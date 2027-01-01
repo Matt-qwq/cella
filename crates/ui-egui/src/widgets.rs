@@ -651,6 +651,7 @@ pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
         seen
     });
     let mut close = false;
+    let mut copy = false;
     egui::Modal::new(egui::Id::unique("message_box")).show(ctx, |ui| {
         ui.set_width(380.0);
         ui.horizontal(|ui| {
@@ -659,7 +660,7 @@ pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
             ui.painter().text(r.center(), Align2::CENTER_CENTER, "!", theme::ui_bold(20.0), Color32::WHITE);
             ui.vertical(|ui| {
                 ui.label(egui::RichText::new(title).strong());
-                ui.add(egui::Label::new(msg).wrap());
+                ui.add(egui::Label::new(msg.clone()).wrap());
             });
         });
         ui.add_space(8.0);
@@ -669,8 +670,18 @@ pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
             {
                 close = true;
             }
+            // The details of a failure are worth keeping: a refresh report or a backend error can be
+            // pasted into a message without retyping it.
+            if text_button_compact(ui, tr(ui, "Copy"), false, true).clicked() {
+                copy = true;
+            }
         });
     });
+    if copy {
+        ctx.copy_text(msg);
+        let copied = app.ui.language.tr("Copied").to_string();
+        app.toast = Some((copied, crate::now_ms()));
+    }
     if close {
         app.message = None;
         // Back to the entry the message was about (a validation alert, a formula error), so it can

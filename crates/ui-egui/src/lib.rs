@@ -37,6 +37,10 @@ pub mod pivot_pane;
 pub mod printing;
 pub mod ribbon;
 pub mod slicer_view;
+pub(crate) mod sql_auto;
+pub(crate) mod sql_editor;
+pub(crate) mod sql_feedback;
+pub(crate) mod sql_result;
 pub mod tabs;
 pub mod text;
 pub mod text_box;
@@ -544,6 +548,16 @@ pub struct SheetApp {
     pub wayland_ime: bool,
     pub text_box_editor: Option<text_box::EditState>,
     pub dialog: Option<dialogs::Dialog>,
+    /// Opt-in periodic refresh for one saved query while its workbook stays open; off by default.
+    pub(crate) sql_auto: Option<sql_auto::SqlAutoRefresh>,
+    /// The SQL window's active background preview task, if any.
+    pub(crate) sql_task: Option<sql_result::SqlUiTask>,
+    /// Cancelled SQL preview tasks whose worker threads have not finished yet (bounded).
+    pub(crate) sql_retired: Vec<sql_result::SqlUiTask>,
+    /// The SQL window's preview result view (paged in memory, never saved in the workbook).
+    pub(crate) sql_view: Option<sql_result::SqlPreviewView>,
+    /// Monotonic request number for SQL previews: older answers are discarded.
+    pub(crate) sql_request_seq: u64,
     /// The File tab's Backstage view, when open (UI-only; replaces the ribbon, grid and tabs).
     pub backstage: Option<backstage::Backstage>,
     pub message: Option<(String, String)>,
@@ -760,6 +774,11 @@ impl SheetApp {
             wayland_ime: detect_wayland_ime(),
             text_box_editor: None,
             dialog: None,
+            sql_auto: None,
+            sql_task: None,
+            sql_retired: Vec::new(),
+            sql_view: None,
+            sql_request_seq: 0,
             backstage: None,
             message: None,
             toast: None,
@@ -1171,6 +1190,13 @@ impl SheetApp {
             let label = self.busy_label(id);
             self.busy = Some(Busy { label, fraction: None, started: now_ms(), detail: String::new(), modal: false });
             self.pending_slow = Some((id.to_string(), params));
+            return;
+        }
+        if matches!(id, "data.sqlRefresh" | "data.refreshAll") {
+            let lang = self.ui.language;
+            let refresh_all = id == "data.refreshAll";
+            let outcome = self.run(id, params);
+            crate::sql_feedback::apply_refresh_outcome(self, lang, outcome, refresh_all);
             return;
         }
         if let Err(e) = self.run(id, params) {
@@ -2240,10 +2266,16 @@ impl SheetApp {
                     let sheets = r.get("sheets").and_then(Json::as_u64).unwrap_or(0);
                     self.toast = Some((self.opened_toast(&path, sheets, took), now_ms()));
                 }
+                Ok(r) if matches!(id.as_str(), "data.sqlRefresh" | "data.refreshAll") => {
+                    let lang = self.ui.language;
+                    let refresh_all = id == "data.refreshAll";
+                    crate::sql_feedback::apply_refresh_outcome(self, lang, Ok(r), refresh_all);
+                }
                 Ok(_) => {}
                 Err(e) => self.alert(e),
             }
         }
+        crate::sql_auto::tick_at(self, crate::now_ms(), self.ui.language);
         self.watch_repaint_storm(ctx);
         // A step an edit's eviction deferred is freed here, on the frame's idle moment: never on
         // the command path (the edit does not pay the `free()`), and never left waiting for a

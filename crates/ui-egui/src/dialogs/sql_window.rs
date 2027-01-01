@@ -19,8 +19,10 @@ const SQL_WINDOW_W: f32 = 960.0;
 const SQL_WINDOW_H: f32 = 640.0;
 /// Margin kept around the window on a small screen, so its frame stays reachable.
 const SQL_WINDOW_MARGIN: f32 = 16.0;
+#[cfg(test)]
 /// The most result rows drawn as a preview; the full answer still lands on the result sheet.
 const SQL_PREVIEW_ROWS: usize = 20;
+#[cfg(test)]
 /// The most result columns drawn per preview row.
 const SQL_PREVIEW_COLS: usize = 8;
 /// The most header names shown on one available-table chip.
@@ -56,6 +58,7 @@ fn sql_default_query(first_table: Option<&str>) -> String {
     }
 }
 
+#[cfg(test)]
 /// The `data.sqlQuery` params for one run, built from the fields as they stand now — the
 /// SQL being exactly what the editor holds (the old dialog sent no `sql` at all until the
 /// user had typed), the target defaulting to `Query` at `A1`, an unnamed save staying a
@@ -177,6 +180,7 @@ fn sql_fresh_target(existing: &[String]) -> String {
     "Query".to_string()
 }
 
+#[cfg(test)]
 /// The existing sheet a typed target names (the engine matches ASCII case-insensitively
 /// and writes into it), so the window can warn before a run overwrites its top-left.
 fn sql_existing_target<'a>(existing: &'a [String], to: &str) -> Option<&'a str> {
@@ -187,6 +191,7 @@ fn sql_existing_target<'a>(existing: &'a [String], to: &str) -> Option<&'a str> 
     existing.iter().find(|n| n.eq_ignore_ascii_case(to)).map(|n| n.as_str())
 }
 
+#[cfg(test)]
 /// Records one run's outcome in the dialog values: a readable success line and the result
 /// columns on `Ok`, the engine's error on `Err`. The SQL draft and the target fields are
 /// never touched, so a failure keeps what the user typed and the window stays open.
@@ -255,6 +260,7 @@ fn table_chip(table: &SqlTable, empty_word: &str, large_word: &str) -> String {
     }
 }
 
+#[cfg(test)]
 /// The readable lines for the tables a run skipped for size: each names the table and
 /// carries the engine's own hint (its limit and a smaller range to load through the
 /// query's `tables`), or the bare cell counts when no hint came back.
@@ -292,6 +298,7 @@ fn table_detail(table: &SqlTable) -> Option<String> {
     }
 }
 
+#[cfg(test)]
 /// One preview cell as plain text, truncated so one wide value cannot stretch the window.
 fn cell_text(value: &Json) -> String {
     const CELL_MAX: usize = 40;
@@ -311,6 +318,7 @@ fn cell_text(value: &Json) -> String {
     }
 }
 
+#[cfg(test)]
 /// The capped preview lines for a run result: at most [`SQL_PREVIEW_ROWS`] rows and
 /// [`SQL_PREVIEW_COLS`] columns, from an array of rows (each row an array of cells, or an
 /// object read in `columns` order). Anything else previews as nothing.
@@ -340,7 +348,9 @@ struct SqlTable {
     state: String,
     range: Option<String>,
     cells: Option<u64>,
+    row_count: Option<u64>,
     columns: Vec<String>,
+    types: Vec<String>,
     limit: Option<u64>,
     hint: Option<String>,
 }
@@ -357,8 +367,14 @@ fn parse_sql_tables(r: &Json) -> Vec<SqlTable> {
                 state: t.get("state").and_then(Json::as_str).unwrap_or_default().to_string(),
                 range: t.get("range").and_then(Json::as_str).map(str::to_string),
                 cells: t.get("cells").and_then(Json::as_u64),
+                row_count: t.get("rowCount").and_then(Json::as_u64),
                 columns: t
                     .get("columns")
+                    .and_then(Json::as_array)
+                    .map(|a| a.iter().filter_map(|c| c.as_str().map(str::to_string)).collect())
+                    .unwrap_or_default(),
+                types: t
+                    .get("types")
                     .and_then(Json::as_array)
                     .map(|a| a.iter().filter_map(|c| c.as_str().map(str::to_string)).collect())
                     .unwrap_or_default(),
@@ -401,7 +417,9 @@ fn sql_tables(app: &mut SheetApp) -> Vec<SqlTable> {
                 state: "ready".to_string(),
                 range: Some(used.a1()),
                 cells: Some(used.count()),
+                row_count: Some(u64::from(used.height().saturating_sub(1))),
                 columns,
+                types: Vec::new(),
                 limit: None,
                 hint: None,
             })
@@ -423,7 +441,14 @@ fn tables_to_json(tables: &[SqlTable]) -> Json {
             if let Some(cells) = t.cells {
                 entry.insert("cells".into(), json!(cells));
             }
+            if let Some(row_count) = t.row_count {
+                entry.insert("rowCount".into(), json!(row_count));
+            }
             entry.insert("columns".into(), json!(t.columns.clone()));
+            if !t.types.is_empty() {
+                entry.insert("types".into(), json!(t.types.clone()));
+                entry.insert("typesSampled".into(), json!(true));
+            }
             if let Some(limit) = t.limit {
                 entry.insert("limit".into(), json!(limit));
             }
@@ -465,19 +490,530 @@ fn sql_draft_id(doc_uid: u64) -> egui::Id {
     egui::Id::unique("cella.sql_query.draft").with(doc_uid)
 }
 
+/// The temp-data key holding one workbook's SQL tabs (texts, carets and the active tab).
+fn sql_tabs_id(doc_uid: u64) -> egui::Id {
+    egui::Id::unique("cella.sql_query.tabs").with(doc_uid)
+}
+
+/// The starter query for a fresh editor or tab: the active sheet when it is a ready table, else
+/// the first ready table, else `SELECT 1`.
+fn sql_starter_query(app: &SheetApp, tables: &[SqlTable]) -> String {
+    let active = app.session.active().and_then(|doc| doc.wb.active().map(|sh| sh.name.clone()));
+    let active_ready = active.as_deref().and_then(|n| tables.iter().find(|t| t.state == SQL_TABLE_READY && t.name == n).map(|t| t.name.as_str()));
+    sql_default_query(active_ready.or_else(|| first_ready_name(tables)))
+}
+
+/// Saves the current tab's text and caret, then loads `target` as the active tab.
+fn sql_switch_tab(values: &mut Map<String, Json>, sql: &mut String, target: u64) {
+    let current = values.get("__sqlActiveTab").and_then(Json::as_u64).unwrap_or(0);
+    let cursor = values.get("__sqlCursor").and_then(Json::as_u64).unwrap_or(sql.chars().count() as u64);
+    let mut target_sql: Option<String> = None;
+    let mut target_cursor: Option<u64> = None;
+    if let Some(tabs) = values.get_mut("__sqlTabs").and_then(Json::as_array_mut) {
+        if let Some(tab) = tabs.iter_mut().find(|t| t["id"].as_u64() == Some(current)) {
+            tab["sql"] = json!(sql.as_str());
+            tab["cursor"] = json!(cursor);
+        }
+        if let Some(tab) = tabs.iter().find(|t| t["id"].as_u64() == Some(target)) {
+            target_sql = tab["sql"].as_str().map(str::to_string);
+            target_cursor = tab["cursor"].as_u64();
+        }
+    }
+    if let Some(s) = target_sql {
+        *sql = s;
+        values.insert("sql".into(), json!(sql.as_str()));
+    }
+    if let Some(c) = target_cursor {
+        values.insert("__sqlCursorSet".into(), json!(c));
+    }
+    values.insert("__sqlActiveTab".into(), json!(target));
+    values.remove("__completions");
+    values.insert("__compSuppress".into(), json!(true));
+}
+
+/// Adds a tab with `text`, makes it active and returns the new id.
+fn sql_add_tab(values: &mut Map<String, Json>, sql: &mut String, text: &str, cursor: usize) -> u64 {
+    let current = values.get("__sqlActiveTab").and_then(Json::as_u64).unwrap_or(0);
+    let existing_cursor = values.get("__sqlCursor").and_then(Json::as_u64).unwrap_or(sql.chars().count() as u64);
+    let next = values.get("__sqlNextTab").and_then(Json::as_u64).unwrap_or(1).max(1);
+    values.insert("__sqlNextTab".into(), json!(next + 1));
+    if let Some(tabs) = values.get_mut("__sqlTabs").and_then(Json::as_array_mut) {
+        if let Some(tab) = tabs.iter_mut().find(|t| t["id"].as_u64() == Some(current)) {
+            tab["sql"] = json!(sql.as_str());
+            tab["cursor"] = json!(existing_cursor);
+        }
+        tabs.push(json!({"id": next, "sql": text, "cursor": cursor}));
+    }
+    *sql = text.to_string();
+    values.insert("sql".into(), json!(sql.as_str()));
+    values.insert("__sqlActiveTab".into(), json!(next));
+    values.insert("__sqlCursorSet".into(), json!(cursor));
+    values.remove("__completions");
+    values.insert("__compSuppress".into(), json!(true));
+    next
+}
+
+/// Closes the active tab and activates its neighbour (or leaves one fresh tab).
+fn sql_close_tab(app: &SheetApp, tables: &[SqlTable], values: &mut Map<String, Json>, sql: &mut String, lang: crate::i18n::Language) {
+    let active = values.get("__sqlActiveTab").and_then(Json::as_u64).unwrap_or(0);
+    let starter = sql_starter_query(app, tables);
+    let mut next_target: Option<u64> = None;
+    let mut fresh: Option<u64> = None;
+    let mut removed = 0usize;
+    let next_id = values.get("__sqlNextTab").and_then(Json::as_u64).unwrap_or(1).max(1);
+    if let Some(tabs) = values.get_mut("__sqlTabs").and_then(Json::as_array_mut) {
+        if let Some(pos) = tabs.iter().position(|t| t["id"].as_u64() == Some(active)) {
+            tabs.remove(pos);
+            removed = pos;
+        }
+        if tabs.is_empty() {
+            let id = next_id;
+            tabs.push(json!({"id": id, "sql": starter, "cursor": starter.chars().count()}));
+            fresh = Some(id);
+        } else {
+            let idx = removed.min(tabs.len().saturating_sub(1));
+            next_target = tabs.get(idx).and_then(|t| t["id"].as_u64());
+        }
+    }
+    if fresh.is_some() {
+        values.insert("__sqlNextTab".into(), json!(next_id + 1));
+    }
+    if let Some(id) = fresh {
+        *sql = starter.clone();
+        values.insert("sql".into(), json!(sql.as_str()));
+        values.insert("__sqlActiveTab".into(), json!(id));
+        values.insert("__sqlCursorSet".into(), json!(starter.chars().count()));
+    } else if let Some(id) = next_target {
+        sql_switch_tab(values, sql, id);
+    }
+    values.remove("__completions");
+    values.insert("__compSuppress".into(), json!(true));
+    let _ = (app, lang);
+}
+
+/// The run history panel: recent runs for this workbook with status, elapsed time and row count.
+/// Clicking Fill puts the statement in the editor; it is not executed until Run.
+fn sql_history_panel(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, lang: crate::i18n::Language, sql: &mut String) {
+    let history = app.session.run("data.sqlHistory", json!({})).unwrap_or(Json::Null);
+    let items: Vec<Json> = history.get("history").and_then(Json::as_array).cloned().unwrap_or_default();
+    let mut load_sql: Option<String> = None;
+    let mut clear = false;
+    let mut close = false;
+    egui::ScrollArea::vertical().id_salt("sql_history_list").max_height(120.0).auto_shrink([false, true]).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new(lang.tr("History (this session)")).strong());
+            if crate::widgets::text_button_compact(ui, lang.tr("Clear history"), false, !items.is_empty()).clicked() {
+                clear = true;
+            }
+            if crate::widgets::text_button_compact(ui, lang.tr("Close"), false, true).clicked() {
+                close = true;
+            }
+        });
+        if items.is_empty() {
+            ui.label(egui::RichText::new(lang.tr("No runs yet.")).small().weak());
+        }
+        for item in items.iter().take(50) {
+            let sql_text = item.get("sql").and_then(Json::as_str).unwrap_or_default();
+            let status = item.get("status").and_then(Json::as_str).unwrap_or_default();
+            let rows = item.get("rows").and_then(Json::as_u64).map(|n| format!("{n} {}", lang.tr("rows"))).unwrap_or_default();
+            let elapsed = item.get("elapsedMs").and_then(Json::as_f64).unwrap_or(0.0);
+            let one_line = sql_text.replace(['\n', '\r'], " ");
+            let label = format!(
+                "{} · {} · {:.0} ms{}",
+                lang.tr(status),
+                crate::sql_result::clip_text(&one_line, 70.0),
+                elapsed,
+                if rows.is_empty() { String::new() } else { format!(" · {rows}") }
+            );
+            if crate::widgets::text_button_compact(ui, &label, false, true).clicked() {
+                load_sql = Some(sql_text.to_string());
+            }
+        }
+    });
+    if clear {
+        let _ = app.session.run("data.sqlHistory", json!({"clear": true}));
+    }
+    if close {
+        d.values.remove("__historyPanel");
+    }
+    if let Some(text) = load_sql {
+        *sql = text.clone();
+        d.values.insert("sql".into(), json!(text));
+        d.values.insert("__sqlCursorSet".into(), json!(sql.chars().count()));
+        d.values.remove("__completions");
+        d.values.insert("__compSuppress".into(), json!(true));
+        ui.ctx().data_mut(|data| data.insert_temp(sql_draft_id(d.values.get("__sqlDocUid").and_then(Json::as_u64).unwrap_or(0)), sql.clone()));
+    }
+}
+
 /// The SQL window's own viewport id (a separate OS window, stable while it is open).
 pub(crate) fn sql_viewport_id() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("cella.sql_query.window")
+}
+
+/// Runs a saved-query refresh from the SQL window and records its outcome in the dialog:
+/// a readable success line, or the shared failure report as the inline error. The previous
+/// preview is cleared so it cannot be mistaken for the refreshed answer.
+fn record_sql_refresh(app: &mut SheetApp, values: &mut Map<String, Json>, lang: crate::i18n::Language, name: Option<&str>, authorize: bool) {
+    let mut params = Map::new();
+    if let Some(name) = name {
+        params.insert("name".into(), json!(name));
+    }
+    if authorize {
+        params.insert("authorize".into(), json!(true));
+    }
+    let outcome = app.run("data.sqlRefresh", Json::Object(params));
+    for key in ["done", "error", "resultColumns", "previewLines", "skippedLines"] {
+        values.remove(key);
+    }
+    match outcome {
+        Ok(r) => {
+            let feedback = crate::sql_feedback::refresh_feedback(lang, &r, false);
+            if let Some(message) = feedback.message {
+                if feedback.problem {
+                    values.insert("error".into(), json!(message));
+                } else {
+                    values.insert("done".into(), json!(message));
+                }
+            } else if let Some(toast) = feedback.toast {
+                values.insert("done".into(), json!(toast));
+            }
+        }
+        Err(e) => {
+            values.insert("error".into(), json!(e));
+        }
+    }
+}
+
+/// A saved query's target and source summary for the trust check: where it writes, what it reads.
+fn query_target_text(q: &Json, lang: crate::i18n::Language) -> String {
+    let sheet = q.get("sheet").and_then(Json::as_str).unwrap_or_default();
+    let at = q.get("at").and_then(Json::as_str).unwrap_or("A1");
+    let rows = q.get("rows").and_then(Json::as_u64).unwrap_or(0);
+    let cols = q.get("cols").and_then(Json::as_u64).unwrap_or(0);
+    if rows == 0 || cols == 0 { format!("{sheet}!{at} ({})", lang.tr("no saved result yet")) } else { format!("{sheet}!{at} {}×{}", rows, cols) }
+}
+
+fn range_text(target: &str, start: cella_engine::core::CellRef, rows: usize, cols: usize) -> String {
+    let end_row = start.row.saturating_add(rows as u32);
+    let end_col = start.col.saturating_add(cols.saturating_sub(1) as u32);
+    let end = cella_engine::core::CellRef::new(end_row, end_col);
+    let r = cella_engine::core::RangeRef::new(start, end);
+    format!("{target}!{}", r.a1())
+}
+
+/// Inserts `text` at the editor's stored selection (or caret), updating the dialog, the draft
+/// and the caret position for the next frame.
+fn sql_insert_at_cursor(values: &mut Map<String, Json>, ctx: &egui::Context, draft_id: egui::Id, insert: &str) {
+    let sql = values.get("sql").and_then(Json::as_str).unwrap_or_default().to_string();
+    let chars: Vec<char> = sql.chars().collect();
+    let a = values.get("__sqlSelStart").and_then(Json::as_u64).unwrap_or(0) as usize;
+    let b = values.get("__sqlSelEnd").and_then(Json::as_u64).unwrap_or(a as u64) as usize;
+    let (start, end) = if a != b {
+        (a.min(b).min(chars.len()), a.max(b).min(chars.len()))
+    } else {
+        let c = values.get("__sqlCursor").and_then(Json::as_u64).unwrap_or(0) as usize;
+        (c.min(chars.len()), c.min(chars.len()))
+    };
+    let mut out = String::new();
+    out.extend(chars[..start].iter());
+    out.push_str(insert);
+    out.extend(chars[end..].iter());
+    let cursor = start + insert.chars().count();
+    values.insert("sql".into(), json!(out));
+    ctx.data_mut(|data| data.insert_temp(draft_id, out));
+    values.insert("__sqlCursorSet".into(), json!(cursor));
+    values.insert("__compSuppress".into(), json!(true));
+    values.remove("__completions");
+}
+
+/// The write panel: target sheet/cell, optional saved name, the exact range it will occupy, the
+/// number of occupied cells it overwrites (or that a new sheet is created), and the write button.
+/// Nothing is written until the user clicks Write here.
+fn sql_write_panel(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, lang: crate::i18n::Language, doc_uid: u64) {
+    let danger = crate::theme::Tokens::get(ui.ctx()).danger;
+    let mut to = d.values.get("to").and_then(Json::as_str).unwrap_or("Query").to_string();
+    let mut at = d.values.get("at").and_then(Json::as_str).unwrap_or("A1").to_string();
+    let mut name = d.values.get("name").and_then(Json::as_str).unwrap_or_default().to_string();
+    ui.add_space(4.0);
+    ui.separator();
+    let writable = app.sql_view.as_ref().is_some_and(|v| v.doc_uid == doc_uid && !v.stale);
+    if !writable {
+        ui.label(egui::RichText::new(lang.tr("The preview is stale or missing; run the query again before writing.")).small().color(danger));
+        ui.horizontal_wrapped(|ui| {
+            if crate::widgets::text_button(ui, lang.tr("Cancel"), false, true).clicked() {
+                d.values.remove("__writePanel");
+                d.values.remove("writeError");
+            }
+        });
+        return;
+    }
+    ui.label(egui::RichText::new(lang.tr("Write to sheet")).strong());
+    ui.horizontal_wrapped(|ui| {
+        ui.label(lang.tr("Result sheet:"));
+        if crate::widgets::text_field(ui, egui::Id::unique("cella.sql_query.to"), "Result sheet:", &mut to, 150.0, false).changed() {
+            d.values.insert("to".into(), json!(to.clone()));
+        }
+        ui.label(lang.tr("at"));
+        if crate::widgets::text_field(ui, egui::Id::unique("cella.sql_query.at"), "at", &mut at, 60.0, false).changed() {
+            d.values.insert("at".into(), json!(at.clone()));
+        }
+        ui.label(lang.tr("Save as:"));
+        if crate::widgets::text_field(ui, egui::Id::unique("cella.sql_query.name"), "Save as:", &mut name, 150.0, false).changed() {
+            d.values.insert("name".into(), json!(name.clone()));
+        }
+    });
+    let target = if to.trim().is_empty() { "Query".to_string() } else { to.trim().to_string() };
+    if let (Some(view), Some(anchor)) = (app.sql_view.as_ref(), cella_engine::core::CellRef::parse(at.trim())) {
+        let cols = view.columns.len();
+        let rows = view.total_rows;
+        let ref_text = range_text(&target, anchor, rows + 1, cols);
+        let data_word =
+            if rows == 1 { lang.tr("1 data row + header").to_string() } else { lang.tr("{n} data rows + header").replace("{n}", &rows.to_string()) };
+        ui.label(egui::RichText::new(format!("{ref_text} ({data_word})")).small().monospace());
+        if let Some(doc) = app.session.active()
+            && let Some(idx) = doc.wb.sheet_index(&target)
+            && let Some(sh) = doc.wb.sheet(idx)
+        {
+            let start = anchor;
+            let end =
+                cella_engine::core::CellRef::new(anchor.row.saturating_add(rows as u32), anchor.col.saturating_add(cols.saturating_sub(1) as u32));
+            let rect = cella_engine::core::RangeRef::new(start, end);
+            let mut occupied = 0usize;
+            for r in rect.start.row..=rect.end.row.min(cella_engine::core::MAX_ROWS.saturating_sub(1)) {
+                for c in rect.start.col..=rect.end.col.min(cella_engine::core::MAX_COLS.saturating_sub(1)) {
+                    let cell = sh.cell(cella_engine::core::CellRef::new(r, c));
+                    if cell.is_some_and(|x| !x.value.is_empty() || x.formula.is_some()) {
+                        occupied += 1;
+                    }
+                }
+            }
+            if occupied > 0 {
+                let warning =
+                    lang.tr("This will overwrite {n} occupied cells in {ref}.").replace("{n}", &occupied.to_string()).replace("{ref}", &ref_text);
+                ui.colored_label(danger, warning);
+            }
+        } else {
+            ui.label(egui::RichText::new(lang.tr("A new sheet “{sheet}” will be created.").replace("{sheet}", &target)).small().weak());
+        }
+    } else {
+        ui.colored_label(danger, lang.tr("at is not a cell"));
+    }
+    let write_error = d.values.get("writeError").and_then(Json::as_str).filter(|e| !e.is_empty()).map(str::to_string);
+    if let Some(err) = &write_error {
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(danger, err);
+            if crate::widgets::text_button_compact(ui, lang.tr("Copy"), false, true).clicked() {
+                ui.ctx().copy_text(err.clone());
+            }
+        });
+    }
+    ui.horizontal_wrapped(|ui| {
+        if crate::widgets::text_button(ui, lang.tr("Write"), true, true).clicked()
+            && let Some(view_id) = app.sql_view.as_ref().map(|v| v.id)
+        {
+            let mut params = Map::new();
+            params.insert("id".into(), json!(view_id));
+            params.insert("to".into(), json!(if to.trim().is_empty() { "Query" } else { to.trim() }));
+            params.insert("at".into(), json!(at.trim()));
+            if !name.trim().is_empty() {
+                params.insert("name".into(), json!(name.trim()));
+            }
+            match app.run("data.sqlWriteResult", Json::Object(params)) {
+                Ok(r) => {
+                    let sheet = r["sheet"].as_str().unwrap_or_default().to_string();
+                    let range = r["range"].as_str().unwrap_or_default().to_string();
+                    let rows = r["rows"].as_u64().unwrap_or(0);
+                    let msg = lang
+                        .tr("Wrote {ref} ({rows} data rows + header).")
+                        .replace("{ref}", &format!("{sheet}!{range}"))
+                        .replace("{rows}", &rows.to_string());
+                    d.values.insert("done".into(), json!(msg));
+                    d.values.remove("error");
+                    d.values.remove("writeError");
+                    d.values.remove("__writePanel");
+                    for key in ["resultId", "resultRows", "resultWidth", "resultElapsedMs", "resultColumns", "resultStale", "cancelled"] {
+                        d.values.remove(key);
+                    }
+                    app.sql_view = None;
+                    // Go to what was written; selection moves are not undo steps.
+                    let _ = app.session.run("sheet.activate", json!({"sheet": sheet}));
+                    let _ = app.session.run("selection.set", json!({"range": range}));
+                }
+                Err(e) => {
+                    d.values.insert("writeError".into(), json!(e));
+                }
+            }
+        }
+        if crate::widgets::text_button(ui, lang.tr("Cancel"), false, true).clicked() {
+            d.values.remove("__writePanel");
+            d.values.remove("writeError");
+        }
+    });
+}
+
+/// A layout job for the SQL editor with syntax colours from the active theme and a soft red
+/// background on the error line, when the backend gave a reliable line.
+fn sql_layout_job(text: &str, t: &crate::theme::Tokens, error_line: Option<usize>, wrap_width: f32, font: &egui::FontId) -> egui::text::LayoutJob {
+    use egui::text::{LayoutJob, TextFormat};
+    let mut job = LayoutJob::default();
+    let mut line_no = 1usize;
+    for line in text.split_inclusive('\n') {
+        let chars: Vec<char> = line.chars().collect();
+        let spans = crate::sql_editor::highlight_spans(line);
+        let bg = if Some(line_no) == error_line { Some(egui::Color32::from_rgba_unmultiplied(0xB3, 0x26, 0x1E, 0x30)) } else { None };
+        let append = |job: &mut LayoutJob, s: String, color: egui::Color32| {
+            if s.is_empty() {
+                return;
+            }
+            let mut fmt = TextFormat { font_id: font.clone(), color, ..Default::default() };
+            if let Some(bg) = bg {
+                fmt.background = bg;
+            }
+            job.append(&s, 0.0, fmt);
+        };
+        let mut pos = 0usize;
+        for (s, e, kind) in spans {
+            let s = s.min(chars.len());
+            let e = e.min(chars.len());
+            if s < pos {
+                continue;
+            }
+            if s > pos {
+                append(&mut job, chars[pos..s].iter().collect(), t.text);
+            }
+            if e > s {
+                let color = match kind {
+                    crate::sql_editor::HighlightKind::Keyword => t.accent,
+                    crate::sql_editor::HighlightKind::Literal => t.accent_dark,
+                    crate::sql_editor::HighlightKind::Comment => t.text_disabled,
+                    crate::sql_editor::HighlightKind::Quoted => t.text,
+                    crate::sql_editor::HighlightKind::Number => t.accent_dark,
+                };
+                append(&mut job, chars[s..e].iter().collect(), color);
+            }
+            pos = e;
+        }
+        if pos < chars.len() {
+            append(&mut job, chars[pos..].iter().collect(), t.text);
+        }
+        line_no += 1;
+    }
+    job.wrap.max_width = wrap_width;
+    job
+}
+
+/// Paints logical line numbers in the editor's left margin, aligned with its laid-out rows.
+fn paint_sql_line_numbers(ui: &egui::Ui, output: &egui::text_edit::TextEditOutput, error_line: Option<usize>, t: &crate::theme::Tokens) {
+    let rect = output.response.response.rect;
+    let painter = ui.painter().with_clip_rect(rect);
+    let mut line_no = 1usize;
+    let mut at_line_start = true;
+    for row in &output.galley.rows {
+        if at_line_start {
+            let y = output.galley_pos.y + row.pos.y + row.size.y * 0.5;
+            let color = if Some(line_no) == error_line { t.danger } else { t.text_disabled };
+            let font = egui::FontId::new(11.0, egui::TextStyle::Monospace.resolve(ui.style()).family);
+            painter.text(egui::pos2(rect.left() + 4.0, y), egui::Align2::LEFT_CENTER, line_no.to_string(), font, color);
+        }
+        at_line_start = row.ends_with_newline;
+        if at_line_start {
+            line_no += 1;
+        }
+    }
+}
+
+/// Applies the selected completion candidate (index in `__completions`) to `sql`, updates the
+/// dialog values and draft, clears the list and asks for the caret to sit after the insertion.
+fn sql_accept_completion(sql: &mut String, values: &mut Map<String, Json>, draft_id: egui::Id, ctx: &egui::Context, index: usize) -> bool {
+    let Some(items) = values.get("__completions").and_then(Json::as_array).cloned() else { return false };
+    let Some(item) = items.get(index) else { return false };
+    let insert = item.get("insert").and_then(Json::as_str).unwrap_or_default().to_string();
+    let start = values.get("__compStart").and_then(Json::as_u64).unwrap_or(0) as usize;
+    let cursor = values.get("__compCursor").and_then(Json::as_u64).unwrap_or(start as u64) as usize;
+    let new_sql = crate::sql_editor::apply_completion(sql, start, cursor, &insert);
+    let new_cursor = start + insert.chars().count();
+    *sql = new_sql.clone();
+    values.insert("sql".into(), json!(sql.clone()));
+    values.insert("__sqlCursorSet".into(), json!(new_cursor));
+    values.insert("__compSuppress".into(), json!(true));
+    values.remove("__completions");
+    values.remove("__compSel");
+    values.remove("__compStart");
+    values.remove("__compCursor");
+    ctx.data_mut(|data| data.insert_temp(draft_id, sql.clone()));
+    true
+}
+
+/// Saves the current SQL as a query definition (no execution, no cells written, no file saved)
+/// and reports the result in the dialog. Returns whether it succeeded.
+fn sql_save_definition(app: &mut SheetApp, values: &mut Map<String, Json>, lang: crate::i18n::Language, sql: &str) -> bool {
+    let name = values.get("name").and_then(Json::as_str).unwrap_or_default().trim().to_string();
+    if name.is_empty() {
+        values.insert("saveError".into(), json!(lang.tr("Enter a name for the query.")));
+        return false;
+    }
+    let header = values.get("header").and_then(Json::as_bool).unwrap_or(true);
+    let mut params = Map::new();
+    params.insert("name".into(), json!(name));
+    params.insert("sql".into(), json!(sql));
+    params.insert("header".into(), json!(header));
+    if let Some(map) = values.get("__subranges").and_then(Json::as_object).filter(|m| !m.is_empty()) {
+        params.insert("tables".into(), json!(map));
+    }
+    match app.run("data.sqlSave", Json::Object(params)) {
+        Ok(_) => {
+            values.remove("saveError");
+            values.remove("__savePrompt");
+            values.remove("error");
+            let msg = lang.tr("Saved the query “{name}”. Save the workbook to keep it.").replace("{name}", &name);
+            values.insert("done".into(), json!(msg));
+            true
+        }
+        Err(e) => {
+            values.insert("saveError".into(), json!(e));
+            false
+        }
+    }
+}
+
+/// The inline "Save query" prompt: name the definition or cancel. Nothing is run or written.
+fn sql_save_panel(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, lang: crate::i18n::Language, sql: &str) {
+    let mut name = d.values.get("name").and_then(Json::as_str).unwrap_or_default().to_string();
+    ui.add_space(4.0);
+    ui.separator();
+    ui.label(egui::RichText::new(lang.tr("Save query definition")).strong());
+    ui.label(
+        egui::RichText::new(lang.tr("The query is saved with the workbook and can be refreshed later. Saving it does not run it or write any cell."))
+            .small()
+            .weak(),
+    );
+    ui.horizontal_wrapped(|ui| {
+        ui.label(lang.tr("Save as:"));
+        if crate::widgets::text_field(ui, egui::Id::unique("cella.sql_query.save_name"), "Save as:", &mut name, 180.0, false).changed() {
+            d.values.insert("name".into(), json!(name.clone()));
+            d.values.remove("saveError");
+        }
+        if crate::widgets::text_button(ui, lang.tr("Save"), true, true).clicked() {
+            sql_save_definition(app, &mut d.values, lang, sql);
+        }
+        if crate::widgets::text_button(ui, lang.tr("Cancel"), false, true).clicked() {
+            d.values.remove("__savePrompt");
+            d.values.remove("saveError");
+        }
+    });
+    if let Some(err) = d.values.get("saveError").and_then(Json::as_str).filter(|e| !e.is_empty()).map(str::to_string) {
+        ui.colored_label(crate::theme::Tokens::get(ui.ctx()).danger, err);
+    }
 }
 
 /// The editor, tables, target and result, drawn identically in the native viewport and
 /// in the embedded fallback window. `open` goes false on Close, Escape or the OS close.
 fn sql_content(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, open: &mut bool) {
     let lang = crate::i18n::current(ui.ctx());
-    // Bound to the workbook this window opened on: switching documents saves the draft
-    // under that workbook and closes, before anything is drawn or run — the SQL, target
-    // and results in this dialog belong to it, and the engine runs against the active
-    // document, so drawing on here could execute one workbook's query in another.
+    let danger = crate::theme::Tokens::get(ui.ctx()).danger;
+    // Bound to the workbook this window opened on: switching documents cancels its work, saves
+    // the draft under that workbook and closes, before anything is drawn or run.
     let current_uid = app.session.active().map(|doc| doc.uid);
     let bound_uid = bind_sql_doc(&mut d.values, current_uid);
     if sql_doc_switched(bound_uid, current_uid) {
@@ -485,27 +1021,63 @@ fn sql_content(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, open: &mut
             let text = text.to_string();
             ui.ctx().data_mut(|data| data.insert_temp(sql_draft_id(bound), text));
         }
+        app.cancel_sql_tasks();
         *open = false;
         return;
     }
     let doc_uid = bound_uid.unwrap_or_else(|| current_uid.unwrap_or(0));
+    // A pane's Review button (or a control call) opens this window naming the query to review:
+    // show its trust panel once the saved list is drawn.
+    if let Some(name) = d.values.get("reviewQuery").and_then(Json::as_str).map(str::to_string) {
+        d.values.insert("__authorizeReview".into(), json!(name));
+        d.values.remove("reviewQuery");
+    }
+    // Poll the background preview task before drawing: a finished answer registers in the document
+    // and becomes the visible result; a cancelled or failed one reports here.
+    app.poll_sql_task(&mut d.values, lang);
+    crate::sql_result::refresh_staleness(app, &d.values);
+    // Refresh list for tables is cached by document revision, as before.
     let tables = sql_tables_cached(app, d);
-    // Seed the draft once, from the reopened draft or a starter query over the first
-    // table, and write it back at once: Run must send the SQL on screen even untouched.
+    // Seed the draft once, from the reopened draft or a starter query over the first table, and
+    // write it back at once: Run must send the SQL on screen even untouched.
     let mut sql = d.values.get("sql").and_then(Json::as_str).unwrap_or_default().to_string();
     if sql.is_empty() {
         sql = ui
             .ctx()
             .data(|data| data.get_temp::<String>(sql_draft_id(doc_uid)))
             .filter(|draft| !draft.trim().is_empty())
-            .unwrap_or_else(|| sql_default_query(first_ready_name(&tables)));
+            .unwrap_or_else(|| sql_starter_query(app, &tables));
         d.values.insert("sql".into(), json!(sql.clone()));
     }
-    // The workbook's sheet names, for the default target and its overwrite warning.
+    // Restore this workbook's tabs (texts, carets, active tab) or start with one tab holding the
+    // seeded draft. Tabs and drafts stay in session temp data; they are never written to the file.
+    if d.values.get("__sqlTabs").and_then(Json::as_array).is_none() {
+        let restored = ui.ctx().data(|data| data.get_temp::<Json>(sql_tabs_id(doc_uid)));
+        let (tabs, active) = match restored {
+            Some(v) if v.get("tabs").and_then(Json::as_array).is_some_and(|a| !a.is_empty()) => {
+                let tabs = v["tabs"].clone();
+                let active = v["active"].as_u64().or_else(|| tabs.as_array().and_then(|a| a.first()).and_then(|t| t["id"].as_u64())).unwrap_or(1);
+                (tabs, active)
+            }
+            _ => (json!([{"id": 1, "sql": sql, "cursor": sql.chars().count()}]), 1),
+        };
+        if let Some(tab) = tabs.as_array().and_then(|a| a.iter().find(|t| t["id"].as_u64() == Some(active))).cloned() {
+            if let Some(s) = tab["sql"].as_str()
+                && s != sql
+            {
+                sql = s.to_string();
+                d.values.insert("sql".into(), json!(sql));
+            }
+            if let Some(c) = tab["cursor"].as_u64() {
+                d.values.insert("__sqlCursorSet".into(), json!(c));
+            }
+        }
+        let max_id = tabs.as_array().and_then(|a| a.iter().filter_map(|t| t["id"].as_u64()).max()).unwrap_or(1);
+        d.values.insert("__sqlTabs".into(), tabs);
+        d.values.insert("__sqlActiveTab".into(), json!(active));
+        d.values.insert("__sqlNextTab".into(), json!(max_id.saturating_add(1)));
+    }
     let sheet_names: Vec<String> = app.session.active().map(|doc| doc.wb.sheets.iter().map(|s| s.name.clone()).collect()).unwrap_or_default();
-    // The default target avoids a sheet that already exists (a bare `Query` the user has
-    // not touched becomes the first free `QueryN`), so a first run creates its sheet
-    // instead of landing on whatever a same-named sheet already holds.
     if d.values.get("__sqlTargetSeeded") != Some(&json!(true)) {
         let current_to = d.values.get("to").and_then(Json::as_str).unwrap_or("Query").to_string();
         if current_to.trim() == "Query" {
@@ -516,187 +1088,800 @@ fn sql_content(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, open: &mut
         }
         d.values.insert("__sqlTargetSeeded".into(), json!(true));
     }
-    let mut to = d.values.get("to").and_then(Json::as_str).unwrap_or("Query").to_string();
-    let mut at = d.values.get("at").and_then(Json::as_str).unwrap_or("A1").to_string();
-    let mut name = d.values.get("name").and_then(Json::as_str).unwrap_or_default().to_string();
-    // The action row sits fixed at the top: results, the overwrite warning and the tables
-    // list all come and go below it, so Run never moves out from under the user (or under
-    // a recorded click) once an outcome is on screen.
-    ui.horizontal_wrapped(|ui| {
-        let run = crate::widgets::text_button(ui, lang.tr("Run"), true, !sql.trim().is_empty());
-        if run.clicked() {
-            // This run replaces the last outcome: clear its row count, columns and
-            // preview first, so a failure cannot leave the previous success on screen
-            // looking like this run's result.
-            for key in ["done", "resultColumns", "previewLines", "skippedLines", "error"] {
-                d.values.remove(key);
+    let task_running = app.sql_task.is_some();
+    let editor_was_focused = d.values.get("__sqlEditorFocused") == Some(&json!(true));
+    let ime_busy = super::show::dialog_ime_owns_enter(ui);
+    let mut run_requested = false;
+    let mut save_requested = false;
+    let mut format_requested = false;
+    let mut completion_requested = false;
+    let mut accepted_completion = false;
+    let comps_now: Vec<Json> = d.values.get("__completions").and_then(Json::as_array).cloned().unwrap_or_default();
+    if editor_was_focused {
+        if !ime_busy && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Enter) || i.consume_key(egui::Modifiers::CTRL, Key::Enter)) {
+            run_requested = true;
+        }
+        if !ime_busy && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::S)) {
+            save_requested = true;
+        }
+        if !ime_busy && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::F)) {
+            format_requested = true;
+        }
+        if !ime_busy && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Space)) {
+            completion_requested = true;
+        }
+        if !comps_now.is_empty() {
+            let sel = d.values.get("__compSel").and_then(Json::as_u64).unwrap_or(0) as usize;
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowDown)) {
+                d.values.insert("__compSel".into(), json!((sel + 1) % comps_now.len()));
             }
-            let subranges = d.values.get("__subranges").cloned().unwrap_or_else(|| json!({}));
-            let params = sql_run_params(&sql, &to, &at, &name, &subranges);
-            let rows_word = lang.tr("rows").to_string();
-            record_sql_run(&mut d.values, &rows_word, app.run("data.sqlQuery", params));
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowUp)) {
+                d.values.insert("__compSel".into(), json!(if sel == 0 { comps_now.len() - 1 } else { sel - 1 }));
+            }
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+                d.values.remove("__completions");
+                d.values.remove("__compSel");
+            } else if !ime_busy
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter) || i.consume_key(egui::Modifiers::NONE, Key::Tab))
+            {
+                accepted_completion = sql_accept_completion(&mut sql, &mut d.values, sql_draft_id(doc_uid), ui.ctx(), sel);
+            }
+        }
+    }
+    let stored_sel = match (d.values.get("__sqlSelStart").and_then(Json::as_u64), d.values.get("__sqlSelEnd").and_then(Json::as_u64)) {
+        (Some(a), Some(b)) if a != b => Some((a as usize, b as usize)),
+        _ => None,
+    };
+    let stored_cursor = d.values.get("__sqlCursor").and_then(Json::as_u64).unwrap_or(sql.chars().count() as u64) as usize;
+    let can_write = app.sql_view.as_ref().is_some_and(|v| v.doc_uid == doc_uid && !v.stale);
+    // The action row sits fixed at the top: status and results come and go below it.
+    ui.horizontal_wrapped(|ui| {
+        let run = crate::widgets::text_button(ui, lang.tr("Run"), true, !sql.trim().is_empty() && !task_running);
+        if run.clicked() {
+            run_requested = true;
+        }
+        ui.label(egui::RichText::new(lang.tr("Ctrl+Enter")).small().weak());
+        if task_running {
+            if crate::widgets::text_button(ui, lang.tr("Cancel"), false, true).clicked()
+                && let Some(task) = &app.sql_task
+            {
+                task.handle.cancel();
+            }
+            let (stage, elapsed, cancelling) = match &app.sql_task {
+                Some(task) => (
+                    task.last_status.as_ref().map(|s| s.stage.clone()).unwrap_or(cella_engine::cmd::sql::PreviewStage::Preparing),
+                    task.last_status.as_ref().map(|s| s.elapsed_ms).unwrap_or(0.0),
+                    task.handle.is_cancelled(),
+                ),
+                None => (cella_engine::cmd::sql::PreviewStage::Preparing, 0.0, false),
+            };
+            let text = if cancelling {
+                lang.tr("Cancelling…").to_string()
+            } else {
+                format!("{} {:.0} ms", crate::sql_result::stage_text(lang, &stage), elapsed)
+            };
+            ui.label(egui::RichText::new(text).small().monospace().color(crate::theme::Tokens::get(ui.ctx()).text_dim));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        if crate::widgets::text_button(ui, lang.tr("Write to sheet…"), false, can_write).clicked() {
+            d.values.insert("__writePanel".into(), json!(true));
+        }
+        if crate::widgets::text_button(ui, lang.tr("Format"), false, true).clicked() {
+            format_requested = true;
+        }
+        if crate::widgets::text_button(ui, lang.tr("Save query…"), false, true).clicked() {
+            save_requested = true;
         }
         if crate::widgets::text_button(ui, lang.tr("Refresh saved"), false, true).clicked() {
-            match app.run("data.sqlRefresh", json!({})) {
-                Ok(r) => {
-                    d.values.remove("error");
-                    d.values.remove("resultColumns");
-                    d.values.remove("previewLines");
-                    d.values.remove("skippedLines");
-                    let n = r.get("refreshed").and_then(Json::as_u64).unwrap_or(0);
-                    d.values.insert("done".into(), json!(lang.tr("{n} refreshed").replace("{n}", &n.to_string())));
-                }
-                Err(e) => {
-                    d.values.insert("error".into(), json!(e));
-                    d.values.remove("done");
-                    d.values.remove("resultColumns");
-                    d.values.remove("previewLines");
-                    d.values.remove("skippedLines");
-                }
+            record_sql_refresh(app, &mut d.values, lang, None, false);
+        }
+        if crate::widgets::text_button(ui, lang.tr("History"), false, true).clicked() {
+            if d.values.get("__historyPanel") == Some(&json!(true)) {
+                d.values.remove("__historyPanel");
+            } else {
+                d.values.insert("__historyPanel".into(), json!(true));
             }
         }
         if crate::widgets::text_button(ui, lang.tr("Close"), false, true).clicked() {
             *open = false;
         }
     });
-    ui.add_space(6.0);
-    ui.label(lang.tr("Query (each sheet's used range is a table named after the sheet):"));
-    let editor =
-        ui.add(egui::TextEdit::multiline(&mut sql).desired_rows(10).desired_width(f32::INFINITY).code_editor().font(egui::TextStyle::Monospace));
-    if editor.changed() {
-        d.values.insert("sql".into(), json!(sql.clone()));
-        ui.ctx().data_mut(|data| data.insert_temp(sql_draft_id(doc_uid), sql.clone()));
+    // Tabs: each holds its own text and caret; the active tab is what Run and Save use.
+    let tabs_list: Vec<Json> = d.values.get("__sqlTabs").and_then(Json::as_array).cloned().unwrap_or_default();
+    let active_tab_id = d.values.get("__sqlActiveTab").and_then(Json::as_u64).unwrap_or(1);
+    let mut switch_to: Option<u64> = None;
+    let mut new_tab = false;
+    let mut dup_tab = false;
+    let mut close_tab = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new(format!("{}:", lang.tr("Tabs"))).small().weak());
+        for tab in &tabs_list {
+            let id = tab["id"].as_u64().unwrap_or(1);
+            let label = format!("{} {id}", lang.tr("Query"));
+            if crate::widgets::text_button_compact(ui, &label, id == active_tab_id, true).clicked() && id != active_tab_id {
+                switch_to = Some(id);
+            }
+        }
+        if tabs_list.len() < 16 && crate::widgets::text_button_compact(ui, &format!("+ {}", lang.tr("New tab")), false, true).clicked() {
+            new_tab = true;
+        }
+        if tabs_list.len() < 16 && crate::widgets::text_button_compact(ui, lang.tr("Duplicate tab"), false, true).clicked() {
+            dup_tab = true;
+        }
+        if tabs_list.len() > 1 && crate::widgets::text_button_compact(ui, lang.tr("Close tab"), false, true).clicked() {
+            close_tab = true;
+        }
+    });
+    if let Some(id) = switch_to {
+        sql_switch_tab(&mut d.values, &mut sql, id);
     }
-    // The editor takes the keyboard when the window opens, like Excel's query box. The
-    // request repeats for the first few frames until the editor actually holds focus:
-    // on the opening frame the native window may not have OS focus yet, and a single
-    // request made then would be lost while the main window keeps the keyboard (typed
-    // SQL would land in the sheet). Once held, never steal it back — the user may click
-    // away to the sheet, since the window is not modal.
-    if editor.has_focus() {
-        d.values.insert("__sqlFocusedOnce".into(), json!(true));
+    if new_tab {
+        let starter = sql_starter_query(app, &tables);
+        let n = starter.chars().count();
+        sql_add_tab(&mut d.values, &mut sql, &starter, n);
     }
-    let focus_rounds = d.values.get("__sqlFocusRounds").and_then(Json::as_u64).unwrap_or(0);
-    if d.values.get("__sqlFocusedOnce") != Some(&json!(true)) && focus_rounds < 10 {
-        ui.ctx().memory_mut(|memory| memory.request_focus(editor.id));
-        ui.ctx().send_viewport_cmd_to(sql_viewport_id(), egui::ViewportCommand::Focus);
-        d.values.insert("__sqlFocusRounds".into(), json!(focus_rounds + 1));
+    if dup_tab {
+        let cur = d.values.get("__sqlCursor").and_then(Json::as_u64).unwrap_or(sql.chars().count() as u64) as usize;
+        let text = sql.clone();
+        sql_add_tab(&mut d.values, &mut sql, &text, cur);
     }
-    ui.add_space(6.0);
-    egui::ScrollArea::vertical().id_salt("sql_tables").max_height(110.0).auto_shrink([false, true]).show(ui, |ui| {
+    if close_tab {
+        sql_close_tab(app, &tables, &mut d.values, &mut sql, lang);
+    }
+    // Format the selected text or the statement at the caret; formatting twice is the same text
+    // and one editor undo restores the original.
+    if format_requested {
+        match crate::sql_editor::choose_statement(&sql, stored_sel, stored_cursor) {
+            Ok(span) => {
+                let target = crate::sql_editor::text_of(&sql, span);
+                match crate::sql_editor::format_sql(&target) {
+                    Some(formatted) if formatted != target.trim() => {
+                        let chars: Vec<char> = sql.chars().collect();
+                        let mut out = String::new();
+                        out.extend(chars[..span.start].iter());
+                        out.push_str(&formatted);
+                        out.extend(chars[span.end.min(chars.len())..].iter());
+                        sql = out;
+                        d.values.insert("sql".into(), json!(sql.clone()));
+                        ui.ctx().data_mut(|data| data.insert_temp(sql_draft_id(doc_uid), sql.clone()));
+                        d.values.insert("__sqlCursorSet".into(), json!(span.start));
+                        d.values.insert("__compSuppress".into(), json!(true));
+                        d.values.remove("error");
+                        d.values.remove("__completions");
+                    }
+                    Some(_) => {}
+                    None => {
+                        d.values.insert("error".into(), json!(lang.tr("This SQL cannot be formatted safely.")));
+                    }
+                }
+            }
+            Err(e) => {
+                d.values.insert("error".into(), json!(e.message(lang)));
+            }
+        }
+    }
+    if save_requested {
+        let name = d.values.get("name").and_then(Json::as_str).unwrap_or_default().trim().to_string();
+        if name.is_empty() {
+            d.values.insert("__savePrompt".into(), json!(true));
+        } else {
+            sql_save_definition(app, &mut d.values, lang, &sql);
+        }
+    }
+    if run_requested && !sql.trim().is_empty() && !task_running {
+        match crate::sql_editor::choose_statement(&sql, stored_sel, stored_cursor) {
+            Ok(choice) => {
+                let executed = crate::sql_editor::text_of(&sql, choice);
+                let start_line = crate::sql_editor::line_of(&sql, choice.start).saturating_sub(1);
+                let editor_text = sql.clone();
+                if let Err(e) = crate::sql_result::start_task(app, &mut d.values, &executed, &editor_text, start_line) {
+                    d.values.insert("error".into(), json!(e));
+                }
+            }
+            Err(e) => {
+                app.sql_view = None;
+                for key in ["resultId", "resultRows", "resultWidth", "resultElapsedMs", "resultColumns", "resultStale", "done", "cancelled"] {
+                    d.values.remove(key);
+                }
+                d.values.insert("error".into(), json!(e.message(lang)));
+            }
+        }
+    }
+    if d.values.get("__writePanel") == Some(&json!(true)) {
+        sql_write_panel(app, ui, d, lang, doc_uid);
+    }
+    if d.values.get("__savePrompt") == Some(&json!(true)) {
+        sql_save_panel(app, ui, d, lang, &sql);
+    }
+    // Everything below the action row and write panel scrolls: at the default window size the
+    // editor, table list, saved queries and result table do not have to fit all at once.
+    egui::ScrollArea::vertical().id_salt("sql_body").auto_shrink([false, false]).show(ui, |ui| {
+        if d.values.get("__historyPanel") == Some(&json!(true)) {
+            sql_history_panel(app, ui, d, lang, &mut sql);
+            ui.separator();
+        }
+        ui.add_space(6.0);
+        let header_on = d.values.get("header").and_then(Json::as_bool).unwrap_or(true);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(lang.tr("Query (each sheet's used range is a table named after the sheet):"));
+            let label = if header_on { lang.tr("First row is header") } else { lang.tr("No header row") };
+            if crate::widgets::text_button_compact(ui, label, header_on, true).clicked() {
+                d.values.insert("header".into(), json!(!header_on));
+                d.values.insert("__compSuppress".into(), json!(true));
+                d.values.remove("__completions");
+            }
+            ui.label(egui::RichText::new(lang.tr("Ctrl+S · Ctrl+Shift+F · Ctrl+Space")).small().weak());
+        });
+        let tokens = crate::theme::Tokens::get(ui.ctx());
+        let error_line = d.values.get("__errorLine").and_then(Json::as_u64).map(|n| n as usize);
+        let editor_font = egui::FontId::new(12.0, egui::TextStyle::Monospace.resolve(ui.style()).family);
+        let mut layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
+            let job = sql_layout_job(buf.as_str(), &tokens, error_line, wrap_width, &editor_font);
+            ui.fonts_mut(|f| f.layout_job(job))
+        };
+        let output = egui::TextEdit::multiline(&mut sql)
+            .desired_rows(8)
+            .desired_width(f32::INFINITY)
+            .code_editor()
+            .font(egui::TextStyle::Monospace)
+            .margin(egui::Margin { left: 34, right: 8, top: 6, bottom: 6 })
+            .layouter(&mut layouter)
+            .show(ui);
+        let editor = output.response.response.clone();
+        let theme = crate::theme::Tokens::get(ui.ctx());
+        paint_sql_line_numbers(ui, &output, error_line, &theme);
+        let cursor_range = output.cursor_range;
+        let (cursor_idx, sel_now) = match cursor_range {
+            Some(range) => {
+                let p = range.primary.index.0;
+                let s = range.secondary.index.0;
+                (p, if p != s { Some((p.min(s), p.max(s))) } else { None })
+            }
+            None => (stored_cursor, stored_sel),
+        };
+        d.values.insert("__sqlCursor".into(), json!(cursor_idx));
+        if let Some((a, b)) = sel_now {
+            d.values.insert("__sqlSelStart".into(), json!(a));
+            d.values.insert("__sqlSelEnd".into(), json!(b));
+        } else {
+            d.values.insert("__sqlSelStart".into(), json!(cursor_idx));
+            d.values.insert("__sqlSelEnd".into(), json!(cursor_idx));
+        }
+        let active_tab_id = d.values.get("__sqlActiveTab").and_then(Json::as_u64).unwrap_or(1);
+        if let Some(tabs) = d.values.get_mut("__sqlTabs").and_then(Json::as_array_mut)
+            && let Some(tab) = tabs.iter_mut().find(|t| t["id"].as_u64() == Some(active_tab_id))
+        {
+            tab["sql"] = json!(sql.as_str());
+            tab["cursor"] = json!(cursor_idx);
+        }
+        if editor.changed() && !accepted_completion {
+            d.values.insert("sql".into(), json!(sql.clone()));
+            ui.ctx().data_mut(|data| data.insert_temp(sql_draft_id(doc_uid), sql.clone()));
+            if let Some(view) = app.sql_view.as_mut() {
+                view.table_focused = false;
+            }
+        }
+        if editor.has_focus()
+            && let Some(view) = app.sql_view.as_mut()
+        {
+            view.table_focused = false;
+        }
+        d.values.insert("__sqlEditorFocused".into(), json!(editor.has_focus()));
+        if editor.has_focus() {
+            d.values.insert("__sqlFocusedOnce".into(), json!(true));
+        }
+        let focus_rounds = d.values.get("__sqlFocusRounds").and_then(Json::as_u64).unwrap_or(0);
+        if d.values.get("__sqlFocusedOnce") != Some(&json!(true)) && focus_rounds < 10 {
+            ui.ctx().memory_mut(|memory| memory.request_focus(editor.id));
+            ui.ctx().send_viewport_cmd_to(sql_viewport_id(), egui::ViewportCommand::Focus);
+            d.values.insert("__sqlFocusRounds".into(), json!(focus_rounds + 1));
+        }
+        // A programmatic caret move (after a completion, formatting or "Go to error").
+        if let Some(pos) = d.values.remove("__sqlCursorSet").and_then(|v| v.as_u64()) {
+            let mut state = output.state.clone();
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(pos as usize))));
+            state.store(ui.ctx(), editor.id);
+            ui.ctx().memory_mut(|memory| memory.request_focus(editor.id));
+            ui.ctx().send_viewport_cmd_to(sql_viewport_id(), egui::ViewportCommand::Focus);
+        }
+        // Completions: after typing or Ctrl+Space, from the real tables of this workbook.
+        let suppress = d.values.remove("__compSuppress").and_then(|v| v.as_bool()).unwrap_or(false);
+        let want_completions = editor.has_focus() && !accepted_completion && ((editor.changed() && !suppress) || completion_requested);
+        if want_completions && sel_now.is_none() {
+            let briefs = crate::sql_editor::tables_from_json(&tables_to_json(&tables));
+            let (start, list) = crate::sql_editor::completions(&sql, cursor_idx, &briefs);
+            if list.is_empty() {
+                d.values.remove("__completions");
+            } else {
+                let items: Vec<Json> = list.iter().map(|c| json!({"label": c.label, "insert": c.insert, "detail": c.detail})).collect();
+                d.values.insert("__completions".into(), Json::Array(items));
+                d.values.insert("__compStart".into(), json!(start));
+                d.values.insert("__compCursor".into(), json!(cursor_idx));
+                d.values.insert("__compSel".into(), json!(0));
+            }
+        }
+        if !editor.has_focus() {
+            d.values.remove("__completions");
+        }
+        // Completion list: clickable candidates with their source/type; keyboard selection is handled
+        // above (Up/Down, Enter/Tab to accept, Esc to dismiss).
+        let comps: Vec<Json> = d.values.get("__completions").and_then(Json::as_array).cloned().unwrap_or_default();
+        if !comps.is_empty() && editor.has_focus() {
+            let sel = d.values.get("__compSel").and_then(Json::as_u64).unwrap_or(0) as usize;
+            let mut clicked: Option<usize> = None;
+            egui::Frame::new().fill(theme.menu_bg).stroke(egui::Stroke::new(1.0, theme.input_border)).inner_margin(4).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(egui::RichText::new(lang.tr("{} (↑↓ Enter/Tab, Esc)").replace("{}", lang.tr("Completions"))).small().weak());
+                for (i, c) in comps.iter().enumerate().take(8) {
+                    let label = format!(
+                        "{}  {}",
+                        c.get("label").and_then(Json::as_str).unwrap_or_default(),
+                        c.get("detail").and_then(Json::as_str).unwrap_or_default()
+                    );
+                    if crate::widgets::text_button_compact(ui, &label, i == sel, true).clicked() {
+                        clicked = Some(i);
+                    }
+                }
+            });
+            if let Some(i) = clicked {
+                let _ = sql_accept_completion(&mut sql, &mut d.values, sql_draft_id(doc_uid), ui.ctx(), i);
+            }
+        }
+        ui.add_space(6.0);
+        let active_sheet = app.session.active().and_then(|doc| doc.wb.active().map(|sh| sh.name.clone()));
+        let selection_multi = app.session.active().is_some_and(|doc| !doc.selection.current().is_single());
         ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new(lang.tr("Tables:")).small().weak());
+            let mut search_edit = d.values.get("__tableSearch").and_then(Json::as_str).unwrap_or_default().to_string();
+            if crate::widgets::text_field(ui, egui::Id::unique("cella.sql_table_search"), "Search tables and columns", &mut search_edit, 140.0, false)
+                .changed()
+            {
+                d.values.insert("__tableSearch".into(), json!(search_edit.clone()));
+            }
+            if crate::widgets::text_button_compact(ui, lang.tr("Use current selection"), false, selection_multi).clicked()
+                && let Some(doc) = app.session.active()
+                && let Some(sh) = doc.wb.sheet(doc.wb.active_sheet)
+            {
+                let range = doc.selection.current();
+                if range.count() > SQL_TABLE_LIMIT {
+                    d.values.insert(
+                        "error".into(),
+                        json!(format!("the selection is {} cells, over the {SQL_TABLE_LIMIT} limit for one table", range.count())),
+                    );
+                } else {
+                    if !d.values.get("__subranges").is_some_and(Json::is_object) {
+                        d.values.insert("__subranges".into(), json!({}));
+                    }
+                    let reference = format!("{}!{}", cella_engine::core::quote_sheet(&sh.name), range.a1());
+                    if let Some(map) = d.values.get_mut("__subranges").and_then(Json::as_object_mut) {
+                        map.insert(sh.name.clone(), json!(reference));
+                    }
+                    d.values.insert("__expandedTable".into(), json!(sh.name.clone()));
+                    d.values.remove("error");
+                }
+            }
             ui.label(egui::RichText::new(lang.tr("Names with spaces need double quotes, e.g. \"My Data\".")).small().weak());
         });
+        let search = d.values.get("__tableSearch").and_then(Json::as_str).unwrap_or_default().to_string();
+        let search_l = search.to_lowercase();
+        let expanded = d.values.get("__expandedTable").and_then(Json::as_str).unwrap_or_default().to_string();
         if tables.is_empty() {
             ui.label(egui::RichText::new(lang.tr("No tables yet: type or paste data into a sheet first.")).small().weak());
         }
-        for table in &tables {
-            let chip = table_chip(table, lang.tr("empty"), lang.tr("too large"));
-            let style = egui::RichText::new(chip).small().monospace();
-            let ready = table.state == SQL_TABLE_READY;
-            ui.label(if ready { style } else { style.weak() });
-            if let Some(detail) = table_detail(table) {
-                ui.label(egui::RichText::new(detail).small().weak());
-            }
-            if table.state == "tooLarge" {
-                let input_key = format!("__subInput_{}", table.name);
-                let mut range_text = d.values.get(&input_key).and_then(Json::as_str).unwrap_or_default().to_string();
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(lang.tr("Range:"));
-                    let field = crate::widgets::text_field(
-                        ui,
-                        egui::Id::unique("cella.sql_query.subrange").with(table.name.as_str()),
-                        "Range:",
-                        &mut range_text,
-                        110.0,
-                        false,
-                    );
-                    if field.changed() {
-                        d.values.insert(input_key.clone(), json!(range_text.clone()));
+        egui::ScrollArea::vertical().id_salt("sql_tables").max_height(130.0).auto_shrink([false, true]).show(ui, |ui| {
+            for table in &tables {
+                let name_match = search_l.is_empty() || table.name.to_lowercase().contains(&search_l);
+                let matching_cols: Vec<usize> = table
+                    .columns
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| search_l.is_empty() || c.to_lowercase().contains(&search_l))
+                    .map(|(i, _)| i)
+                    .collect();
+                if !name_match && matching_cols.is_empty() {
+                    continue;
+                }
+                let is_active = active_sheet.as_deref() == Some(table.name.as_str());
+                let chip = if is_active {
+                    format!("● {}", table_chip(table, lang.tr("empty"), lang.tr("too large")))
+                } else {
+                    table_chip(table, lang.tr("empty"), lang.tr("too large"))
+                };
+                let open = expanded == table.name;
+                let ready = table.state == SQL_TABLE_READY;
+                let resp = crate::widgets::text_button_compact(ui, &chip, open, true);
+                if ready && resp.double_clicked() {
+                    sql_insert_at_cursor(&mut d.values, ui.ctx(), sql_draft_id(doc_uid), &crate::sql_editor::quoted_identifier(&table.name));
+                } else if resp.clicked() {
+                    if open {
+                        d.values.remove("__expandedTable");
+                    } else {
+                        d.values.insert("__expandedTable".into(), json!(table.name.clone()));
                     }
-                    if crate::widgets::text_button_compact(ui, lang.tr("Use this range"), false, true).clicked() {
-                        apply_sql_subrange(&mut d.values, table, &range_text);
+                }
+                let mut info = String::new();
+                if let Some(range) = table.range.as_deref().filter(|r| !r.is_empty()) {
+                    info.push_str(range);
+                }
+                if let Some(rows) = table.row_count {
+                    if !info.is_empty() {
+                        info.push_str(" · ");
                     }
-                });
-                if let Some(reference) =
-                    d.values.get("__subranges").and_then(Json::as_object).and_then(|m| m.get(table.name.as_str())).and_then(Json::as_str)
-                {
+                    info.push_str(&format!("{rows} {}", lang.tr("rows")));
+                }
+                if let Some(cells) = table.cells {
+                    if !info.is_empty() {
+                        info.push_str(" · ");
+                    }
+                    info.push_str(&lang.tr("{cells} cells").replace("{cells}", &cells.to_string()));
+                }
+                if !info.is_empty() {
+                    ui.label(egui::RichText::new(info).small().weak());
+                }
+                if let Some(detail) = table_detail(table) {
+                    ui.label(egui::RichText::new(detail).small().weak());
+                }
+                let reference_now = d
+                    .values
+                    .get("__subranges")
+                    .and_then(Json::as_object)
+                    .and_then(|m| m.get(table.name.as_str()))
+                    .and_then(Json::as_str)
+                    .map(str::to_string);
+                if let Some(reference) = &reference_now {
                     ui.label(egui::RichText::new(lang.tr("tables: {reference}").replace("{reference}", reference)).small().weak());
                 }
-            }
-        }
-    });
-    ui.add_space(6.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.label(lang.tr("Result sheet:"));
-        if crate::widgets::text_field(ui, egui::Id::unique("cella.sql_query.to"), "Result sheet:", &mut to, 160.0, false).changed() {
-            d.values.insert("to".into(), json!(to.clone()));
-        }
-        ui.label(lang.tr("at"));
-        if crate::widgets::text_field(ui, egui::Id::unique("cella.sql_query.at"), "at", &mut at, 64.0, false).changed() {
-            d.values.insert("at".into(), json!(at.clone()));
-        }
-        ui.label(lang.tr("Save as:"));
-        if crate::widgets::text_field(ui, egui::Id::unique("cella.sql_query.name"), "Save as:", &mut name, 160.0, false).changed() {
-            d.values.insert("name".into(), json!(name.clone()));
-        }
-        ui.label(egui::RichText::new(lang.tr("a saved query refreshes with the sheet it reads")).small().weak());
-    });
-    // A typed target that already exists is written into in place, from the anchor cell
-    // on: say so before the run, not after its cells are replaced.
-    if let Some(existing) = sql_existing_target(&sheet_names, &to) {
-        let at_shown = if at.trim().is_empty() { "A1" } else { at.trim() };
-        let warning = lang
-            .tr("This writes over “{name}” from {at}; its cells from there on are replaced.")
-            .replace("{name}", existing)
-            .replace("{at}", at_shown);
-        ui.colored_label(crate::theme::Tokens::get(ui.ctx()).danger, warning);
-    }
-    // The outcome reads here, under the target row: an error in the danger ink (shared by the
-    // light and dark tokens), a success with its columns and a capped preview. Neither
-    // is a modal alert, and neither takes the SQL away.
-    let error = d.values.get("error").and_then(Json::as_str).filter(|e| !e.is_empty()).map(str::to_string);
-    let done = d.values.get("done").and_then(Json::as_str).map(str::to_string);
-    if error.is_some() || done.is_some() {
-        ui.add_space(4.0);
-        egui::ScrollArea::vertical().id_salt("sql_result").max_height(150.0).auto_shrink([false, true]).show(ui, |ui| {
-            if let Some(err) = &error {
-                let failed = egui::RichText::new(lang.tr("This run failed:")).small().strong().color(crate::theme::Tokens::get(ui.ctx()).danger);
-                ui.label(failed);
-                ui.colored_label(crate::theme::Tokens::get(ui.ctx()).danger, err);
-                ui.label(egui::RichText::new(lang.tr("Fix the SQL and run again.")).small().weak());
-            } else if let Some(done) = &done {
-                ui.label(egui::RichText::new(done).small().strong());
-                let columns: Vec<String> = d
-                    .values
-                    .get("resultColumns")
-                    .and_then(Json::as_array)
-                    .map(|a| a.iter().filter_map(|c| c.as_str().map(str::to_string)).collect())
-                    .unwrap_or_default();
-                if !columns.is_empty() {
-                    let shown = &columns[..columns.len().min(12)];
-                    let mut line = format!("{} {}", lang.tr("Columns:"), shown.join(", "));
-                    if columns.len() > shown.len() {
-                        line.push_str(&format!(" +{}", columns.len() - shown.len()));
-                    }
-                    ui.label(egui::RichText::new(line).small().monospace());
+                let show_columns = open || !search_l.is_empty();
+                if ready && show_columns {
+                    let cols: Vec<usize> = if name_match { (0..table.columns.len()).collect() } else { matching_cols.clone() };
+                    ui.horizontal_wrapped(|ui| {
+                        let shown = cols.len().min(120);
+                        for i in cols.iter().take(shown) {
+                            let col = &table.columns[*i];
+                            let ty = table.types.get(*i).map(|s| s.as_str()).unwrap_or("");
+                            let label = if ty.is_empty() || ty == "empty" { col.clone() } else { format!("{col} · {ty}") };
+                            if crate::widgets::text_button_compact(ui, &label, false, true).clicked() {
+                                sql_insert_at_cursor(&mut d.values, ui.ctx(), sql_draft_id(doc_uid), &crate::sql_editor::quoted_identifier(col));
+                            }
+                        }
+                        if cols.len() > shown {
+                            ui.label(egui::RichText::new(format!("+{}", cols.len() - shown)).small().weak());
+                        }
+                    });
                 }
-                if let Some(lines) = d.values.get("previewLines").and_then(Json::as_array) {
-                    for line in lines.iter().filter_map(Json::as_str) {
-                        ui.label(egui::RichText::new(line).small().monospace());
-                    }
+                if ready && (open || table.state == "tooLarge") {
+                    let input_key = format!("__subInput_{}", table.name);
+                    let mut range_text_input = d.values.get(&input_key).and_then(Json::as_str).unwrap_or_default().to_string();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(lang.tr("Range:"));
+                        let field = crate::widgets::text_field(
+                            ui,
+                            egui::Id::unique("cella.sql_query.subrange").with(table.name.as_str()),
+                            "Range:",
+                            &mut range_text_input,
+                            110.0,
+                            false,
+                        );
+                        if field.changed() {
+                            d.values.insert(input_key.clone(), json!(range_text_input.clone()));
+                        }
+                        if crate::widgets::text_button_compact(ui, lang.tr("Use this range"), false, true).clicked() {
+                            apply_sql_subrange(&mut d.values, table, &range_text_input);
+                        }
+                        if reference_now.is_some() && crate::widgets::text_button_compact(ui, lang.tr("Use whole table"), false, true).clicked() {
+                            if let Some(map) = d.values.get_mut("__subranges").and_then(Json::as_object_mut) {
+                                map.remove(&table.name);
+                            }
+                            d.values.remove(&input_key);
+                        }
+                    });
                 }
-                if let Some(skipped) = d.values.get("skippedLines").and_then(Json::as_array) {
-                    for line in skipped.iter().filter_map(Json::as_str) {
-                        ui.label(egui::RichText::new(line).small().monospace());
-                    }
+                if !ready && table.state == "tooLarge" {
+                    let input_key = format!("__subInput_{}", table.name);
+                    let mut range_text_input = d.values.get(&input_key).and_then(Json::as_str).unwrap_or_default().to_string();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(lang.tr("Range:"));
+                        let field = crate::widgets::text_field(
+                            ui,
+                            egui::Id::unique("cella.sql_query.subrange").with(table.name.as_str()),
+                            "Range:",
+                            &mut range_text_input,
+                            110.0,
+                            false,
+                        );
+                        if field.changed() {
+                            d.values.insert(input_key.clone(), json!(range_text_input.clone()));
+                        }
+                        if crate::widgets::text_button_compact(ui, lang.tr("Use this range"), false, true).clicked() {
+                            apply_sql_subrange(&mut d.values, table, &range_text_input);
+                        }
+                        if reference_now.is_some() && crate::widgets::text_button_compact(ui, lang.tr("Use whole table"), false, true).clicked() {
+                            if let Some(map) = d.values.get_mut("__subranges").and_then(Json::as_object_mut) {
+                                map.remove(&table.name);
+                            }
+                            d.values.remove(&input_key);
+                        }
+                    });
                 }
             }
         });
-    }
-    if ui.input(|i| i.key_pressed(Key::Escape)) {
-        *open = false;
+        // Saved queries: list, favorites, management, refresh and opt-in automatic refresh. The
+        // same `data.sqlList` answer drives the Queries & Connections pane.
+        let saved_json = app.session.run("data.sqlList", json!({})).unwrap_or(Json::Null);
+        let saved_queries: Vec<Json> = saved_json.get("queries").and_then(Json::as_array).cloned().unwrap_or_default();
+        if !saved_queries.is_empty() {
+            ui.add_space(4.0);
+            let mut saved_search_edit = d.values.get("__savedSearch").and_then(Json::as_str).unwrap_or_default().to_string();
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(lang.tr("Saved queries:")).small().weak());
+                if crate::widgets::text_field(
+                    ui,
+                    egui::Id::unique("cella.sql_saved_search"),
+                    "Search saved queries",
+                    &mut saved_search_edit,
+                    130.0,
+                    false,
+                )
+                .changed()
+                {
+                    d.values.insert("__savedSearch".into(), json!(saved_search_edit.clone()));
+                }
+                ui.label(egui::RichText::new(lang.tr("Click Refresh to replace the result; Review checks a file query first.")).small().weak());
+            });
+            let saved_search_l = saved_search_edit.to_lowercase();
+            egui::ScrollArea::vertical().id_salt("sql_saved").max_height(130.0).auto_shrink([false, true]).show(ui, |ui| {
+                for q in &saved_queries {
+                    let qname = q.get("name").and_then(Json::as_str).unwrap_or_default().to_string();
+                    if !saved_search_l.is_empty()
+                        && !qname.to_lowercase().contains(&saved_search_l)
+                        && !q.get("sql").and_then(Json::as_str).unwrap_or_default().to_lowercase().contains(&saved_search_l)
+                    {
+                        continue;
+                    }
+                    let authorized = q.get("authorized").and_then(Json::as_bool).unwrap_or(false);
+                    let starred = q.get("starred").and_then(Json::as_bool).unwrap_or(false);
+                    let bound = q.get("bound").and_then(Json::as_bool).unwrap_or(true);
+                    ui.horizontal_wrapped(|ui| {
+                        let star_label = if starred { "★" } else { "☆" };
+                        if crate::widgets::text_button_compact(ui, star_label, starred, true).clicked() {
+                            match app.session.run("data.sqlStar", json!({"name": qname})) {
+                                Ok(_) => {}
+                                Err(e) => {
+                                    d.values.insert("error".into(), json!(e));
+                                }
+                            }
+                        }
+                        ui.label(egui::RichText::new(format!("{qname} → {}", query_target_text(q, lang))).small().monospace());
+                        if !bound {
+                            ui.label(egui::RichText::new(lang.tr("definition only")).small().weak());
+                        }
+                        if authorized {
+                            if crate::widgets::text_button_compact(ui, lang.tr("Refresh"), false, true).clicked() {
+                                record_sql_refresh(app, &mut d.values, lang, Some(&qname), false);
+                            }
+                        } else {
+                            ui.label(egui::RichText::new(lang.tr("needs authorization")).small().weak());
+                            if crate::widgets::text_button_compact(ui, lang.tr("Review…"), false, true).clicked() {
+                                d.values.insert("__authorizeReview".into(), json!(qname));
+                            }
+                        }
+                        if crate::widgets::text_button_compact(ui, lang.tr("Duplicate"), false, true).clicked() {
+                            match app.session.run("data.sqlDuplicate", json!({"name": qname})) {
+                                Ok(v) => {
+                                    let created = v["name"].as_str().unwrap_or_default().to_string();
+                                    d.values.insert(
+                                        "done".into(),
+                                        json!(lang.tr("Copied the query as “{name}” (definition only).").replace("{name}", &created)),
+                                    );
+                                }
+                                Err(e) => {
+                                    d.values.insert("error".into(), json!(e));
+                                }
+                            }
+                        }
+                        if crate::widgets::text_button_compact(ui, lang.tr("Rename"), false, true).clicked() {
+                            d.values.insert("__renameTarget".into(), json!(qname));
+                            d.values.insert("__renameInput".into(), json!(qname));
+                        }
+                        if crate::widgets::text_button_compact(ui, lang.tr("Delete"), false, true).clicked() {
+                            match app.session.run("data.sqlDelete", json!({"name": qname})) {
+                                Ok(_) => {
+                                    let msg = lang.tr("Deleted the query definition “{name}”; its result cells were kept.").replace("{name}", &qname);
+                                    d.values.insert("done".into(), json!(msg));
+                                    if d.values.get("__renameTarget").and_then(Json::as_str) == Some(qname.as_str()) {
+                                        d.values.remove("__renameTarget");
+                                        d.values.remove("__renameInput");
+                                    }
+                                    if d.values.get("__authorizeReview").and_then(Json::as_str) == Some(qname.as_str()) {
+                                        d.values.remove("__authorizeReview");
+                                    }
+                                }
+                                Err(e) => {
+                                    d.values.insert("error".into(), json!(e));
+                                }
+                            }
+                        }
+                        if bound && authorized {
+                            let now = crate::now_ms();
+                            if app.sql_auto.as_ref().is_some_and(|a| a.doc_uid == doc_uid && a.name == qname) {
+                                let mut auto = app.sql_auto.clone().unwrap_or_else(|| {
+                                    crate::sql_auto::SqlAutoRefresh::new(doc_uid, qname.clone(), crate::sql_auto::AUTO_INTERVALS[0], now)
+                                });
+                                let state_label = if let Some(reason) = &auto.paused_reason {
+                                    format!("{}: {}", lang.tr("paused"), crate::sql_result::clip_text(reason, 48.0))
+                                } else if auto.enabled {
+                                    format!(
+                                        "{} {}s · {} {}s",
+                                        lang.tr("Auto refresh every"),
+                                        auto.interval_secs as u64,
+                                        lang.tr("next in"),
+                                        auto.seconds_left(now)
+                                    )
+                                } else {
+                                    lang.tr("paused").to_string()
+                                };
+                                ui.label(egui::RichText::new(state_label).small().weak());
+                                if crate::widgets::text_button_compact(
+                                    ui,
+                                    &format!("{} min", (auto.interval_secs / 60.0).max(1.0) as u64),
+                                    false,
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    auto.cycle_interval(now);
+                                    app.sql_auto = Some(auto.clone());
+                                }
+                                let pause_label = if auto.enabled { lang.tr("Pause") } else { lang.tr("Resume") };
+                                if crate::widgets::text_button_compact(ui, pause_label, false, true).clicked() {
+                                    auto.toggle_enabled(now);
+                                    app.sql_auto = Some(auto.clone());
+                                }
+                                if crate::widgets::text_button_compact(ui, lang.tr("Stop"), false, true).clicked() {
+                                    app.sql_auto = None;
+                                }
+                            } else if crate::widgets::text_button_compact(ui, lang.tr("Auto refresh"), false, true).clicked() {
+                                app.sql_auto =
+                                    Some(crate::sql_auto::SqlAutoRefresh::new(doc_uid, qname.clone(), crate::sql_auto::AUTO_INTERVALS[0], now));
+                            }
+                        }
+                    });
+                    if d.values.get("__renameTarget").and_then(Json::as_str) == Some(qname.as_str()) {
+                        let mut input = d.values.get("__renameInput").and_then(Json::as_str).unwrap_or_default().to_string();
+                        ui.horizontal_wrapped(|ui| {
+                            if crate::widgets::text_field(
+                                ui,
+                                egui::Id::unique("cella.sql_rename_input").with(qname.as_str()),
+                                "New name:",
+                                &mut input,
+                                150.0,
+                                false,
+                            )
+                            .changed()
+                            {
+                                d.values.insert("__renameInput".into(), json!(input.clone()));
+                            }
+                            if crate::widgets::text_button_compact(ui, lang.tr("Save"), true, true).clicked() {
+                                match app.session.run("data.sqlRename", json!({"name": qname, "newName": input.trim()})) {
+                                    Ok(_) => {
+                                        d.values.remove("__renameTarget");
+                                        d.values.remove("__renameInput");
+                                        let msg = lang.tr("Renamed the query to “{name}”.").replace("{name}", input.trim());
+                                        d.values.insert("done".into(), json!(msg));
+                                    }
+                                    Err(e) => {
+                                        d.values.insert("error".into(), json!(e));
+                                    }
+                                }
+                            }
+                            if crate::widgets::text_button_compact(ui, lang.tr("Cancel"), false, true).clicked() {
+                                d.values.remove("__renameTarget");
+                                d.values.remove("__renameInput");
+                            }
+                        });
+                    }
+                }
+            });
+        }
+        if let Some(review) = d.values.get("__authorizeReview").and_then(Json::as_str).map(str::to_string) {
+            match saved_queries.iter().find(|q| q.get("name").and_then(Json::as_str) == Some(review.as_str())).cloned() {
+                Some(q) => {
+                    ui.add_space(4.0);
+                    let title = lang.tr("Trust this query and refresh?").replace("{name}", &review);
+                    ui.label(egui::RichText::new(title).strong());
+                    let sql_text = q.get("sql").and_then(Json::as_str).unwrap_or_default().to_string();
+                    let header_word =
+                        if q.get("header").and_then(Json::as_bool).unwrap_or(true) { lang.tr("header row") } else { lang.tr("no header row") };
+                    ui.label(egui::RichText::new(format!("{} {}", lang.tr("Target:"), query_target_text(&q, lang))).small().monospace());
+                    let tables_text = q
+                        .get("tables")
+                        .and_then(Json::as_object)
+                        .map(|m| m.iter().map(|(k, v)| format!("{k} → {}", v.as_str().unwrap_or_default())).collect::<Vec<_>>().join(", "))
+                        .unwrap_or_default();
+                    if !tables_text.is_empty() {
+                        ui.label(egui::RichText::new(format!("{} {tables_text}", lang.tr("Sources:"))).small().monospace());
+                    }
+                    ui.label(egui::RichText::new(format!("{sql_text}\n({header_word})")).small().monospace());
+                    ui.label(
+                        egui::RichText::new(
+                            lang.tr("Refreshing replaces the cells in the target area with the query result. Nothing is written until you confirm."),
+                        )
+                        .small()
+                        .weak(),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        if crate::widgets::text_button(ui, lang.tr("Refresh now"), true, true).clicked() {
+                            record_sql_refresh(app, &mut d.values, lang, Some(&review), true);
+                            d.values.remove("__authorizeReview");
+                        }
+                        if crate::widgets::text_button(ui, lang.tr("Cancel"), false, true).clicked() {
+                            d.values.remove("__authorizeReview");
+                        }
+                    });
+                }
+                None => {
+                    d.values.remove("__authorizeReview");
+                }
+            }
+        }
+        // Result: error / cancelled / done status lines, then the paged result table when present.
+        let error = d.values.get("error").and_then(Json::as_str).filter(|e| !e.is_empty()).map(str::to_string);
+        let cancelled = d.values.get("cancelled").and_then(Json::as_str).filter(|e| !e.is_empty()).map(str::to_string);
+        let done = d.values.get("done").and_then(Json::as_str).filter(|e| !e.is_empty()).map(str::to_string);
+        if let Some(err) = &error {
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(lang.tr("This run failed:")).small().strong().color(danger));
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(danger, err);
+                if crate::widgets::text_button_compact(ui, lang.tr("Copy"), false, true).clicked() {
+                    ui.ctx().copy_text(err.clone());
+                }
+            });
+            if let Some(pos) = d.values.get("__errorPos").and_then(Json::as_u64)
+                && crate::widgets::text_button_compact(ui, lang.tr("Go to error"), false, true).clicked()
+            {
+                d.values.insert("__sqlCursorSet".into(), json!(pos));
+            }
+            ui.label(egui::RichText::new(lang.tr("Fix the SQL and run again.")).small().weak());
+        }
+        if let Some(text) = &cancelled {
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(text).small().color(crate::theme::Tokens::get(ui.ctx()).text_dim));
+        }
+        if let Some(text) = &done {
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(text).small().strong());
+        }
+        if app.sql_view.is_some() {
+            // A drag handle above the result sets how much height the table uses.
+            let mut height = d.values.get("__sqlHeight").and_then(Json::as_f64).unwrap_or(170.0).clamp(90.0, 360.0) as f32;
+            let (bar, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), egui::Sense::drag());
+            if resp.dragged() {
+                height = (height + resp.drag_delta().y).clamp(90.0, 360.0);
+                d.values.insert("__sqlHeight".into(), json!(height));
+            }
+            let c = crate::theme::Tokens::get(ui.ctx()).separator;
+            ui.painter().line_segment([bar.left_center(), bar.right_center()], egui::Stroke::new(1.0, c));
+            crate::sql_result::show(app, ui, lang, height);
+        }
+    });
+    // Escape: a completion popup was already consumed above; otherwise first cancel a running
+    // query, then close a local panel, and only then the window. Composing IME text keeps the key.
+    let escaped = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+    if escaped {
+        if app.sql_task.is_some() {
+            if let Some(task) = &app.sql_task {
+                task.handle.cancel();
+            }
+        } else if d.values.get("__writePanel") == Some(&json!(true)) {
+            d.values.remove("__writePanel");
+            d.values.remove("writeError");
+        } else if d.values.get("__savePrompt") == Some(&json!(true)) {
+            d.values.remove("__savePrompt");
+            d.values.remove("saveError");
+        } else {
+            *open = false;
+        }
     }
 }
 
@@ -741,6 +1926,18 @@ pub(super) fn show(app: &mut SheetApp, ctx: &egui::Context, d: &mut Dialog) -> b
             sql_content(app, ui, d, &mut content_open);
         });
         open = open && content_open;
+    }
+    if !open {
+        // Keep this workbook's tabs and draft in session temp data so reopening the window or the
+        // workbook in this session restores them; tabs never enter the XLSX file.
+        if let Some(uid) = d.values.get("__sqlDocUid").and_then(Json::as_u64)
+            && let Some(tabs) = d.values.get("__sqlTabs").cloned()
+            && tabs.is_array()
+        {
+            let active = d.values.get("__sqlActiveTab").cloned().unwrap_or(json!(0));
+            ctx.data_mut(|data| data.insert_temp(sql_tabs_id(uid), json!({"tabs": tabs, "active": active})));
+        }
+        app.cancel_sql_tasks();
     }
     open
 }
@@ -839,7 +2036,9 @@ mod sqlui_regression {
             state: state.to_string(),
             range: Some("A1:E9".to_string()),
             cells: Some(45),
+            row_count: Some(8),
             columns: vec!["Name".to_string(), "Amount".to_string(), "Tax".to_string(), "Note".to_string(), "Extra".to_string()],
+            types: Vec::new(),
             limit: None,
             hint: None,
         }

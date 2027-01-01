@@ -17,6 +17,8 @@ fn harness() -> egui_kittest::Harness<'static, SheetApp> {
             name: "Rows".into(),
             sql: "SELECT 1".into(),
             tables: Vec::new(),
+            header: true,
+            starred: false,
             sheet: wb.sheets[0].name.clone(),
             at: "C1".into(),
             rows: 3,

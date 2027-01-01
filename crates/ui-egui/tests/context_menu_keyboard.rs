@@ -874,6 +874,8 @@ fn sweep_plant_query(h: &mut Harness) {
         name: "Rows".into(),
         sql: "SELECT 1".into(),
         tables: Vec::new(),
+        header: true,
+        starred: false,
         sheet,
         at: "C1".into(),
         rows: 3,

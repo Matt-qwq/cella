@@ -865,6 +865,7 @@ pub(crate) fn write_xlsx_impl_progress(
     // type the kept parts declared first is the one kept.
     crate::queries::write(wb, &mut out);
     crate::model_pivots::write(wb, &mut out);
+    crate::sql_queries::write(wb, &mut out)?;
 
     // Content types first, then the parts in creation order.
     let mut ct = format!("{XML_DECL}<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">");

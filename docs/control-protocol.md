@@ -67,6 +67,12 @@ password returns "The password is incorrect." The password is left out of the jo
 quoted in an error. The opened workbook has no save path, so Save asks where to save it, without
 the password, and never replaces the encrypted original.
 
+SQL over sheets has its own command set: `data.sqlPreview` / `data.sqlPreviewPage` /
+`data.sqlWriteResult` split read-only preview from writing, while `data.sqlQuery` and
+`data.sqlRefresh` keep their existing write/refresh semantics (see
+[`docs/sql-queries.md`](sql-queries.md)). All SQL commands are also reachable through
+`engine.execute`.
+
 For a headless equivalent (no window), use `cella-cli mcp` or `cella-cli run`;
 see [`mcp.md`](mcp.md) and [`cli.md`](cli.md).
 

@@ -42,6 +42,7 @@ mod shared_ranges;
 mod sheet_names;
 mod slicer_tests;
 mod smooth_roundtrip;
+mod sql_queries;
 mod streaming;
 mod trendline_roundtrip;
 mod view_settings;

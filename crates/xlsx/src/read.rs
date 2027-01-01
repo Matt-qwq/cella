@@ -594,6 +594,8 @@ fn read_package_progress(pkg: Package<'_>, plan: ReadPlan, progress: Option<&cra
     crate::queries::read(&mut cx, &mut wb);
     // Model PivotTables, from our own part: their definition is not an Excel PivotTable.
     crate::model_pivots::read(&mut cx, &mut wb);
+    // Saved SQL queries, from our own versioned part. Opening never runs them.
+    crate::sql_queries::read(&mut cx, &mut wb);
     // Calls of LAMBDA names are spelled like the names (the parser upper-cases them).
     wb.apply_name_call_case();
     // Legacy formulas read as dynamic-array formulas with Excel's implicit `@`. Names and tables
