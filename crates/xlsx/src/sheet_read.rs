@@ -16,6 +16,8 @@ use cella_model::{
 };
 use std::collections::HashMap;
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::atomic::{AtomicU64, Ordering};
 
 mod parts;
 mod rules;
@@ -34,6 +36,63 @@ struct Shared {
     /// The master formula was unwrapped from Google Sheets' export wrapper: its copies are
     /// dynamic-array formulas too.
     unwrapped: bool,
+}
+/// First-version limits for T (ordinary fill-formula reuse): see `try_fill_reuse`. These are
+/// optimization bounds, not file limits — a formula past any of them takes the unmodified path.
+const MAX_FILL_CANDIDATES: usize = 32;
+const MAX_FILL_TEXT_LEN: usize = 128;
+const MAX_FILL_NODES: usize = 15;
+/// One column's T candidate: a previously parsed, proven fill formula for `prev`, kept only
+/// inside one `RowState` (one sheet read or one decode chunk). Lazy and capped: the vec stays
+/// empty on a pure-data sheet and never holds more than [`MAX_FILL_CANDIDATES`] columns.
+struct FillCandidate {
+    col: u32,
+    prev: CellRef,
+    shape: Arc<cella_formula::Shape>,
+}
+/// Test-only counters for T, shared through one read's `ReadPlan`/`DecodeCtx`/`RowState`s
+/// (atomics, because chunk threads record into the same counters). Never in production builds.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct FillReuseStats {
+    attempt_count: AtomicU64,
+    hit_count: AtomicU64,
+    fallback_count: AtomicU64,
+    chunk_count: AtomicU64,
+    seed_count: AtomicU64,
+}
+#[cfg(test)]
+impl FillReuseStats {
+    pub(crate) fn attempts(&self) -> u64 {
+        self.attempt_count.load(Ordering::Relaxed)
+    }
+    pub(crate) fn hits(&self) -> u64 {
+        self.hit_count.load(Ordering::Relaxed)
+    }
+    pub(crate) fn fallbacks(&self) -> u64 {
+        self.fallback_count.load(Ordering::Relaxed)
+    }
+    pub(crate) fn chunks_started(&self) -> u64 {
+        self.chunk_count.load(Ordering::Relaxed)
+    }
+    pub(crate) fn seeds(&self) -> u64 {
+        self.seed_count.load(Ordering::Relaxed)
+    }
+    fn record_attempt(&self) {
+        self.attempt_count.fetch_add(1, Ordering::Relaxed);
+    }
+    fn record_hit(&self) {
+        self.hit_count.fetch_add(1, Ordering::Relaxed);
+    }
+    fn record_fallback(&self) {
+        self.fallback_count.fetch_add(1, Ordering::Relaxed);
+    }
+    fn record_chunk(&self) {
+        self.chunk_count.fetch_add(1, Ordering::Relaxed);
+    }
+    fn record_seed(&self) {
+        self.seed_count.fetch_add(1, Ordering::Relaxed);
+    }
 }
 #[derive(Default)]
 struct RowState {
@@ -66,6 +125,13 @@ struct RowState {
     /// A formula on this part mentions an external reference: gates the reader's
     /// external-cache registration scan (see `Sheet::has_external_refs`).
     saw_external: bool,
+    /// T candidates by column (see [`FillCandidate`]). Empty until a normal formula proves
+    /// itself reusable; never shared across sheets, chunks or reads.
+    fill: Vec<FillCandidate>,
+    #[cfg(test)]
+    fill_stats: Option<Arc<FillReuseStats>>,
+    #[cfg(test)]
+    fill_reuse_disabled: bool,
 }
 /// The read-only half of [`Ctx`] that row decoding needs: shared strings, cell formats, value
 /// metadata and the date system. Nothing here mutates, so row chunks can share one — that is what
@@ -80,11 +146,21 @@ pub(crate) struct DecodeCtx<'a> {
     /// The functions the evaluator can calculate: a Google Sheets export wrapper is unwrapped
     /// only when every function it holds is one.
     known: crate::KnownFunctions,
+    #[cfg(test)]
+    fill_stats: Option<Arc<FillReuseStats>>,
+    #[cfg(test)]
+    fill_reuse_disabled: bool,
 }
 impl DecodeCtx<'_> {
     fn style(&self, xf: Option<u32>) -> cella_model::StyleId {
         xf.and_then(|i| self.xf_map.get(i as usize).copied()).unwrap_or_default()
     }
+}
+/// Copies the test-only T switches from the decode context into a fresh row state.
+#[cfg(test)]
+fn apply_fill_test_config(st: &mut RowState, dc: &DecodeCtx<'_>) {
+    st.fill_stats = dc.fill_stats.clone();
+    st.fill_reuse_disabled = dc.fill_reuse_disabled;
 }
 const MAX_HYPERLINK_CELLS: u64 = 10_000;
 const MAX_COLUMN_ASSIGNMENTS: u64 = 1_000_000;
@@ -110,6 +186,13 @@ pub(crate) struct ReadPlan {
     pub known_function: crate::KnownFunctions,
     /// The room one part and the package in all may unpack to for this read (see `ReadOptions`).
     pub limits: (u64, u64),
+    /// Test-only T counters for this read; `None` outside tests that ask for them.
+    #[cfg(test)]
+    pub fill_stats: Option<Arc<FillReuseStats>>,
+    /// Test-only switch forcing the reference (pre-T) formula path, so one test can read the
+    /// same fixture with reuse on and off and compare the workbooks.
+    #[cfg(test)]
+    pub fill_reuse_disabled: bool,
 }
 /// A place and a name hint for the page file a paging read creates. The model sanitizes the hint
 /// and applies the `CELLA_SPILL` policy; nothing here reaches a document or a sheet name.
@@ -135,6 +218,10 @@ impl Default for ReadPlan {
             spill: None,
             known_function: crate::KnownFunctions::default(),
             limits: crate::package::limits(),
+            #[cfg(test)]
+            fill_stats: None,
+            #[cfg(test)]
+            fill_reuse_disabled: false,
         }
     }
 }
@@ -195,6 +282,10 @@ pub(crate) fn read_sheet_with_progress(
                 pictures: &cx.cell_pictures,
                 date_system: cx.date_system,
                 known: plan.known_function,
+                #[cfg(test)]
+                fill_stats: plan.fill_stats.clone(),
+                #[cfg(test)]
+                fill_reuse_disabled: plan.fill_reuse_disabled,
             };
             read_rows(&bytes, &dc, &mut sheet, default_height, name, plan, progress)
         }
@@ -596,6 +687,8 @@ fn read_rows(
         }
     };
     let mut st = RowState::default();
+    #[cfg(test)]
+    apply_fill_test_config(&mut st, dc);
     let mut parallel = true;
     let mut rows_read = 0u64;
     let mut dropped = 0u64;
@@ -753,7 +846,24 @@ struct Chunk {
 /// How many threads to read rows on: the machine's parallelism, capped so a big sheet does not
 /// spawn more workers than it can keep fed.
 fn threads() -> usize {
-    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8)
+    #[cfg(target_os = "linux")]
+    {
+        // One answer per process: the cgroup path/quota does not move under an open. A finite
+        // quota uses its ceiling (1.5 cores -> 2 workers) instead of available_parallelism's
+        // quota floor (1). Missing/unlimited/invalid quota and other platforms keep the old
+        // answer. `plan_chunks` still refuses to start workers for parts below chunk_min, so a
+        // small sheet does not pay for threads.
+        use std::sync::OnceLock;
+        static WORKERS: OnceLock<usize> = OnceLock::new();
+        *WORKERS.get_or_init(|| {
+            let available = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8);
+            crate::cgroup::detect_workers(available)
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8)
+    }
 }
 /// True when the rows depend on each other: a shared formula's uses need its master, and an array
 /// range's cached values are only read at the anchor.
@@ -861,7 +971,19 @@ fn decode_chunk(bytes: &[u8], dc: &DecodeCtx<'_>, default_height: f32) -> Chunk 
         saw_external: false,
     };
     let mut st = RowState::default();
-    let mut row: Option<(u32, Option<LineInfo>, Vec<DecodedCell>)> = None;
+    #[cfg(test)]
+    apply_fill_test_config(&mut st, dc);
+    #[cfg(test)]
+    if let Some(stats) = &dc.fill_stats {
+        stats.record_chunk();
+    }
+    // The row being decoded and whether one is open. The cells buffer is reused for every row of
+    // the chunk, so a narrow row after a wide one does not allocate again; its capacity only
+    // grows from cells the file actually had and is released with the chunk.
+    let mut row_active = false;
+    let mut row_number = 0u32;
+    let mut row_line: Option<LineInfo> = None;
+    let mut row_cells: Vec<DecodedCell> = Vec::new();
     let mut next_row = 0u32;
     // Reused for every row: the store drains it, so one buffer serves the whole chunk.
     let mut batch: Vec<(u32, Cell)> = Vec::new();
@@ -874,25 +996,34 @@ fn decode_chunk(bytes: &[u8], dc: &DecodeCtx<'_>, default_height: f32) -> Chunk 
             st.row = 0;
             st.next_col = 0;
             if let Some((r, info)) = row_fields(dc, default_height, &a, next_row) {
+                // A new valid row start while a row is still open drops that row's cells, exactly
+                // as the old per-row vector did when it was overwritten; they must not leak into
+                // the new row.
+                row_cells.clear();
                 next_row = r + 1;
                 st.row = r;
-                row = Some((r, (info != LineInfo::default()).then_some(info), Vec::new()));
+                row_active = true;
+                row_number = r;
+                row_line = (info != LineInfo::default()).then_some(info);
             } else {
                 st.skip_row = true;
                 chunk.dropped += 1;
+                // A0 leaves a pending row alone here: its cells stay buffered and a later RowEnd
+                // still packs them, while this invalid row's cells are skipped by `cell_pos`.
             }
         }
         crate::rows::Item::Cell(c) => {
-            if let Some((_, _, cells)) = row.as_mut()
+            if row_active
                 && let Some(pos) = cell_pos(&mut st, &c)
                 && let Some(cell) = decode_cell(dc, &mut chunk.warn, &mut st, &c, pos)
             {
-                cells.push(cell);
+                row_cells.push(cell);
             }
         }
         crate::rows::Item::RowEnd => {
-            if let Some((r, info, cells)) = row.take() {
-                pack_row(chunk, &mut batch, r, info, cells);
+            if row_active {
+                row_active = false;
+                pack_row(chunk, &mut batch, row_number, row_line, &mut row_cells);
             }
         }
     };
@@ -900,8 +1031,8 @@ fn decode_chunk(bytes: &[u8], dc: &DecodeCtx<'_>, default_height: f32) -> Chunk 
         take(&mut chunk, it);
         Ok(())
     });
-    if let Some((r, info, cells)) = row.take() {
-        pack_row(&mut chunk, &mut batch, r, info, cells);
+    if row_active {
+        pack_row(&mut chunk, &mut batch, row_number, row_line, &mut row_cells);
     }
     chunk.dropped += st.dropped;
     chunk.legacy = std::mem::take(&mut st.legacy);
@@ -931,7 +1062,18 @@ fn stream_rows(
     // formats. Two disjoint halves of `cx`, which is what lets the inflating thread take the first
     // and this thread keep the second.
     let Ctx { pkg, sst, sst_rich, xf_map, cell_pictures, date_system, .. } = cx;
-    let dc = DecodeCtx { sst, sst_rich, xf_map, pictures: cell_pictures, date_system: *date_system, known: plan.known_function };
+    let dc = DecodeCtx {
+        sst,
+        sst_rich,
+        xf_map,
+        pictures: cell_pictures,
+        date_system: *date_system,
+        known: plan.known_function,
+        #[cfg(test)]
+        fill_stats: plan.fill_stats.clone(),
+        #[cfg(test)]
+        fill_reuse_disabled: plan.fill_reuse_disabled,
+    };
     let Some(reader) = pkg.open_part(part)? else {
         return Ok(Streamed::Whole(Vec::new()));
     };
@@ -1051,6 +1193,8 @@ fn consume_windows(
     buf.drain(..open_end);
 
     let mut st = RowState::default();
+    #[cfg(test)]
+    apply_fill_test_config(&mut st, dc);
     let mut parallel = true;
     let mut rows_read = 0u64;
     let mut dropped = 0u64;
@@ -1192,10 +1336,11 @@ fn apply_chunk(sheet: &mut Sheet, chunk: Chunk) {
         sheet.rich_texts.insert(at, rich);
     }
 }
-/// Packs one decoded row into the chunk's bands, keeping aside what the sheet holds itself.
-fn pack_row(chunk: &mut Chunk, batch: &mut Vec<(u32, Cell)>, r: u32, info: Option<LineInfo>, cells: Vec<DecodedCell>) {
+/// Packs one decoded row into the chunk's bands, keeping aside what the sheet holds itself. The
+/// caller's cell buffer is drained, not taken, so its capacity serves the next row.
+fn pack_row(chunk: &mut Chunk, batch: &mut Vec<(u32, Cell)>, r: u32, info: Option<LineInfo>, cells: &mut Vec<DecodedCell>) {
     chunk.rows.push((r, info));
-    for d in cells {
+    for d in cells.drain(..) {
         if let Some(rich) = d.rich {
             chunk.rich.push((d.at, rich));
         }
@@ -1435,10 +1580,41 @@ fn read_formula_text(
     known: crate::KnownFunctions,
     unwrapped: &mut bool,
 ) -> Option<(Formula, Option<RangeRef>)> {
+    // T, first: reuse the previous row's proven formula for this column when the file text is
+    // exactly what its shape prints here. This is a strict subset of the normal path below —
+    // every precondition is cheap and the syntax verdict comes from the candidate's already
+    // parsed canonical tree (see `seed_fill_candidate`), never from the characters. Anything
+    // else removes this column's candidate and falls through unmodified, Google pre-screen,
+    // shared/array/dataTable handling, external tracking and legacy registration included.
+    let raw = f.text;
+    let kind_normal = matches!(f.kind, None | Some("normal"));
+    let fill_eligible = kind_normal
+        && f.si.is_none()
+        && f.range.is_none()
+        && !dynamic
+        && !raw.is_empty()
+        && raw.len() <= MAX_FILL_TEXT_LEN
+        && !raw.starts_with('=')
+        && raw.trim() == raw
+        && pos.row == st.row;
+    #[cfg(test)]
+    let fill_disabled = st.fill_reuse_disabled;
+    #[cfg(not(test))]
+    let fill_disabled = false;
+    if fill_eligible && !fill_disabled {
+        if let Some(fm) = try_fill_reuse(st, raw, pos) {
+            return Some((fm, None));
+        }
+    } else {
+        st.fill.retain(|c| c.col != pos.col);
+    }
     // One parse for the whole conversion (`formula_from_file_at`): the file's text, in the model's
     // spelling, with the shape already interned at this cell.
     let mut fm = crate::fmla::formula_from_file_at(f.text.trim(), pos, &mut st.shapes);
     if let Some(known) = known.given()
+        // The wrapper's name can only reach the printed formula if the file text spells it: the
+        // parser/printer never invents the letters, and word/string escapes are not decoded here.
+        && crate::fmla::mentions_dummy_function(f.text)
         && let Some(u) = crate::fmla::unwrap_google_sheets(&fm.text_at(pos).unwrap_or_default(), known)
     {
         fm = crate::fmla::formula_from_file_at(&u, pos, &mut st.shapes);
@@ -1487,9 +1663,116 @@ fn read_formula_text(
             if f.text.trim().is_empty() {
                 None
             } else {
+                // A miss may seed the next row — but only a result that itself proves the
+                // strict subset (see `seed_fill_candidate`); anything else leaves no candidate.
+                if fill_eligible && !fill_disabled {
+                    seed_fill_candidate(st, &fm, raw, pos);
+                }
                 Some((fm, None))
             }
         }
+    }
+}
+/// Whether a canonical shape tree is in T's first-version subset: leaves only current-sheet
+/// relative single-cell references, internal nodes only `+ - * /`, at most
+/// [`MAX_FILL_NODES`] nodes. No `$` part, range, whole row/column, sheet name, name, string,
+/// number, call, unary operator or parenthesis can pass, however its text is spelled.
+fn fill_syntax_allowed(shape: &cella_formula::Shape) -> bool {
+    use cella_formula::{BinOp, Expr, RefKind, SheetSel};
+    let mut nodes = 0usize;
+    let mut allowed = true;
+    shape.tree().walk(&mut |e| {
+        nodes += 1;
+        if nodes > MAX_FILL_NODES {
+            allowed = false;
+        }
+        match e {
+            Expr::Ref(r) => {
+                let ok = matches!(r.sheet, SheetSel::Current) && matches!(&r.kind, RefKind::Cell(a) if !a.row_abs && !a.col_abs);
+                if !ok {
+                    allowed = false;
+                }
+            }
+            Expr::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, _, _) => {}
+            _ => allowed = false,
+        }
+    });
+    allowed && (1..=MAX_FILL_NODES).contains(&nodes)
+}
+/// Attempts T for one eligible cell: only the same column on the immediately following row
+/// (checked arithmetic on real coordinates). A hit requires the shape to fit here and to
+/// print, byte for byte over its whole length, exactly the file text. A miss drops the
+/// candidate so damaged or different text cannot pollute the next cell; the caller then runs
+/// the old path and may re-seed from its result.
+fn try_fill_reuse(st: &mut RowState, raw: &str, pos: CellRef) -> Option<Formula> {
+    let idx = st.fill.iter().position(|c| c.col == pos.col)?;
+    let prev = st.fill[idx].prev;
+    let shape = Arc::clone(&st.fill[idx].shape);
+    if prev.col != pos.col || prev.row.checked_add(1) != Some(pos.row) {
+        return None;
+    }
+    #[cfg(test)]
+    if let Some(stats) = &st.fill_stats {
+        stats.record_attempt();
+    }
+    if !shape.fits(pos) || shape.print_at(pos).is_none_or(|printed| printed != raw) {
+        #[cfg(test)]
+        if let Some(stats) = &st.fill_stats {
+            stats.record_fallback();
+        }
+        st.fill.remove(idx);
+        return None;
+    }
+    match Formula::copied_from(Some(&shape), None, prev, pos) {
+        Some(fm) => {
+            #[cfg(test)]
+            if let Some(stats) = &st.fill_stats {
+                stats.record_hit();
+            }
+            st.fill[idx].prev = pos;
+            Some(fm)
+        }
+        None => {
+            #[cfg(test)]
+            if let Some(stats) = &st.fill_stats {
+                stats.record_fallback();
+            }
+            st.fill.remove(idx);
+            None
+        }
+    }
+}
+/// Seeds (or replaces) this column's T candidate from a formula the old path just produced,
+/// when it proves the subset: it has a shape, no fallback text, no array/dynamic mark, the
+/// shape fits here, is not file-rewritten, is in the allowed syntax, and prints at this cell
+/// exactly the raw file text. Any failure removes the column's old candidate instead. A full
+/// table (32 other columns) simply does not seed the new column; it never evicts another.
+fn seed_fill_candidate(st: &mut RowState, fm: &Formula, raw: &str, pos: CellRef) {
+    if fm.text.is_some() || fm.dynamic || fm.array.is_some() {
+        st.fill.retain(|c| c.col != pos.col);
+        return;
+    }
+    let Some(shape) = fm.shape() else {
+        st.fill.retain(|c| c.col != pos.col);
+        return;
+    };
+    if shape.file_rewrite || !shape.fits(pos) || !fill_syntax_allowed(&shape) || shape.print_at(pos).as_deref() != Some(raw) {
+        st.fill.retain(|c| c.col != pos.col);
+        return;
+    }
+    if let Some(slot) = st.fill.iter_mut().find(|c| c.col == pos.col) {
+        slot.prev = pos;
+        slot.shape = shape;
+    } else if st.fill.len() < MAX_FILL_CANDIDATES {
+        st.fill.push(FillCandidate { col: pos.col, prev: pos, shape });
+    } else {
+        // Full of other columns: a miss, and the seeded count below must not move.
+    }
+    #[cfg(test)]
+    if st.fill.iter().any(|c| c.col == pos.col && c.prev == pos)
+        && let Some(stats) = &st.fill_stats
+    {
+        stats.record_seed();
     }
 }
 /// `2024-03-15`, `2024-03-15T10:30:00Z`, `10:30:00` → serial.
@@ -1604,5 +1887,32 @@ mod tests {
         let ranges = parse_sqref(Some(&sq));
         assert_eq!(ranges.len(), 12_000);
         assert_eq!(ranges.last().copied(), RangeRef::parse("A12000"));
+    }
+
+    /// `plan_chunks` is the chunked path's gate: a rows region over its piece size must actually
+    /// split (at row starts carrying `r`) when two workers are available, or a chunked read
+    /// silently degenerates to the sequential one and proves nothing.
+    #[test]
+    fn plan_chunks_splits_a_big_rows_region_at_row_starts() {
+        let mut bytes = String::new();
+        for r in 1..=100_000u32 {
+            bytes.push_str(&format!("<row r=\"{r}\"><c r=\"A{r}\"><v>1</v></c></row>"));
+        }
+        let ranges = plan_chunks(bytes.as_bytes(), 256);
+        if threads() < 2 {
+            assert!(ranges.is_none(), "one worker cannot chunk");
+            return;
+        }
+        let ranges = ranges.expect("a >4 MiB rows region chunks");
+        assert!(ranges.len() >= 2, "expected at least two chunks, got {}", ranges.len());
+        assert_eq!(ranges[0].0, 0);
+        assert_eq!(ranges.last().map(|r| r.1), Some(bytes.len()));
+        for &(a, b) in &ranges {
+            assert!(a < b, "empty chunk {a}..{b}");
+            assert!(a == 0 || bytes[a..].starts_with("<row "), "chunk at {a} does not start at a row: {:?}", &bytes[a..(a + 16).min(bytes.len())]);
+        }
+        for w in ranges.windows(2) {
+            assert_eq!(w[0].1, w[1].0, "chunks must tile the region");
+        }
     }
 }

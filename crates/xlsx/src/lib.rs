@@ -3,7 +3,10 @@
 //! Standard encryption read and written; Agile is the default scheme).
 //!
 //! Clean-room implementation from ECMA-376 / ISO/IEC 29500 and observed behaviour. All entry
-//! points work on byte slices (no file system access), so the crate builds for WebAssembly.
+//! points work on byte slices: reading and writing themselves do no file system access, so the
+//! crate builds for WebAssembly. On Linux only, the row reader reads the process's cgroup quota
+//! and CPU lists read-only to pick a worker count; a missing, unreadable or invalid file falls
+//! back to `std::thread::available_parallelism()`, and the byte-in/byte-out contract is unchanged.
 //!
 //! Reading is lenient: unsupported or broken optional parts are skipped and reported in
 //! [`ReadReport::warnings`]; only a missing/invalid package or workbook part is an error. Hostile
@@ -14,6 +17,7 @@
 
 mod array_formula;
 mod cfb;
+mod cgroup;
 mod chart;
 mod chart_patch;
 mod chart_template;

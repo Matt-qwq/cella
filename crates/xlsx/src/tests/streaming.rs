@@ -25,6 +25,7 @@ fn whole() -> ReadPlan {
         spill: None,
         known_function: Default::default(),
         limits: crate::package::limits(),
+        ..ReadPlan::default()
     }
 }
 
@@ -38,6 +39,7 @@ fn chunked() -> ReadPlan {
         spill: None,
         known_function: Default::default(),
         limits: crate::package::limits(),
+        ..ReadPlan::default()
     }
 }
 
@@ -51,6 +53,7 @@ fn streamed() -> ReadPlan {
         spill: None,
         known_function: Default::default(),
         limits: crate::package::limits(),
+        ..ReadPlan::default()
     }
 }
 
@@ -211,6 +214,7 @@ fn an_inline_string_across_a_window_boundary_keeps_its_text() {
         spill: None,
         known_function: Default::default(),
         limits: crate::package::limits(),
+        ..ReadPlan::default()
     };
     let sheet = sheet_of(&body, plan);
     let at = cella_core::CellRef::parse("A1").expect("address");

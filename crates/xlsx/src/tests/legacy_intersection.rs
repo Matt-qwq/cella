@@ -106,3 +106,26 @@ fn intersected_formula_round_trips() {
     let (back, _) = read_xlsx(&bytes).unwrap();
     assert_eq!(formula(&back, "B1").0, "@A1:A3*2");
 }
+
+/// A shared shape may mix an absolute and a relative endpoint (`$A$1:A1`): at B2 it resolves to one
+/// cell, at B3 (`$A$1:A2`) to two, although both cells fit the same shape. The scalar decision is
+/// per cell; caching it by shape dropped B3's `@` and changed the saved file.
+#[test]
+fn mixed_absolute_relative_range_intersects_only_the_multi_cell_cell() {
+    let body = r#"<sheetData>
+      <row r="1"><c r="A1"><v>1</v></c></row>
+      <row r="2"><c r="A2"><v>2</v></c><c r="B2"><f>$A$1:A1</f><v>1</v></c></row>
+      <row r="3"><c r="B3"><f>$A$1:A2</f><v>1</v></c></row>
+    </sheetData>"#;
+    let (wb, _) = read_xlsx(&super::minimal(body, &[], "", "")).unwrap();
+    assert_eq!(formula(&wb, "B2").0, "$A$1:A1");
+    assert_eq!(formula(&wb, "B3").0, "@$A$1:A2");
+    let bytes = crate::write_xlsx(&wb).unwrap();
+    let mut pkg = crate::package::Package::open(&bytes).unwrap();
+    let xml = String::from_utf8(pkg.read("xl/worksheets/sheet1.xml").unwrap().unwrap()).unwrap();
+    assert!(xml.contains("_xlfn.SINGLE($A$1:A2)"), "{xml}");
+    assert!(!xml.contains("_xlfn.SINGLE($A$1:A1)"), "{xml}");
+    let (back, _) = read_xlsx(&bytes).unwrap();
+    assert_eq!(formula(&back, "B2").0, "$A$1:A1");
+    assert_eq!(formula(&back, "B3").0, "@$A$1:A2");
+}

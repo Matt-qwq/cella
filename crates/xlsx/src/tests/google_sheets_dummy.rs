@@ -114,3 +114,12 @@ fn google_sheets_wrapper_saves_the_real_formula() {
     assert_eq!(xml.matches("DUMMYFUNCTION").count(), 2, "{xml}");
     assert_google_book(&open(&saved));
 }
+
+#[test]
+fn wrapper_word_in_a_plain_string_is_not_unwrapped() {
+    let body =
+        r#"<sheetData><row r="1"><c r="A1" t="str"><f>"DUMMYFUNCTION"&amp;B1</f><v>DUMMYFUNCTION1</v></c><c r="B1"><v>1</v></c></row></sheetData>"#;
+    let wb = open(&super::minimal(body, &[], "", ""));
+    assert_eq!(text(&wb, "A1"), "\"DUMMYFUNCTION\"&B1");
+    assert_eq!(value(&wb, "A1"), Value::text("DUMMYFUNCTION1"));
+}

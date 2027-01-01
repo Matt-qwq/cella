@@ -372,12 +372,16 @@ pub(crate) fn apply_legacy(wb: &mut Workbook, cells: Vec<(usize, Vec<CellRef>)>)
     for (si, positions) in cells {
         let Some(sheet) = wb.sheet(si) else { continue };
         let mut changed = Vec::new();
+        // Answers about one interned shape, shared by its cells for this sheet. A fresh cache per
+        // sheet: rewriting a cell below can drop a shape, and a later sheet's new shape could reuse
+        // the address.
+        let mut facts = ShapeFactsCache::default();
         for at in positions {
             let Some(formula) = sheet.cell(at).and_then(|c| c.formula) else { continue };
             if formula.dynamic {
                 continue;
             }
-            if let Some(f) = legacy(wb, si, at, &formula, &mut names, &mut shapes) {
+            if let Some(f) = legacy(wb, si, at, &formula, &mut names, &mut shapes, &mut facts) {
                 changed.push((at, f));
             }
         }
@@ -439,7 +443,17 @@ const DYNAMIC_ONLY_FUNCTIONS: &[&str] = &[
 
 /// Whether the formula calls [`DYNAMIC_ONLY_FUNCTIONS`].
 fn calls_a_future_function(formula: &Formula, at: CellRef) -> bool {
-    let Some(expr) = formula.expr_at(at) else { return false };
+    // Function names do not move with a cell: where the shape fits at `at`, its tree has the same
+    // names as resolving it, without building a resolved tree for every formula. A shape that
+    // cannot fit there (or a formula with no shape) keeps the old resolution: at a clamping cell
+    // `expr_at` can be `None` or the clamped text, and the answer must not change there.
+    match formula.shape.as_deref() {
+        Some(shape) if shape.fits(at) => calls_a_future_function_in(shape.tree()),
+        _ => formula.expr_at(at).is_some_and(|expr| calls_a_future_function_in(&expr)),
+    }
+}
+
+fn calls_a_future_function_in(expr: &Expr) -> bool {
     let mut future = false;
     expr.walk(&mut |e| {
         if let Expr::Call(name, _) = e
@@ -459,11 +473,40 @@ fn calls_a_future_function(formula: &Formula, at: CellRef) -> bool {
 /// an `@` inside. The rule here is only about what can be multi-valued, and it is decided from the
 /// cell's **shape** without resolving it — one tree per fill, not one per cell.
 fn may_need_reading(formula: &Formula, at: CellRef) -> bool {
-    match formula.shape() {
+    match formula.shape.as_deref() {
         Some(shape) => !is_certainly_scalar(shape.tree(), Some(at)),
         // Text alone (a document that never went through the reader): the reading may change it,
         // and the caller resolves it anyway.
         None => true,
+    }
+}
+
+/// Function-name answers shared by the cells of one shape while a pass runs. Function names are
+/// part of the shape tree itself and mean the same at every cell, so these are safe to share.
+#[derive(Default)]
+struct ShapeFactsCache {
+    future: HashMap<usize, bool>,
+}
+
+impl ShapeFactsCache {
+    fn key(shape: &cella_formula::Shape) -> usize {
+        shape as *const cella_formula::Shape as usize
+    }
+
+    fn calls_future(&mut self, formula: &Formula, at: CellRef) -> bool {
+        let Some(shape) = formula.shape.as_deref() else {
+            return calls_a_future_function(formula, at);
+        };
+        if !shape.fits(at) {
+            return calls_a_future_function(formula, at);
+        }
+        let key = Self::key(shape);
+        if let Some(&value) = self.future.get(&key) {
+            return value;
+        }
+        let value = calls_a_future_function(formula, at);
+        self.future.insert(key, value);
+        value
     }
 }
 
@@ -507,7 +550,15 @@ pub(crate) fn may_need_reading_for_test(formula: &Formula, at: CellRef) -> bool 
 }
 
 /// The dynamic-array reading of a legacy formula, when it differs.
-fn legacy(wb: &Workbook, sheet: usize, at: CellRef, formula: &Formula, names: &mut NameCache, shapes: &mut ShapeTable) -> Option<Formula> {
+fn legacy(
+    wb: &Workbook,
+    sheet: usize,
+    at: CellRef,
+    formula: &Formula,
+    names: &mut NameCache,
+    shapes: &mut ShapeTable,
+    facts: &mut ShapeFactsCache,
+) -> Option<Formula> {
     if formula.array.is_some() {
         return None;
     }
@@ -515,7 +566,7 @@ fn legacy(wb: &Workbook, sheet: usize, at: CellRef, formula: &Formula, names: &m
     // dynamic-array build, which applies no implicit intersection at all: the text is read as it
     // is. Without this `=XLOOKUP(F17,1:20,1:20)` came back as `=@XLOOKUP(...)` (the 200-command
     // soak found it).
-    if calls_a_future_function(formula, at) {
+    if facts.calls_future(formula, at) {
         return None;
     }
     // Nothing to intersect: every reference is one cell, no function it calls can return several
@@ -1192,5 +1243,138 @@ fn param(name: &str, i: usize) -> Param {
         }
         n if scalar_arg(n, i) => Param::Value,
         _ => Param::Ref,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cella_formula::ShapeTable;
+
+    fn shaped(text: &str, origin: CellRef) -> Formula {
+        let mut shapes = ShapeTable::default();
+        crate::fmla::formula_from_file_at(text, origin, &mut shapes)
+    }
+
+    /// The pre-optimisation implementation: resolve the shape at the cell, then walk the tree.
+    fn calls_a_future_function_resolved(formula: &Formula, at: CellRef) -> bool {
+        let Some(expr) = formula.expr_at(at) else { return false };
+        let mut future = false;
+        expr.walk(&mut |e| {
+            if let Expr::Call(name, _) = e
+                && DYNAMIC_ONLY_FUNCTIONS.contains(&name.as_str())
+            {
+                future = true;
+            }
+        });
+        future
+    }
+
+    #[test]
+    fn future_function_check_matches_resolving_the_shape_at_every_position() {
+        let texts = [
+            "XLOOKUP(1,A:A,B:B)",
+            "_xlfn.XLOOKUP(1,A:A,B:B)",
+            "FILTER(A1:A3,B1:B3>0)",
+            "_xlfn._xlws.FILTER(A1:A3,B1:B3>0)",
+            "LET(x,A1,x+1)",
+            "_xlfn.LET(_xlpm.x,A1,_xlpm.x+1)",
+            "LAMBDA(x,x+1)(2)",
+            "SUM(A1:A3)",
+            "A1+B1",
+            "XLOOKUP2(A1)",
+            "MyName+XLOOKUP",
+            "Table1[@XLOOKUP]",
+            "A1#",
+            "@A1:A3",
+            "\"XLOOKUP(\"&A1",
+            "B1*C1+D1",
+            "H1+G2",
+            "Z.OUTLOOKUP(A1)",
+        ];
+        let origins = [CellRef::new(0, 0), CellRef::new(5, 5), CellRef::new(1_048_575, 16_383)];
+        let positions = [CellRef::new(0, 0), CellRef::new(3, 2), CellRef::new(5, 5), CellRef::new(1_048_575, 16_383), CellRef::new(2, 2)];
+        for text in texts {
+            for origin in origins {
+                let formula = shaped(text, origin);
+                for at in positions {
+                    assert_eq!(
+                        calls_a_future_function(&formula, at),
+                        calls_a_future_function_resolved(&formula, at),
+                        "text={text:?} origin={origin:?} at={at:?}"
+                    );
+                }
+            }
+        }
+        for text in ["XLOOKUP(1,2,3)", "SUM(A1:A2)", "A1+B1", "NOT A FORMULA("] {
+            let formula = Formula::from_text(text);
+            for at in positions {
+                assert_eq!(calls_a_future_function(&formula, at), calls_a_future_function_resolved(&formula, at), "text={text:?} at={at:?}");
+            }
+        }
+    }
+
+    /// A shared shape can mix an absolute and a relative endpoint: the range it resolves to grows
+    /// as the relative endpoint moves, so fitting at both cells does not make the scalar answer
+    /// the same. This was the regression when a scalar answer was cached per shape: B2 (`$A$1:A1`
+    /// = A1:A1, one cell) cached `true`, and B3 (`$A$1:A2` = A1:A2, two cells) reused it and lost
+    /// its `@`.
+    #[test]
+    fn mixed_absolute_relative_range_differs_by_position() {
+        let b2 = CellRef::parse("B2").expect("B2");
+        let b3 = CellRef::parse("B3").expect("B3");
+        let b4 = CellRef::parse("B4").expect("B4");
+        let mut shapes = ShapeTable::default();
+        let f2 = crate::fmla::formula_from_file_at("$A$1:A1", b2, &mut shapes);
+        let f3 = crate::fmla::formula_from_file_at("$A$1:A2", b3, &mut shapes);
+        let shape2 = f2.shape.as_deref().expect("shape");
+        let shape3 = f3.shape.as_deref().expect("shape");
+        assert!(Arc::ptr_eq(f2.shape.as_ref().expect("shape"), f3.shape.as_ref().expect("shape")), "the two formulas share one shape");
+        assert!(shape2.fits(b2) && shape2.fits(b3) && shape2.fits(b4));
+        assert!(std::ptr::eq(shape2, shape3), "the same interned shape");
+        assert!(!may_need_reading(&f2, b2), "B2 resolves $A$1:A1, one cell");
+        assert!(may_need_reading(&f3, b3), "B3 resolves $A$1:A2, several cells");
+        assert!(may_need_reading(&f2, b3), "the same shape at B3 is several cells");
+        assert!(may_need_reading(&f2, b4), "the same shape at B4 is several cells");
+    }
+
+    #[test]
+    fn cached_future_names_match_the_uncached_answers() {
+        let texts = [
+            "A1+B1",
+            "A1",
+            "A1:B2",
+            "A1#",
+            "@A1:A3",
+            "SUM(A1:A3*B1:B3)",
+            "XLOOKUP(1,A:A,B:B)",
+            "LET(x,A1:A3,x)",
+            "Table1[@Col]",
+            "A1:.B2",
+            "Data!A.:A",
+            "1:3",
+            "A:C",
+            "B1*C1+D1",
+            "H1+G2",
+        ];
+        let origin = CellRef::new(2, 2);
+        let positions = [
+            CellRef::new(0, 0),
+            CellRef::new(1, 1),
+            CellRef::new(2, 2),
+            CellRef::new(3, 3),
+            CellRef::new(100, 100),
+            CellRef::new(1_048_574, 16_382),
+            CellRef::new(1_048_575, 16_383),
+            CellRef::new(1_048_575, 0),
+            CellRef::new(0, 16_383),
+        ];
+        for text in texts {
+            let formula = shaped(text, origin);
+            let mut facts = ShapeFactsCache::default();
+            for at in positions {
+                assert_eq!(facts.calls_future(&formula, at), calls_a_future_function(&formula, at), "future text={text:?} at={at:?}");
+            }
+        }
     }
 }

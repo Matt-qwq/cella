@@ -191,10 +191,11 @@ pub fn formula_from_file_at(text: &str, at: CellRef, shapes: &mut ShapeTable) ->
     let body = text.strip_prefix('=').unwrap_or(text);
     match cella_formula::parse(body) {
         Ok(e) => {
-            let e = strip_param_prefixes(e);
+            // A source with no `_xlpm.` bytes cannot have a name carrying that prefix.
+            let e = if mentions_param_prefix(body) { strip_param_prefixes(e) } else { e };
             // A save must not resolve a tree to find this out: the `_xlfn.` table is this crate's,
             // so the reader ORs its answer into the shape before interning it.
-            let file_rewrite = needs_file_rewrite(&e);
+            let file_rewrite = if text_may_need_file_rewrite(body) { needs_file_rewrite(&e) } else { false };
             Formula::from_expr_at(e, at, shapes, file_rewrite)
         }
         Err(_) => Formula::from_text(body),
@@ -249,8 +250,26 @@ impl std::fmt::Debug for KnownFunctions {
 /// their functions.
 const DUMMY_FUNCTION: &str = "__xludf.DUMMYFUNCTION";
 
+/// Whether `text` may hold a `_xlpm.` LET/LAMBDA parameter prefix. The lexer reads word characters
+/// as written (there is no escape decoding for them), so the prefix cannot appear in a name unless
+/// these six bytes are in the source, in some ASCII case.
+fn mentions_param_prefix(text: &str) -> bool {
+    const NEEDLE: &[u8] = b"_xlpm.";
+    text.as_bytes().windows(NEEDLE.len()).any(|w| w.eq_ignore_ascii_case(NEEDLE))
+}
+
+/// A cheap superset test for [`needs_file_rewrite`] on the file's own text. The tree it checks can
+/// only contain what the source spells: a call needs `(`, a spill/at operator `#`/`@`, a structured
+/// reference `[`, and a trim reference `.` (with `:`). With none of those bytes the parsed tree has
+/// no call, no spill/at/trim operator and no structured reference, so the answer is false without
+/// walking it. A function name without a call (`_xlfn.XLOOKUP` alone) is not a call and does not
+/// count; `_xlfn.`/`_xlws.` themselves contain `.`, so those formulas still take the walk.
+fn text_may_need_file_rewrite(text: &str) -> bool {
+    text.bytes().any(|b| matches!(b, b'(' | b'#' | b'@' | b'[' | b'.'))
+}
+
 /// Whether `text` may hold Google Sheets' export wrapper: a cheap test before parsing.
-fn mentions_dummy_function(text: &str) -> bool {
+pub(crate) fn mentions_dummy_function(text: &str) -> bool {
     const NEEDLE: &[u8] = b"DUMMYFUNCTION";
     text.as_bytes().windows(NEEDLE.len()).any(|w| w.eq_ignore_ascii_case(NEEDLE))
 }
@@ -483,5 +502,122 @@ mod tests {
         // A LET-bound LAMBDA called by name.
         assert_eq!(to_file(&Formula::new("LET(f,LAMBDA(x,x*2),f(3))")), "_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2),_xlpm.F(3))");
         assert_eq!(from_file("_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2),_xlpm.f(3))"), "LET(f,LAMBDA(x,x*2),F(3))");
+    }
+
+    /// The conversion before the fast paths: strip and check the rewrite unconditionally.
+    fn formula_from_file_at_reference(text: &str, at: CellRef, shapes: &mut ShapeTable) -> Formula {
+        let body = text.strip_prefix('=').unwrap_or(text);
+        match cella_formula::parse(body) {
+            Ok(e) => {
+                let e = strip_param_prefixes(e);
+                let file_rewrite = needs_file_rewrite(&e);
+                Formula::from_expr_at(e, at, shapes, file_rewrite)
+            }
+            Err(_) => Formula::from_text(body),
+        }
+    }
+
+    #[test]
+    fn formula_from_file_fast_paths_match_the_full_conversion() {
+        let texts = [
+            "",
+            "NOT A FORMULA(",
+            "B1*C1+D1",
+            "H1+G2",
+            "1.5+2",
+            "A.B",
+            "SUM(A1:A9)",
+            "=SUM( A1 : A9 )",
+            "XLOOKUP(1,A:A,B:B)",
+            "_xlfn.XLOOKUP(1,A:A,B:B)",
+            "_XLFN.xlookup(1,a:a,b:b)",
+            "_xlfn._xlws.FILTER(A1:A3,B1:B3>0)",
+            "FILTER(A1:A3,B1:B3>0)",
+            "LET(x,1,x+1)",
+            "_xlfn.LET(_xlpm.x,1,_xlpm.x+1)",
+            "_XLFN.LET(_XLPM.x,1,_xlpm.X+1)",
+            "_xlfn.LAMBDA(_xlpm.a,_xlpm.a*2)(3)",
+            "_xlpm.XLOOKUP(1,2)",
+            "_xlpm.x+1",
+            "A1#",
+            "_xlfn.ANCHORARRAY(A1)+2",
+            "@A1:A3",
+            "_xlfn.SINGLE(A1:A3)*2",
+            "A1:.B2",
+            "Data!A.:A",
+            "1.:.5",
+            "_xlfn._TRO_ALL($A:$B)",
+            "Table1[@Col]",
+            "Table1[[#This Row],[Col]]",
+            "Sales[@Units]+1",
+            "\"DUMMYFUNCTION\"&A1",
+            "\"XLOOKUP(\"",
+            "\"_xlpm.\"&A1",
+            "_x0044_UMMYFUNCTION(1,2)",
+            "MyName+XLOOKUP",
+            "_xlfn.XLOOKUP",
+            "IFERROR(__xludf.DUMMYFUNCTION(\"MAX(1,2)\"),2)",
+            "\"a\"\"b\"&B1",
+            "SUM(A1:A3*B1:B3)",
+            "SUM(A1:A3)",
+            "LET(f,LAMBDA(x,x*2),f(3))",
+        ];
+        let ats = [CellRef::new(4, 5), CellRef::new(0, 0), CellRef::new(1_048_575, 16_383), CellRef::new(100, 0)];
+        for text in texts {
+            for at in ats {
+                let mut fast_shapes = ShapeTable::default();
+                let mut ref_shapes = ShapeTable::default();
+                let fast = formula_from_file_at(text, at, &mut fast_shapes);
+                let reference = formula_from_file_at_reference(text, at, &mut ref_shapes);
+                assert_eq!(fast.text_at(at), reference.text_at(at), "text={text:?} at={at:?}");
+                assert_eq!(file_text(&fast, at).as_ref(), file_text(&reference, at).as_ref(), "text={text:?} at={at:?}");
+                assert_eq!(fast.shape.is_some(), reference.shape.is_some(), "text={text:?} at={at:?}");
+                assert_eq!(fast.dynamic, reference.dynamic, "text={text:?} at={at:?}");
+                assert_eq!(fast.array, reference.array, "text={text:?} at={at:?}");
+                if let (Some(a), Some(b)) = (fast.shape(), reference.shape()) {
+                    assert_eq!(a.file_rewrite, b.file_rewrite, "text={text:?} at={at:?}");
+                    assert_eq!(a.tree(), b.tree(), "text={text:?} at={at:?}");
+                    assert_eq!(a.fits(at), b.fits(at), "text={text:?} at={at:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rewrite_fast_path_predicate_never_hides_a_rewrite() {
+        let texts = [
+            "B1*C1+D1",
+            "H1+G2",
+            "MyName+XLOOKUP",
+            "A1+B1",
+            "_xlfn.XLOOKUP",
+            "_xlpm.XLOOKUP",
+            "SUM(A1:A9)",
+            "1.5+2",
+            "A.B",
+            "XLOOKUP(1,A:A,B:B)",
+            "_xlfn.XLOOKUP(1,A:A,B:B)",
+            "_xlfn._xlws.FILTER(A1:A3,B1:B3>0)",
+            "LET(x,1,x+1)",
+            "_xlfn.LET(_xlpm.x,1,_xlpm.x+1)",
+            "A1#",
+            "@A1:A3",
+            "A1:.B2",
+            "Data!A.:A",
+            "Table1[@Col]",
+            "Table1[[#This Row],[Col]]",
+            "\"DUMMYFUNCTION\"&A1",
+            "_x0044_UMMYFUNCTION(1,2)",
+            "IFERROR(__xludf.DUMMYFUNCTION(\"MAX(1,2)\"),2)",
+        ];
+        for text in texts {
+            let body = text.strip_prefix('=').unwrap_or(text);
+            if !text_may_need_file_rewrite(body)
+                && let Ok(e) = cella_formula::parse(body)
+            {
+                let e = strip_param_prefixes(e);
+                assert!(!needs_file_rewrite(&e), "text={text:?}");
+            }
+        }
     }
 }
