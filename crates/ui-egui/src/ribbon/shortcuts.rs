@@ -21,10 +21,6 @@ pub fn shortcut(app: &mut SheetApp, key: Key, m: Modifiers) {
         Key::O => Some(("file.open", json!({}))),
         Key::N => Some(("file.new", json!({}))),
         Key::W => Some(("file.close", json!({}))),
-        Key::P => {
-            app.print_now(json!({}));
-            None
-        }
         Key::K => {
             app.open_dialog("insertLink", json!({}));
             None

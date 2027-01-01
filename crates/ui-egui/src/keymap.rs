@@ -39,7 +39,7 @@ pub enum Shortcut {
     DropDown,
     /// Ctrl+Alt+= / Ctrl+Alt+-: zoom in / out.
     Zoom(i32),
-    /// Ctrl+F2 / Ctrl+Shift+F12: the print window (same flow as Ctrl+P).
+    /// Ctrl+F2 / Ctrl+Shift+F12: call `print_now` directly, bypassing native print settings.
     Print,
 }
 
@@ -107,6 +107,7 @@ pub fn lookup(key: Key, physical: Option<Key>, m: Modifiers, mac: bool) -> Optio
         // straight into its Quick Analysis panel. Control only, so Cmd+Q stays Quit on macOS.
         Q if ctrl && !s => Shortcut::Dialog("commandSearch", json!({"quickAnalysis": true})),
         // Letters that differ between Windows and Mac.
+        L if ctrl_alt && !s && !mac => run("data.reapply"),
         L if (cmd || ctrl) && s => run("data.filter"),
         L if cmd && mac => run("home.alignLeft"),
         L if ctrl && mac => Shortcut::Dialog("defineName", json!({})),
@@ -114,7 +115,7 @@ pub fn lookup(key: Key, physical: Option<Key>, m: Modifiers, mac: bool) -> Optio
         L if cmd => run("insert.table"),
         E if cmd && mac && !s => run("home.alignCenter"),
         E if ctrl && mac && !s => run("edit.flashFill"),
-        F if cmd && s && !mac => Shortcut::Dialog("formatCells", json!({"tab": "Font"})),
+        F | P if cmd && s && !mac => Shortcut::Dialog("formatCells", json!({"tab": "Font"})),
         G if cmd && s && !mac => Shortcut::Dialog("statistics", json!({})),
         H if cmd && s && mac => Shortcut::Dialog("find", json!({"replace": true})),
         R if cmd && s && mac => Shortcut::Dialog("sort", json!({})),
@@ -196,6 +197,8 @@ pub(crate) fn dispatch(app: &mut SheetApp, ctx: &egui::Context, key: Key, physic
     let Some(shortcut) = lookup(key, physical, m, mac) else { return false };
     let (active, anchor) = app.session.active().map(|d| (d.selection.active, d.selection.anchor)).unwrap_or_default();
     match shortcut {
+        // Reapply enters the undo history even if the sheet only has filter buttons.
+        Shortcut::Run("data.reapply", _) if sh.autofilter.as_ref().is_none_or(|af| af.criteria.is_empty()) => return true,
         Shortcut::Run(id, params) => {
             app.run_or_alert(id, params);
             app.grid.ensure_visible = true;

@@ -48,6 +48,151 @@ fn style(h: &Harness, a1: &str) -> cella_engine::model::Style {
 /// Ctrl on Windows and Linux sets both `ctrl` and `command`.
 const CTRL: Modifiers = Modifiers { alt: false, ctrl: true, shift: false, mac_cmd: false, command: true };
 const CTRL_SHIFT: Modifiers = Modifiers { shift: true, ..CTRL };
+const CTRL_ALT: Modifiers = Modifiers { alt: true, ..CTRL };
+
+fn capture(h: &mut Harness, name: &str) {
+    if let Some(dir) = std::env::var_os("CELLA_SHORTCUT_SCREENSHOTS") {
+        h.render().unwrap().save(std::path::PathBuf::from(dir).join(name)).unwrap();
+    }
+}
+
+#[test]
+fn ctrl_shift_p_opens_font_without_submitting_a_print_job() {
+    use cella_ui_egui::printing::Printer;
+    use egui::os::OperatingSystem;
+    use std::{cell::Cell, rc::Rc};
+
+    let mut h = harness(book("A1"));
+    let jobs = Rc::new(Cell::new(0));
+    let submitted = jobs.clone();
+    let app = h.state_mut();
+    app.services.print_native = Some(Box::new(move |_, _| {
+        submitted.set(submitted.get() + 1);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        sender.send(Err("mock queue only".into())).unwrap();
+        receiver
+    }));
+    app.printing.printers.push(Printer { name: "Mock queue".into(), default: false });
+    let configured = app.run("ui.printSettings", json!({"printer":"Mock queue"})).unwrap();
+    assert_eq!(configured["ready"], true);
+
+    h.ctx.set_os(OperatingSystem::Windows);
+    key(&mut h, Key::P, CTRL_SHIFT);
+    assert_eq!(jobs.get(), 0);
+    let dialog = h.state().dialog.as_ref().unwrap();
+    assert_eq!((dialog.name(), dialog.tab.as_str()), ("formatCells", "Font"));
+    assert_eq!(lookup(Key::P, None, CTRL_SHIFT, false), lookup(Key::F, None, CTRL_SHIFT, false));
+    h.run_steps(3);
+    capture(&mut h, "font.png");
+    key(&mut h, Key::Escape, Modifiers::NONE);
+
+    // The native Mac menu owns Cmd+Shift+P. Unhandled P chords must never spool.
+    h.ctx.set_os(OperatingSystem::Mac);
+    key(&mut h, Key::P, Modifiers { mac_cmd: true, ctrl: false, ..CTRL_SHIFT });
+    assert!(h.state().dialog.is_none() && h.state().backstage.is_none());
+    assert_eq!(jobs.get(), 0);
+    h.ctx.set_os(OperatingSystem::Nix);
+    key(&mut h, Key::P, CTRL);
+    assert!(h.state().backstage.is_some());
+    assert_eq!(jobs.get(), 0);
+}
+
+fn filtered_book() -> Session {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Region", "Units"], ["East", 12], ["West", 25], ["East", 38]]})).unwrap();
+    s.execute("data.filter", json!({"range": "A1:B4"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["East"]})).unwrap();
+    s.execute("selection.set", json!({"cell": "A2"})).unwrap();
+    s
+}
+
+#[test]
+fn chart_menu_owns_shortcuts_until_escape() {
+    let mut h = harness(filtered_book());
+    h.ctx.set_os(egui::os::OperatingSystem::Windows);
+    let chart = h.state_mut().run("insert.chart", json!({"type": "column", "at": "D2", "width": 300, "height": 200})).unwrap();
+    let id = chart["chart"].as_u64().unwrap() as u32;
+    h.state_mut().selected_chart = Some(id);
+    h.run_steps(2);
+    key(&mut h, Key::F10, Modifiers::SHIFT);
+    assert!(matches!(h.state().grid.object_menu, Some((_, "chart", i)) if i == id));
+    key(&mut h, Key::L, CTRL_ALT);
+    key(&mut h, Key::P, CTRL_SHIFT);
+    let reapplied = h.state().session.journal.iter().any(|(id, _)| id == "data.reapply");
+    assert_eq!((reapplied, h.state().dialog.is_some()), (false, false));
+    assert!(h.state().grid.object_menu.is_some());
+    capture(&mut h, "chart-menu.png");
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(h.state().grid.object_menu.is_none());
+    key(&mut h, Key::L, CTRL_ALT);
+    assert!(h.state().session.journal.iter().any(|(id, _)| id == "data.reapply"));
+}
+
+#[test]
+fn ctrl_alt_l_reapplies_existing_criteria_after_edit() {
+    let mut h = harness(filtered_book());
+    h.ctx.set_os(egui::os::OperatingSystem::Windows);
+    let hidden = |h: &Harness| {
+        let sheet = h.state().session.active().unwrap().wb.active().unwrap();
+        (1..=3).filter(|&row| sheet.is_row_hidden(row)).collect::<Vec<_>>()
+    };
+    h.input_mut().events.push(Event::Text("West".into()));
+    h.run_steps(2);
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert!(h.state().editor.is_none());
+    assert_eq!(hidden(&h), [2]);
+    capture(&mut h, "before.png");
+    key(&mut h, Key::L, CTRL_ALT);
+    assert_eq!(hidden(&h), [1, 2]);
+    assert_eq!(h.state().session.journal.last().unwrap().0, "data.reapply");
+    capture(&mut h, "after.png");
+
+    // Edits to hidden rows must also be picked up, even if all records now match.
+    h.state_mut().run("range.setValues", json!({"range": "A2", "values": [["East"], ["East"]]})).unwrap();
+    assert_eq!(hidden(&h), [1, 2]);
+    key(&mut h, Key::L, CTRL_ALT);
+    assert!(hidden(&h).is_empty());
+    capture(&mut h, "restored.png");
+}
+
+#[test]
+fn ctrl_alt_l_without_criteria_is_a_noop_and_ctrl_shift_l_still_toggles() {
+    let mut h = harness(book("A1"));
+    h.ctx.set_os(egui::os::OperatingSystem::Nix);
+    let history = |h: &Harness| {
+        let s = &h.state().session;
+        (s.active().unwrap().undo.len(), s.journal.len())
+    };
+    for enabled in [false, true] {
+        let before = history(&h);
+        key(&mut h, Key::L, CTRL_ALT);
+        assert_eq!(history(&h), before);
+        assert!(h.state().dialog.is_none());
+        key(&mut h, Key::L, CTRL_SHIFT);
+        assert_eq!(h.state().session.active().unwrap().wb.active().unwrap().autofilter.is_some(), !enabled);
+    }
+}
+
+#[test]
+fn ctrl_alt_l_respects_platform_text_and_keyboard_focus() {
+    assert_eq!(lookup(Key::L, Some(Key::L), CTRL_ALT, true), None);
+    assert_eq!(lookup(Key::L, Some(Key::L), Modifiers { shift: true, ..CTRL_ALT }, false), None);
+    let mut h = harness(filtered_book());
+    h.ctx.set_os(egui::os::OperatingSystem::Windows);
+    h.input_mut().events.push(Event::Key { key: Key::L, physical_key: Some(Key::L), pressed: true, repeat: false, modifiers: CTRL_ALT });
+    h.input_mut().events.push(Event::Text("ł".into()));
+    h.run_steps(2);
+    assert_eq!(h.state().editor.as_ref().unwrap().text, "ł");
+    key(&mut h, Key::L, CTRL_ALT);
+    assert!(h.state().editor.is_some());
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    h.state_mut().open_dialog("sort", json!({}));
+    h.run_steps(2);
+    key(&mut h, Key::L, CTRL_ALT);
+    assert!(h.state().dialog.is_some());
+    assert!(!h.state().session.journal.iter().any(|(id, _)| id == "data.reapply"));
+}
 
 #[test]
 fn ctrl_shift_symbols_apply_number_formats_and_borders() {

@@ -5114,6 +5114,7 @@ fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, geo:
         || app.grid.fill_menu.is_some()
         // An open context menu owns the keyboard for its own navigation (grid::menu_keys).
         || app.grid.context_menu.is_some()
+        || app.grid.object_menu.is_some()
         || app.grid.header_menu.is_some()
         || matches!(app.grid.drag, Drag::Fill { menu: true, .. })
     {
